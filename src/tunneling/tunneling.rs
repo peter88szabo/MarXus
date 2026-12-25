@@ -70,44 +70,127 @@ pub fn skodje_truhlar_exact(beta: f64, omega: f64, v0: f64) -> f64 {
 /// Because P vanishes below the higher asymptote, kappa is the same in both directions.
 /// `vf`, `vb`: barrier heights from the forward and backward sides; `omega`: magnitude of the imaginary
 /// frequency; `de`, `emax`: integration step and upper limit (Simpson rule).
-pub fn eckart(beta: f64, omega: f64, vf: f64, vb: f64, de: f64, emax: f64) -> f64 {
-    let n_emax = (emax / de) as usize;
-    let integrand: Vec<f64> = (0..n_emax)
-        .map(|i| {
-            let e = i as f64 * de;
-            (-e * beta).exp() * eckart_transmission_probability(e - vf, vf, vb, omega)
-        })
-        .collect();
-    simpson_integrate(&integrand, 0, n_emax, de) * (beta * vf).exp() * beta
+/// Maximum number of uniform intervals allocated by [`eckart`]. This bounds memory use from input decks.
+const MAX_ECKART_INTEGRATION_INTERVALS: usize = 10_000_000;
+
+pub fn eckart(
+    beta: f64,
+    omega: f64,
+    vf: f64,
+    vb: f64,
+    de: f64,
+    emax: f64,
+) -> Result<f64, String> {
+    for (name, value) in [
+        ("beta", beta),
+        ("omega", omega),
+        ("vf", vf),
+        ("vb", vb),
+        ("de", de),
+        ("emax", emax),
+    ] {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(format!("Eckart integration: {name} must be positive and finite."));
+        }
+    }
+
+    let interval_ratio = emax / de;
+    if !interval_ratio.is_finite()
+        || interval_ratio < 1.0
+        || interval_ratio > MAX_ECKART_INTEGRATION_INTERVALS as f64
+    {
+        return Err(format!(
+            "Eckart integration: emax/de must be between 1 and {MAX_ECKART_INTEGRATION_INTERVALS}."
+        ));
+    }
+    let intervals = interval_ratio.floor() as usize;
+    let sample_count = intervals
+        .checked_add(1)
+        .ok_or("Eckart integration: sample count overflow.")?;
+    let mut integrand = Vec::new();
+    integrand
+        .try_reserve_exact(sample_count)
+        .map_err(|e| format!("Eckart integration: cannot allocate {sample_count} samples: {e}"))?;
+    for i in 0..=intervals {
+        let e = i as f64 * de;
+        let value = (-e * beta).exp() * eckart_transmission_probability(e - vf, vf, vb, omega);
+        if !value.is_finite() {
+            return Err(format!("Eckart integration: non-finite integrand at sample {i}."));
+        }
+        integrand.push(value);
+    }
+
+    let integral = simpson_integrate(&integrand, 0, intervals, de)?;
+    if integral <= 0.0 {
+        return Err("Eckart integration: the integrated transmission is zero.".into());
+    }
+    // Log scaling avoids an overflowing exp(beta*vf) when the final correction is representable.
+    let log_kappa = integral.ln() + beta * vf + beta.ln();
+    if !log_kappa.is_finite() {
+        return Err("Eckart integration: non-finite logarithmic correction.".into());
+    }
+    let kappa = log_kappa.exp();
+    if !kappa.is_finite() || kappa <= 0.0 {
+        return Err(format!("Eckart integration: invalid correction {kappa}."));
+    }
+    Ok(kappa)
 }
 
-fn simpson_integrate(func: &[f64], nmin: usize, nmax: usize, step: f64) -> f64 {
-    let mut s0 = 0.0;
-    let mut s1 = 0.0;
-    let mut s2 = 0.0;
-
-    if nmin > nmax {
-        panic!("Wrong boundaries in Simpson Integration: nmin or nmax");
+/// Integrate samples at the inclusive index range `nmin..=nmax` with a uniform grid.
+/// Simpson 1/3 is used for even interval counts; an odd final three intervals use Simpson 3/8.
+/// One interval uses the trapezoid rule, so short valid grids never index outside the slice.
+fn simpson_integrate(func: &[f64], nmin: usize, nmax: usize, step: f64) -> Result<f64, String> {
+    if nmin > nmax || nmax >= func.len() {
+        return Err(format!(
+            "Simpson integration: invalid inclusive boundaries {nmin}..={nmax} for {} samples.",
+            func.len()
+        ));
+    }
+    if !step.is_finite() || step <= 0.0 {
+        return Err("Simpson integration: the step must be positive and finite.".into());
+    }
+    if func[nmin..=nmax].iter().any(|x| !x.is_finite()) {
+        return Err("Simpson integration: all samples must be finite.".into());
     }
 
-    let ndata: usize = nmax - nmin;
-
-    for i in (nmin..nmax - 2).step_by(2) {
-        s1 += func[i];
-        s0 += func[i + 1];
-        s2 += func[i + 2];
+    let intervals = nmax - nmin;
+    let result = match intervals {
+        0 => 0.0,
+        1 => 0.5 * step * (func[nmin] + func[nmax]),
+        2 => step * (func[nmin] + 4.0 * func[nmin + 1] + func[nmax]) / 3.0,
+        3 => {
+            3.0 * step
+                * (func[nmin]
+                    + 3.0 * func[nmin + 1]
+                    + 3.0 * func[nmin + 2]
+                    + func[nmax])
+                / 8.0
+        }
+        _ => {
+            let simpson_intervals = if intervals % 2 == 0 { intervals } else { intervals - 3 };
+            let end = nmin + simpson_intervals;
+            let mut weighted = func[nmin] + func[end];
+            for i in nmin + 1..end {
+                weighted += if (i - nmin) % 2 == 1 {
+                    4.0 * func[i]
+                } else {
+                    2.0 * func[i]
+                };
+            }
+            let mut value = step * weighted / 3.0;
+            if simpson_intervals != intervals {
+                let last = nmax - 3;
+                value += 3.0 * step
+                    * (func[last] + 3.0 * func[last + 1] + 3.0 * func[last + 2] + func[nmax])
+                    / 8.0;
+            }
+            value
+        }
+    };
+    if !result.is_finite() {
+        return Err("Simpson integration: non-finite result.".into());
     }
-
-    //println!("sm1 =  {}, s0 = {}, sp1 = {}", s1, s0, s2);
-    let mut res = step * (s1 + 4.0 * s0 + s2) / 3.0;
-    //println!("step =  {}, res = {}", step, res);
-
-    // If n is even, add the last slice separately
-    if ndata % 2 == 0 {
-        res += step * (5.0 * func[nmax - 1] + 8.0 * func[nmax - 2] - func[nmax - 3]) / 12.0;
-    }
-
-    return res;
+    Ok(result)
 }
 
 
@@ -272,6 +355,36 @@ mod tests {
     }
 
     #[test]
+    fn simpson_integration_handles_short_and_odd_grids_without_panicking() {
+        for intervals in 0..=8 {
+            let samples = vec![2.0; intervals + 1];
+            let integral = simpson_integrate(&samples, 0, intervals, 0.25).unwrap();
+            let expected = 0.5 * intervals as f64;
+            assert!((integral - expected).abs() < 1.0e-14, "intervals {intervals}: {integral} vs {expected}");
+        }
+        assert!(simpson_integrate(&[], 0, 0, 1.0).is_err());
+        assert!(simpson_integrate(&[1.0], 0, 0, f64::NAN).is_err());
+        assert!(simpson_integrate(&[1.0, f64::NAN], 0, 1, 1.0).is_err());
+        assert!(simpson_integrate(&[1.0, 1.0], 1, 0, 1.0).is_err());
+    }
+
+    #[test]
+    fn eckart_rejects_invalid_and_excessive_grids_before_allocating() {
+        for emax in [1.0, 2.0, 3.0] {
+            let kappa = eckart(1.0, 1.0, 0.5, 0.5, 1.0, emax).unwrap();
+            assert!(kappa.is_finite() && kappa > 0.0, "emax {emax}: {kappa}");
+        }
+        for (de, emax) in [
+            (1.0, 0.5),
+            (f64::NAN, 1.0),
+            (1.0, f64::INFINITY),
+            (1.0, MAX_ECKART_INTEGRATION_INTERVALS as f64 + 1.0),
+        ] {
+            assert!(eckart(1.0, 1.0, 0.5, 0.5, de, emax).is_err(), "de {de}, emax {emax}");
+        }
+    }
+
+    #[test]
     fn canonical_eckart_correction_is_the_same_in_both_directions() {
         // kappa = beta exp(beta V_from) integral_0^inf P(E - V_from) exp(-beta E) dE
         //       = beta integral P(E1) exp(-beta E1) dE1 over E1 > -min(V_f, V_b): independent of the
@@ -282,8 +395,8 @@ mod tests {
         let beta = 1.0 / (3.166_811_563e-6 * 300.0);
         let de = 1.0 * hartree_per_cm1;
         let emax = 30000.0 * hartree_per_cm1;
-        let forward = eckart(beta, omega, vf, vb, de, emax);
-        let reverse = eckart(beta, omega, vb, vf, de, emax);
+        let forward = eckart(beta, omega, vf, vb, de, emax).unwrap();
+        let reverse = eckart(beta, omega, vb, vf, de, emax).unwrap();
         assert!(forward > 1.0);
         assert!(((forward - reverse) / reverse).abs() < 1e-6, "forward {forward}, reverse {reverse}");
     }

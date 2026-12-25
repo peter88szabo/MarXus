@@ -38,7 +38,7 @@ fn main() -> Result<(), String> {
                 // Integration from the forward asymptote to 40 kT above the higher of the two asymptotes, in
                 // steps of 0.1 cm-1 (Simpson rule).
                 let e_max = well_depths_cm1[0].max(well_depths_cm1[1]) + 40.0 * kt;
-                let kappa = eckart(1.0 / kt, *imaginary_frequency_cm1, well_depths_cm1[0], well_depths_cm1[1], 0.1, e_max);
+                let kappa = eckart(1.0 / kt, *imaginary_frequency_cm1, well_depths_cm1[0], well_depths_cm1[1], 0.1, e_max)?;
                 println!("{},{},{:.6e},{:.6e}", barrier.name, t, kappa, mess.canonical_factor(kt));
             }
         }

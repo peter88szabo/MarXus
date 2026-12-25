@@ -254,7 +254,7 @@ pub fn write_network_summary<W: Write>(
         let range = format!(
             "{} .. {}",
             well.bottom_offset_grains,
-            well.bottom_offset_grains + well.grain_count() as isize - 1
+            well.bottom_offset_grains as i128 + well.grain_count() as i128 - 1
         );
         let sink = if well.bimolecular_sink_s_inv > 0.0 {
             format!(
@@ -939,9 +939,9 @@ pub fn cse_groups(
     temperatures: &[f64],
     pressures: &[f64],
     results: &[PhenomenologicalConditionResult],
-) -> Vec<QuantityGroup> {
+) -> Result<Vec<QuantityGroup>, String> {
     let Some(first) = results.first() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut wells: Vec<String> = Vec::new();
     for r in results {
@@ -1072,15 +1072,20 @@ pub fn cse_groups(
             });
         }
 
-        // Yields of the reactant, computed once per condition.
-        let yields: HashMap<(u64, u64), (ReactantYields, &PhenomenologicalConditionResult)> = results
-            .iter()
-            .filter_map(|r| {
-                reactant_yields(&r.rates)
-                    .and_then(|y| y.ok())
-                    .map(|y| (condition_key(&r.conditions), (y, r)))
-            })
-            .collect();
+        // Yields of the reactant, computed once per condition. Errors are contextual and propagated,
+        // never converted into unexplained missing cells.
+        let mut yields: HashMap<(u64, u64), (ReactantYields, &PhenomenologicalConditionResult)> = HashMap::new();
+        for r in results {
+            if let Some(result) = reactant_yields(&r.rates) {
+                let y = result.map_err(|e| {
+                    format!(
+                        "CSE yields at T = {} K, p = {} Torr: {e}",
+                        r.conditions.temperature_kelvin, r.conditions.pressure_torr
+                    )
+                })?;
+                yields.insert(condition_key(&r.conditions), (y, r));
+            }
+        }
         let yield_group = |title: String,
                            names: Vec<String>,
                            pick: &dyn Fn(&ReactantYields, &PhenomenologicalConditionResult, usize) -> Option<f64>| {
@@ -1243,7 +1248,7 @@ pub fn cse_groups(
             }),
         ],
     });
-    groups
+    Ok(groups)
 }
 
 /// Species-to-species tables of the CSE solution, one per condition, with the eigenvalues, the capture
@@ -2164,7 +2169,7 @@ mod tests {
             &crate::masterequation::chemically_significant_eigenvalues::CseMerging::default(),
         )
         .unwrap();
-        let groups = cse_groups(&TEMPERATURES, &PRESSURES, &results);
+        let groups = cse_groups(&TEMPERATURES, &PRESSURES, &results).unwrap();
         assert!(names(group(&groups, "Rate coefficients from A")).contains(&"A->B"));
         assert_eq!(
             names(group(
@@ -2233,6 +2238,10 @@ mod tests {
             &CseMerging { chemical_eigenvalue_max: 0.999, ..CseMerging::default() },
         )
         .unwrap();
+        assert!(
+            results.iter().any(|result| result.rates.warnings.iter().any(|warning| warning.contains("negative loss rate"))),
+            "the low-pressure invalid regime must be warned about explicitly"
+        );
         let last = results.last_mut().unwrap();
         assert_eq!((last.conditions.temperature_kelvin, last.conditions.pressure_torr), (300.0, 760.0));
         let (l1, l2, l3) = (
@@ -2249,7 +2258,7 @@ mod tests {
                 .unwrap();
         assert_eq!(last.rates.wells, ["A+B"]);
 
-        let groups = cse_groups(&TEMPERATURES, &PRESSURES, &results);
+        let groups = cse_groups(&TEMPERATURES, &PRESSURES, &results).unwrap();
         let values = |title: &str, name: &str| -> Vec<Option<f64>> {
             let g = group(&groups, title);
             let q = g.quantities.iter().find(|q| q.name == name).unwrap_or_else(|| panic!("no '{name}' in {:?}", names(g)));
@@ -2479,7 +2488,7 @@ mod tests {
         .unwrap();
         let rates = last_rates(&results);
         let bimolecular = &rates.bimolecular;
-        let groups = cse_groups(&TEMPERATURES, &PRESSURES, &results);
+        let groups = cse_groups(&TEMPERATURES, &PRESSURES, &results).unwrap();
         // The product row: to the species, to the other bimolecular channels, capture, return and net reaction.
         let mut expected: Vec<String> = rates.wells.iter().map(|w| format!("P->{w}")).collect();
         expected.extend(bimolecular.iter().filter(|b| *b != "P").map(|b| format!("P->{b}")));

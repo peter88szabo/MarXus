@@ -36,6 +36,7 @@
 //!         ||dS|| / (gap to the other eigenvalues).
 
 use super::banded_solvers::SymmetricBandMatrix;
+use super::norm::{ensure_finite, l2_norm, validate_eigenpairs};
 
 /// Eigenvalues (ascending) and orthonormal eigenvectors (vectors[k] belongs to values[k]) of the
 /// symmetric matrix given by its rows (only the lower triangle is used).
@@ -43,6 +44,9 @@ pub fn symmetric_eigen(matrix: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>),
     let n = matrix.len();
     if matrix.iter().any(|row| row.len() != n) {
         return Err("symmetric_eigen: the matrix is not square.".into());
+    }
+    for (r, row) in matrix.iter().enumerate() {
+        ensure_finite(row, &format!("symmetric_eigen matrix row {r}"))?;
     }
     if n == 0 {
         return Ok((Vec::new(), Vec::new()));
@@ -59,7 +63,9 @@ pub fn symmetric_eigen(matrix: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>),
     let mut e = vec![0.0; n];
     householder_tridiagonalize(&mut a, &mut d, &mut e);
     tridiagonal_ql_implicit(&mut d, &mut e, &mut a)?;
-    Ok(sorted_eigenpairs(d, &a))
+    let (values, vectors) = sorted_eigenpairs(d, &a);
+    validate_eigenpairs(n, &values, &vectors, "symmetric_eigen")?;
+    Ok((values, vectors))
 }
 
 /// Householder reduction to tridiagonal form (tred2). On return `d` holds the diagonal, `e[i]` the
@@ -262,59 +268,104 @@ pub fn lowest_eigenpairs_banded(
     if start.len() != n || count == 0 || count > n {
         return Err(format!("Inverse iteration: start vector of length {} for dimension {n}, {count} eigenpairs.", start.len()));
     }
+    ensure_finite(start, "Inverse iteration start vector")?;
+    if !shift.is_finite() {
+        return Err(format!("Inverse iteration: non-finite shift {shift}."));
+    }
+    if !relative_tolerance.is_finite() || relative_tolerance <= 0.0 {
+        return Err(format!("Inverse iteration: invalid relative tolerance {relative_tolerance}."));
+    }
     // Inverse iteration with a shift (NR92 Sec. 11.7): (S + shift I) has the eigenvectors of S and the
     // eigenvalues lambda + shift; the iteration converges with the ratio (lambda_1 + shift)/(lambda_2 + shift).
     let factor = matrix.shifted(shift).cholesky()?;
     let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
-    let orthogonalize = |x: &mut Vec<f64>, found: &[(f64, Vec<f64>)]| {
+    let orthogonalize = |x: &mut Vec<f64>, found: &[(f64, Vec<f64>)]| -> Result<(), String> {
         for (_, v) in found {
             let c = dot(x, v);
+            if !c.is_finite() {
+                return Err("Inverse iteration: non-finite deflation projection.".into());
+            }
             x.iter_mut().zip(v).for_each(|(a, b)| *a -= c * b);
         }
+        ensure_finite(x, "Inverse iteration deflated vector")
     };
-    let normalize = |x: &mut Vec<f64>| -> f64 {
-        let norm = dot(x, x).sqrt();
+    let normalize = |x: &mut Vec<f64>| -> Result<f64, String> {
+        ensure_finite(x, "Inverse iteration vector")?;
+        let norm = l2_norm(x);
+        if !norm.is_finite() {
+            return Err("Inverse iteration: non-finite vector norm.".into());
+        }
         if norm > 0.0 {
             x.iter_mut().for_each(|a| *a /= norm);
+            ensure_finite(x, "Inverse iteration normalized vector")?;
         }
-        norm
+        Ok(norm)
     };
 
     let mut found: Vec<(f64, Vec<f64>)> = Vec::with_capacity(count);
     for k in 0..count {
         let mut x = start.to_vec();
-        orthogonalize(&mut x, &found);
-        if normalize(&mut x) < 1e-8 {
+        // Normalize before deflation so the result and the independence threshold do not depend on the
+        // arbitrary scale of the supplied start vector.
+        normalize(&mut x)?;
+        orthogonalize(&mut x, &found)?;
+        if normalize(&mut x)? < 1e-8 {
             // The start vector lies in the span of the eigenvectors already found: use an alternating one.
             x = (0..n).map(|i| if (i + k) % 2 == 0 { 1.0 } else { -0.5 }).collect();
-            orthogonalize(&mut x, &found);
-            normalize(&mut x);
+            orthogonalize(&mut x, &found)?;
+            if normalize(&mut x)? < 1e-8 {
+                return Err(format!("Inverse iteration: could not construct an independent start for eigenpair {k}."));
+            }
         }
         let mut lambda = f64::NAN;
         let mut converged = false;
         for _ in 0..max_iterations {
             // y = (S + shift I)^-1 x; for an eigenvector x, x.y = 1/(lambda + shift).
             let mut y = factor.solve(&x)?;
-            orthogonalize(&mut y, &found);
-            let new_lambda = 1.0 / dot(&x, &y) - shift;
-            normalize(&mut y);
+            orthogonalize(&mut y, &found)?;
+            // Normalize before the dot product. If y_original = y_norm * y_unit, then
+            // x.y_original = y_norm * (x.y_unit), without forming a huge or tiny unscaled dot product.
+            let y_norm = normalize(&mut y)?;
+            if y_norm == 0.0 {
+                return Err(format!("Inverse iteration: zero iterate while computing eigenpair {k}."));
+            }
+            let projection = dot(&x, &y);
+            if !projection.is_finite() || projection == 0.0 {
+                return Err(format!("Inverse iteration: invalid Rayleigh quotient while computing eigenpair {k}."));
+            }
+            let shifted_eigenvalue = (1.0 / projection) / y_norm;
+            let new_lambda = shifted_eigenvalue - shift;
+            if !shifted_eigenvalue.is_finite() || !new_lambda.is_finite() {
+                return Err(format!("Inverse iteration: non-finite eigenvalue while computing eigenpair {k}."));
+            }
             // Vector change measured directly (1 - |x.y| ~ theta^2/2 would hide an error theta of
             // sqrt(tolerance)); the sign of y is aligned with x first.
-            if dot(&x, &y) < 0.0 {
+            if projection < 0.0 {
                 y.iter_mut().for_each(|a| *a = -*a);
             }
-            let change = x.iter().zip(&y).map(|(a, b)| (a - b) * (a - b)).sum::<f64>().sqrt();
+            let difference: Vec<f64> = x.iter().zip(&y).map(|(a, b)| a - b).collect();
+            let change = l2_norm(&difference);
+            if !change.is_finite() {
+                return Err("Inverse iteration: non-finite eigenvector change.".into());
+            }
             x = y;
             // The eigenvalue change is measured relative to the shifted eigenvalue, the quantity that is
             // actually iterated (a lambda far below the shift is resolved only to about the shift times the
             // tolerance).
-            if lambda.is_finite()
-                && (new_lambda - lambda).abs() <= relative_tolerance * (new_lambda + shift).abs()
-                && change <= relative_tolerance
-            {
-                lambda = new_lambda;
-                converged = true;
-                break;
+            let eigenvalue_tolerance = relative_tolerance * shifted_eigenvalue.abs();
+            if !eigenvalue_tolerance.is_finite() {
+                return Err("Inverse iteration: non-finite eigenvalue convergence tolerance.".into());
+            }
+            if lambda.is_finite() {
+                let eigenvalue_change = (new_lambda - lambda).abs();
+                if !eigenvalue_change.is_finite() {
+                    return Err("Inverse iteration: non-finite eigenvalue change.".into());
+                }
+                if eigenvalue_change <= eigenvalue_tolerance && change <= relative_tolerance {
+                    lambda = new_lambda;
+                    converged = true;
+                    break;
+                }
             }
             lambda = new_lambda;
         }
@@ -381,6 +432,12 @@ mod tests {
             assert!((values[k] - expected[k]).abs() < 1e-14, "{:?}", values);
         }
         check_decomposition(&a, &values, &vectors, 1e-13);
+    }
+
+    #[test]
+    fn non_finite_matrices_are_rejected() {
+        assert!(symmetric_eigen(&[vec![f64::NAN]]).is_err());
+        assert!(symmetric_eigen(&[vec![f64::INFINITY]]).is_err());
     }
 
     #[test]
@@ -527,5 +584,29 @@ mod tests {
             assert!((v - expected).abs() < 1e-6 * expected, "{v} vs {expected}");
         }
         assert!(pairs[0].0.abs() < 10.0 * shift, "{}", pairs[0].0);
+    }
+
+    #[test]
+    fn inverse_iteration_is_scale_independent_and_rejects_non_finite_inputs() {
+        let mut band = SymmetricBandMatrix::zeros(2, 0);
+        band.set_diagonal(0, 1.0);
+        band.set_diagonal(1, 2.0);
+        for scale in [1.0e-200, 1.0e200] {
+            let pairs = lowest_eigenpairs_banded(
+                &band,
+                1,
+                &[scale, scale],
+                0.0,
+                1.0e-13,
+                500,
+            )
+            .unwrap();
+            assert!((pairs[0].0 - 1.0).abs() < 1.0e-12, "scale {scale}: {}", pairs[0].0);
+            assert!((pairs[0].1[0].abs() - 1.0).abs() < 1.0e-10);
+            assert!(pairs[0].1[1].abs() < 1.0e-10);
+        }
+        assert!(lowest_eigenpairs_banded(&band, 1, &[f64::NAN, 1.0], 0.0, 1e-13, 500).is_err());
+        assert!(lowest_eigenpairs_banded(&band, 1, &[1.0, 1.0], f64::NAN, 1e-13, 500).is_err());
+        assert!(lowest_eigenpairs_banded(&band, 1, &[1.0, 1.0], 0.0, f64::INFINITY, 500).is_err());
     }
 }

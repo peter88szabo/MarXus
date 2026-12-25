@@ -1410,6 +1410,9 @@ pub fn parse_mess_input(input: &str) -> Result<MessDeck, String> {
                 return Err(format!("Malformed Bimolecular line: {}", line));
             }
             let name = parts[1].to_string();
+            if bimolecular.contains_key(&name) || dummy_bimolecular.contains(&name) {
+                return Err(format!("Input deck: bimolecular '{name}' defined twice."));
+            }
             // `Dummy` (as in MESS): a product without molecular data; the block has no End.
             let following = (i + 1..lines.len()).find(|&k| !strip_comment(&lines[k]).is_empty());
             if let Some(k) = following.filter(|&k| first_token(strip_comment(&lines[k])) == Some("Dummy")) {
@@ -1678,6 +1681,20 @@ End
         assert_eq!(r.fragment_b.name, "B");
         assert_eq!(r.fragment_a.vibrational_frequencies_cm1.len(), 1);
         assert_eq!(r.fragment_b.vibrational_frequencies_cm1.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_bimolecular_names_are_rejected() {
+        let deck = r#"
+Model
+  Bimolecular P
+    Dummy
+  Bimolecular P
+    Dummy
+End
+"#;
+        let error = parse_mess_input(deck).unwrap_err();
+        assert!(error.contains("bimolecular 'P' defined twice"), "{error}");
     }
 
     #[test]

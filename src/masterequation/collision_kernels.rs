@@ -31,6 +31,82 @@ pub struct CollisionKernel {
     pub reservoir_grains: usize,
 }
 
+/// Upper bound on stored off-diagonal entries per kernel (about 160 MiB for the entries alone).
+const MAX_KERNEL_TRANSITION_ENTRIES: usize = 10_000_000;
+const KERNEL_ROW_TOLERANCE: f64 = 1.0e-9;
+
+fn checked_band(n: usize, band: usize) -> usize {
+    band.max(1).min(n.saturating_sub(1))
+}
+
+/// Check the off-diagonal storage bound before allocating any grid-sized kernel workspace.
+fn check_kernel_budget(n: usize, band: usize) -> Result<(), String> {
+    let mut entries = 0_usize;
+    for j in 0..n {
+        let lowest = j.saturating_sub(band);
+        let highest = j.saturating_add(band).min(n - 1);
+        entries = entries
+            .checked_add(highest - lowest)
+            .ok_or("Collision kernel: transition-entry count overflow.")?;
+        if entries > MAX_KERNEL_TRANSITION_ENTRIES {
+            return Err(format!(
+                "Collision kernel: more than {MAX_KERNEL_TRANSITION_ENTRIES} transition entries requested."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn empty_transitions(n: usize) -> Result<Vec<Vec<(usize, f64)>>, String> {
+    let mut transitions = Vec::new();
+    transitions
+        .try_reserve_exact(n)
+        .map_err(|e| format!("Collision kernel: cannot allocate {n} source rows: {e}"))?;
+    transitions.resize_with(n, Vec::new);
+    Ok(transitions)
+}
+
+/// Reject invalid probabilities and non-normalized rows before a kernel reaches operator assembly.
+fn validate_kernel(kernel: CollisionKernel) -> Result<CollisionKernel, String> {
+    let n = kernel.elastic.len();
+    if kernel.transitions.len() != n || kernel.reservoir_grains > n {
+        return Err("Collision kernel: inconsistent internal dimensions.".into());
+    }
+    for source in 0..n {
+        if source < kernel.reservoir_grains {
+            if kernel.elastic[source] != 0.0 || !kernel.transitions[source].is_empty() {
+                return Err(format!("Collision kernel: invalid reservoir row {source}."));
+            }
+            continue;
+        }
+        let mut total = kernel.elastic[source];
+        if !total.is_finite() || !(0.0..=1.0).contains(&total) {
+            return Err(format!(
+                "Collision kernel: invalid elastic probability at grain {source}: {total}."
+            ));
+        }
+        for &(target, probability) in &kernel.transitions[source] {
+            if target >= n
+                || target == source
+                || !probability.is_finite()
+                || probability <= 0.0
+                || probability > 1.0
+            {
+                return Err(format!(
+                    "Collision kernel: invalid probability P({target}|{source}) = {probability}."
+                ));
+            }
+            total += probability;
+        }
+        if !total.is_finite() || (total - 1.0).abs() > KERNEL_ROW_TOLERANCE {
+            return Err(format!(
+                "Collision kernel: row {source} is not normalized (sum {total})."
+            ));
+        }
+    }
+    Ok(kernel)
+}
+
 /// Exponential-down kernel on a well grid with densities `rho` (states per cm-1, grain i at E = i dE),
 /// mean energy transferred in deactivating collisions `mean_down_cm1`, thermal energy `kt_cm1` and
 /// collision band half width `band` (grains).
@@ -45,26 +121,31 @@ pub fn exponential_down_kernel(
     if n == 0 {
         return Err("Exponential-down kernel: empty energy grid.".into());
     }
-    if !(grain_width > 0.0) || !(mean_down_cm1 > 0.0) || !(kt_cm1 > 0.0) {
+    if !grain_width.is_finite()
+        || !mean_down_cm1.is_finite()
+        || !kt_cm1.is_finite()
+        || grain_width <= 0.0
+        || mean_down_cm1 <= 0.0
+        || kt_cm1 <= 0.0
+    {
         return Err(format!(
             "Exponential-down kernel: grain width ({grain_width}), <dE_down> ({mean_down_cm1}) and kT \
-             ({kt_cm1}) must be positive."
+             ({kt_cm1}) must be positive and finite."
         ));
     }
     if rho.iter().any(|r| !(*r > 0.0) || !r.is_finite()) {
-        return Err("Exponential-down kernel: the density of states must be positive in every grain.".into());
+        return Err("Exponential-down kernel: the density of states must be positive and finite in every grain.".into());
     }
 
-    // Exponential down for deactivating collisions, Robertson (2019) eq. 4.7:
-    //   P(t|j) = A_j exp(-(E_j - E_t)/<dE_down>),  E_j >= E_t,
-    // on the grain grid one step of dE contributes the factor
-    //   beta = exp(-dE/<dE_down>).
-    // Activating collisions follow from detailed balance, Robertson eqs. 4.6, 4.10-4.11:
-    //   P(t|j) = A_t (rho_t/rho_j) exp(-(E_t - E_j)(1/<dE_down> + 1/kT)),  E_t > E_j,
-    // i.e. per grain step the factor beta * gamma with gamma = exp(-dE/kT).
-    let beta = (-grain_width / mean_down_cm1).exp();
-    let gamma = (-grain_width / kt_cm1).exp();
-    let band = band.max(1);
+    // Logarithms of beta = exp(-dE/<dE_down>) and gamma = exp(-dE/kT). Keeping the ratios in the
+    // log domain avoids both an overflowing rho_t/rho_j and an underflowing beta*gamma.
+    let log_beta = -grain_width / mean_down_cm1;
+    let log_gamma = -grain_width / kt_cm1;
+    if !log_beta.is_finite() || !log_gamma.is_finite() {
+        return Err("Exponential-down kernel: non-finite energy-transfer exponent.".into());
+    }
+    let band = checked_band(n, band);
+    check_kernel_budget(n, band)?;
 
     // For sparse states near the well bottom the activating probabilities of eq. 4.11 can exceed the
     // available normalization, and the back substitution of eq. 4.16 has no positive solution; Robertson
@@ -73,7 +154,8 @@ pub fn exponential_down_kernel(
     // grains only), and the failing grain and all grains below form the reservoir (MESMER manual,
     // Sec. 14.2.1: "a collection of grains that are represented with one grain because we assume that these
     // grains are always thermalized").
-    let (transitions, elastic, failed) = normalize_exponential_down(rho, beta, gamma, band);
+    let (transitions, elastic, failed) =
+        normalize_exponential_down(rho, log_beta, log_gamma, band)?;
     let reservoir_grains = failed.map_or(0, |j| j + 1);
     if reservoir_grains >= n {
         return Err(format!(
@@ -82,7 +164,7 @@ pub fn exponential_down_kernel(
             n - 1
         ));
     }
-    Ok(CollisionKernel { transitions, elastic, step_grains: 0, reservoir_grains })
+    validate_kernel(CollisionKernel { transitions, elastic, step_grains: 0, reservoir_grains })
 }
 
 /// Back substitution of the normalization conditions (Robertson 2019, eq. 4.16) from the top grain down.
@@ -91,57 +173,94 @@ pub fn exponential_down_kernel(
 /// from it down have no transitions.
 fn normalize_exponential_down(
     rho: &[f64],
-    beta: f64,
-    gamma: f64,
+    log_beta: f64,
+    log_gamma: f64,
     band: usize,
-) -> (Vec<Vec<(usize, f64)>>, Vec<f64>, Option<usize>) {
+) -> Result<(Vec<Vec<(usize, f64)>>, Vec<f64>, Option<usize>), String> {
     let n = rho.len();
+    let log_beta_gamma = log_beta + log_gamma;
+    if !log_beta_gamma.is_finite() {
+        return Err("Exponential-down kernel: non-finite activating exponent.".into());
+    }
+    let log_rho: Vec<f64> = rho.iter().map(|x| x.ln()).collect();
 
-    // norm_j = 1/A_j of Robertson eq. 4.7. Eq. 4.16 for grain j reads
-    //   (1/norm_j) sum_{t<=j} beta^(j-t)  +  sum_{t>j} (1/norm_t)(rho_t/rho_j)(beta gamma)^(t-j) = 1.
-    // It is upper triangular: the activating sum needs norm_t of HIGHER grains only, so it is solved
-    // from the top grain downward (the top grain has only deactivating collisions, i.e. a reflecting
-    // upper boundary; Robertson 2019, p. 278).
-    let mut norm = vec![0.0; n];
-    let mut transitions: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    // A_j is the elastic/deactivating normalization of Robertson eq. 4.7. Equation 4.16 is
+    //   A_j sum_{t<=j} beta^(j-t) + sum_{t>j} A_t (rho_t/rho_j) (beta gamma)^(t-j) = 1.
+    // It is upper triangular and solved from the top down. Logarithmic A values and log-sum-exp
+    // activating sums avoid overflow in both density ratios and normalization reciprocals.
+    let mut log_a = vec![f64::NEG_INFINITY; n];
+    let mut transitions = empty_transitions(n)?;
     let mut elastic = vec![0.0; n];
 
     for j in (0..n).rev() {
         let lowest_target = j.saturating_sub(band);
-        let highest_target = (j + band).min(n - 1);
+        let highest_target = j.saturating_add(band).min(n - 1);
 
         // Deactivating part including the elastic term (t = j): sum_{t<=j} beta^(j-t).
         let mut down_sum = 1.0;
         for t in lowest_target..j {
-            down_sum += beta.powi((j - t) as i32);
+            down_sum += ((j - t) as f64 * log_beta).exp();
+        }
+        if !down_sum.is_finite() || down_sum < 1.0 {
+            return Err(format!("Exponential-down kernel: invalid deactivating sum at grain {j}."));
         }
 
-        // Activating probabilities from detailed balance (Robertson eq. 4.11), using the already
-        // known normalization of the higher target grain t.
-        let mut up = Vec::with_capacity(highest_target.saturating_sub(j));
-        let mut up_sum = 0.0;
+        let mut up = Vec::new();
+        up.try_reserve_exact(highest_target.saturating_sub(j))
+            .map_err(|e| format!("Exponential-down kernel: cannot allocate activating row {j}: {e}"))?;
+        let mut max_log_up = f64::NEG_INFINITY;
         for t in (j + 1)..=highest_target {
-            let p = (beta * gamma).powi((t - j) as i32) * (rho[t] / rho[j]) / norm[t];
-            up_sum += p;
-            up.push((t, p));
-        }
-        if up_sum >= 1.0 {
-            return (transitions, elastic, Some(j));
+            if !log_a[t].is_finite() {
+                return Err(format!("Exponential-down kernel: invalid normalization at grain {t}."));
+            }
+            let log_p = log_a[t] + log_rho[t] - log_rho[j] + (t - j) as f64 * log_beta_gamma;
+            if log_p.is_nan() || log_p == f64::INFINITY {
+                return Err(format!("Exponential-down kernel: invalid activating probability at grain {j}."));
+            }
+            max_log_up = max_log_up.max(log_p);
+            up.push((t, log_p));
         }
 
-        // Remaining probability is shared by the deactivating collisions: norm_j = down_sum/(1 - up_sum).
-        norm[j] = down_sum / (1.0 - up_sum);
+        let log_up_sum = if max_log_up == f64::NEG_INFINITY {
+            f64::NEG_INFINITY
+        } else {
+            let scaled_sum = up
+                .iter()
+                .map(|(_, log_p)| (log_p - max_log_up).exp())
+                .sum::<f64>();
+            max_log_up + scaled_sum.ln()
+        };
+        if log_up_sum >= 0.0 {
+            return Ok((transitions, elastic, Some(j)));
+        }
 
-        let mut list = Vec::with_capacity(highest_target - lowest_target);
+        let up_sum = log_up_sum.exp();
+        let log_remaining = (-up_sum).ln_1p();
+        log_a[j] = log_remaining - down_sum.ln();
+        if !log_a[j].is_finite() || log_a[j] > 0.0 {
+            return Err(format!("Exponential-down kernel: invalid normalization at grain {j}."));
+        }
+        elastic[j] = log_a[j].exp();
+
+        let mut list = Vec::new();
+        list.try_reserve_exact(highest_target - lowest_target)
+            .map_err(|e| format!("Exponential-down kernel: cannot allocate transition row {j}: {e}"))?;
         for t in lowest_target..j {
-            list.push((t, beta.powi((j - t) as i32) / norm[j]));
+            let probability = (log_a[j] + (j - t) as f64 * log_beta).exp();
+            if probability > 0.0 {
+                list.push((t, probability));
+            }
         }
-        list.extend(up);
+        for &(t, log_p) in &up {
+            let probability = log_p.exp();
+            if probability > 0.0 {
+                list.push((t, probability));
+            }
+        }
         transitions[j] = list;
-        elastic[j] = 1.0 / norm[j];
     }
 
-    (transitions, elastic, None)
+    Ok((transitions, elastic, None))
 }
 
 /// Stepladder kernel with step size `step_cm1` (rounded to a whole number of grains, at least one).
@@ -155,55 +274,84 @@ pub fn stepladder_kernel(
     if n == 0 {
         return Err("Stepladder kernel: empty energy grid.".into());
     }
-    if !(grain_width > 0.0) || !(kt_cm1 > 0.0) {
-        return Err("Stepladder kernel: grain width and kT must be positive.".into());
+    if !grain_width.is_finite()
+        || !step_cm1.is_finite()
+        || !kt_cm1.is_finite()
+        || grain_width <= 0.0
+        || step_cm1 <= 0.0
+        || kt_cm1 <= 0.0
+    {
+        return Err("Stepladder kernel: grain width, step and kT must be positive and finite.".into());
     }
     if rho.iter().any(|r| !(*r > 0.0) || !r.is_finite()) {
-        return Err("Stepladder kernel: the density of states must be positive in every grain.".into());
+        return Err("Stepladder kernel: the density of states must be positive and finite in every grain.".into());
     }
 
-    // The step dE_SL "represents the average amount of energy transferred in down collisions"
-    // (Gonzalez-Garcia, Olzmann, Phys. Chem. Chem. Phys. 12, 12290 (2010), text before eq. 16). The master
-    // equation keeps its fine grain dE; a step of dE_SL couples grain i with grain i + n,
-    // n = dE_SL/dE (Olzmann, Phys. Chem. Chem. Phys. 4, 3614 (2002), p. 3616: the master equation is
-    // split into dE_SL/dE energetically shifted sub-equations). The step is rounded to whole grains.
+    // The step dE_SL couples grain i with grain i+n, n = dE_SL/dE, rounded to whole grains.
     let step_grains = (step_cm1 / grain_width).round();
-    if !(step_grains >= 1.0) {
+    if !step_grains.is_finite() || step_grains < 1.0 {
         return Err(format!(
             "Stepladder kernel: the step {step_cm1} cm-1 is smaller than one grain ({grain_width} cm-1)."
         ));
     }
+    if step_grains >= n as f64 || step_grains > usize::MAX as f64 {
+        return Err("Stepladder kernel: the step must be smaller than the energy grid.".into());
+    }
     let step = step_grains as usize;
     let step_energy = step as f64 * grain_width;
+    let thermal_exponent = step_energy / kt_cm1;
+    if !step_energy.is_finite() || !thermal_exponent.is_finite() {
+        return Err("Stepladder kernel: non-finite step energy or thermal exponent.".into());
+    }
+    let entries = 2_usize
+        .checked_mul(n.saturating_sub(step))
+        .ok_or("Stepladder kernel: transition-entry count overflow.")?;
+    if n > MAX_KERNEL_TRANSITION_ENTRIES || entries > MAX_KERNEL_TRANSITION_ENTRIES {
+        return Err(format!(
+            "Stepladder kernel: more than {MAX_KERNEL_TRANSITION_ENTRIES} transition entries requested."
+        ));
+    }
 
-    let mut transitions: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    let log_rho: Vec<f64> = rho.iter().map(|x| x.ln()).collect();
+    let mut transitions = empty_transitions(n)?;
     let mut out_probability = vec![0.0; n];
 
-    // Olzmann et al. (1991), Int. J. Chem. Kinet. 23, 825:
-    //   completeness   P_{i+1,i} + P_{i-1,i} = 1                                   (eq. 13)
-    //   detailed bal.  P_{i+1,i}/P_{i,i+1} = (rho_{i+1}/rho_i) exp(-(E_{i+1}-E_i)/kT) (eq. 14)
-    // with eq. 13 replaced, "in a very good approximation", by
-    //                  P_{i+1,i} + P_{i,i+1} = 1                                   (eq. 15)
-    // which gives for a stepladder with step size dE_SL
-    //                  P_{i+1,i} = A/(1 + A)                                       (eq. 16)
-    //                  P_{i,i+1} = 1 - P_{i+1,i}                                   (eq. 17)
-    //                  A = (rho_{i+1}/rho_i) exp(-dE_SL/kT)                        (eq. 18)
-    // Index i here counts stepladder steps; on the fine grain grid step i -> i+1 is grain i -> i + n.
-    // Detailed balance (eq. 14) holds exactly: P_up/P_down = A. The completeness of eq. 13 is
-    // approximate ("with the exception of the first and the last step, all transitions are nearly
-    // exactly detailed balanced", p. 831); the remaining probability is elastic.
+    // Olzmann et al. (1991), eqs. 16-18: P_up = A/(1+A), P_down = 1-P_up, with
+    // ln A = ln rho_{i+n} - ln rho_i - dE_SL/kT. The logistic forms below avoid overflow in A.
     for i in 0..n.saturating_sub(step) {
-        let a = (rho[i + step] / rho[i]) * (-step_energy / kt_cm1).exp();
-        let p_up = a / (1.0 + a); // eq. 16: grain i -> i + n
-        let p_down = 1.0 - p_up; // eq. 17: grain i + n -> i
-        transitions[i].push((i + step, p_up));
-        transitions[i + step].push((i, p_down));
+        let log_a = log_rho[i + step] - log_rho[i] - thermal_exponent;
+        if !log_a.is_finite() {
+            return Err(format!("Stepladder kernel: non-finite detailed-balance ratio at grain {i}."));
+        }
+        let p_up = if log_a >= 0.0 {
+            1.0 / (1.0 + (-log_a).exp())
+        } else {
+            let a = log_a.exp();
+            a / (1.0 + a)
+        };
+        let p_down = 1.0 - p_up;
+        if p_up > 0.0 {
+            transitions[i].push((i + step, p_up));
+        }
+        if p_down > 0.0 {
+            transitions[i + step].push((i, p_down));
+        }
         out_probability[i] += p_up;
         out_probability[i + step] += p_down;
     }
 
-    let elastic = out_probability.iter().map(|p| 1.0 - p).collect();
-    Ok(CollisionKernel {
+    let mut elastic = vec![0.0; n];
+    for (i, &out) in out_probability.iter().enumerate() {
+        // Interior grains can have two incident steps. If their sum exceeds one, the approximate
+        // stepladder completeness assumption is invalid; do not hide it by clamping or renormalizing.
+        if !out.is_finite() || out < 0.0 || out > 1.0 + 1.0e-12 {
+            return Err(format!(
+                "Stepladder kernel: outgoing probability at grain {i} is {out}, outside [0, 1]."
+            ));
+        }
+        elastic[i] = if out > 1.0 { 0.0 } else { 1.0 - out };
+    }
+    validate_kernel(CollisionKernel {
         transitions,
         elastic,
         step_grains: step,
@@ -420,5 +568,41 @@ mod tests {
     fn stepladder_step_must_cover_at_least_one_grain() {
         let rho = vec![1.0; 10];
         assert!(stepladder_kernel(&rho, 20.0, 5.0, KT).is_err());
+    }
+
+    #[test]
+    fn extreme_finite_density_ratios_do_not_create_nan_probabilities() {
+        let rho = [1.0e-308, 1.0e308];
+        let exponential = exponential_down_kernel(&rho, 1.0, 1.0, 1.0, usize::MAX).unwrap();
+        assert!(exponential.elastic.iter().all(|p| p.is_finite()));
+        assert!(exponential
+            .transitions
+            .iter()
+            .flatten()
+            .all(|(_, p)| p.is_finite() && *p >= 0.0 && *p <= 1.0));
+
+        let step = stepladder_kernel(&rho, 1.0, 1.0, 1.0).unwrap();
+        assert_eq!(probability(&step, 1, 0), 1.0);
+        assert_eq!(probability(&step, 0, 1), 0.0);
+        assert!(step.elastic.iter().all(|p| p.is_finite() && *p >= 0.0));
+    }
+
+    #[test]
+    fn stepladder_rejects_outgoing_probability_above_one() {
+        // A_next > A_prev makes the middle grain's incident down + up probability exceed one.
+        assert!(stepladder_kernel(&[1.0, 2.0, 8.0], 1.0, 1.0, 1.0).is_err());
+        assert!(stepladder_kernel(&[1.0, 2.0], 1.0, f64::NAN, 1.0).is_err());
+        assert!(exponential_down_kernel(&[1.0, 2.0], 1.0, f64::INFINITY, 1.0, 1).is_err());
+    }
+
+    #[test]
+    fn huge_bands_are_capped_and_work_is_budgeted_before_allocation() {
+        let rho = [1.0, 1.1, 1.2, 1.3];
+        let huge = exponential_down_kernel(&rho, 1.0, 2.0, 3.0, usize::MAX).unwrap();
+        let full = exponential_down_kernel(&rho, 1.0, 2.0, 3.0, rho.len() - 1).unwrap();
+        assert_eq!(huge.transitions, full.transitions);
+        assert_eq!(huge.elastic, full.elastic);
+        assert_eq!(checked_band(1, usize::MAX), 0);
+        assert!(check_kernel_budget(MAX_KERNEL_TRANSITION_ENTRIES + 2, MAX_KERNEL_TRANSITION_ENTRIES).is_err());
     }
 }

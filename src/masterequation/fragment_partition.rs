@@ -47,10 +47,23 @@ impl ExcessPartner {
 
     pub fn validate(&self) -> Result<(), String> {
         if !(self.concentration_cm3 > 0.0 && self.concentration_cm3.is_finite()) {
-            return Err(format!("Partner '{}': the concentration must be positive.", self.name));
+            return Err(format!("Partner '{}': the concentration must be positive and finite.", self.name));
         }
-        if !(self.cell_width_cm1 > 0.0 && self.reduced_mass_amu > 0.0) || self.density_cells.iter().all(|r| *r == 0.0) {
-            return Err(format!("Partner '{}': needs a cell width, a reduced mass and a density of states.", self.name));
+        if !self.ground_energy_cm1.is_finite() {
+            return Err(format!("Partner '{}': the ground energy must be finite.", self.name));
+        }
+        if !self.cell_width_cm1.is_finite()
+            || !self.reduced_mass_amu.is_finite()
+            || self.cell_width_cm1 <= 0.0
+            || self.reduced_mass_amu <= 0.0
+            || self.density_cells.is_empty()
+            || self.density_cells.iter().any(|r| !r.is_finite() || *r < 0.0)
+            || self.density_cells.iter().all(|r| *r == 0.0)
+        {
+            return Err(format!(
+                "Partner '{}': needs finite positive cell width and reduced mass and a finite nonnegative density of states.",
+                self.name
+            ));
         }
         Ok(())
     }
@@ -80,8 +93,20 @@ pub enum FragmentKernel {
 /// rho_A (x) rho_t on `cells` cells: the partner density convolved with the 3D relative translational density (both on
 /// cells from 0; constant factors cancel in the normalized kernel).
 pub fn prior_remainder(partner_cells: &[f64], cells: usize, cell_width_cm1: f64) -> Result<Vec<f64>, String> {
+    if cells == 0
+        || !cell_width_cm1.is_finite()
+        || cell_width_cm1 <= 0.0
+        || partner_cells.len() < cells
+        || partner_cells.iter().any(|rho| !rho.is_finite() || *rho < 0.0)
+    {
+        return Err("Prior remainder: need positive finite cell width and at least `cells` finite nonnegative partner densities.".into());
+    }
     let rho_t = translational_density(cells, cell_width_cm1, 3)?;
-    Ok(convolve(partner_cells, &rho_t, cells))
+    let remainder = convolve(partner_cells, &rho_t, cells);
+    if remainder.iter().any(|rho| !rho.is_finite()) {
+        return Err("Prior remainder: non-finite convolved density.".into());
+    }
+    Ok(remainder)
 }
 
 /// Grain of the fragment that contains the energy `e` above its bottom.
@@ -89,36 +114,72 @@ fn grain_of(e: f64, grain_width_cm1: f64) -> usize {
     ((e + 0.5 * grain_width_cm1) / grain_width_cm1).floor().max(0.0) as usize
 }
 
-/// Normalized (grain, probability) pairs from unnormalized grain masses; all in the lowest grain if they vanish.
-fn normalized(masses: Vec<f64>) -> Vec<(usize, f64)> {
-    let total: f64 = masses.iter().sum();
-    if !(total > 0.0) {
-        return vec![(0, 1.0)];
+/// Normalized (grain, probability) pairs from unnormalized grain masses.
+fn normalized(masses: Vec<f64>) -> Result<Vec<(usize, f64)>, String> {
+    if masses.iter().any(|mass| !mass.is_finite() || *mass < 0.0) {
+        return Err("Fragment energy partition: masses must be finite and nonnegative.".into());
     }
-    masses.into_iter().enumerate().filter(|(_, m)| *m > 0.0).map(|(j, m)| (j, m / total)).collect()
+    let scale = masses.iter().fold(0.0_f64, |scale, mass| scale.max(*mass));
+    if scale == 0.0 {
+        return Err("Fragment energy partition: all grain masses are zero.".into());
+    }
+    let scaled_total = masses.iter().map(|mass| mass / scale).sum::<f64>();
+    if !scaled_total.is_finite() || scaled_total <= 0.0 {
+        return Err("Fragment energy partition: invalid total grain mass.".into());
+    }
+    let probabilities: Vec<(usize, f64)> = masses
+        .into_iter()
+        .enumerate()
+        .filter(|(_, mass)| *mass > 0.0)
+        .map(|(grain, mass)| (grain, (mass / scale) / scaled_total))
+        .collect();
+    if probabilities.is_empty() || probabilities.iter().any(|(_, p)| !p.is_finite()) {
+        return Err("Fragment energy partition: invalid normalized probabilities.".into());
+    }
+    Ok(probabilities)
 }
 
 impl FragmentKernel {
     /// P over the fragment grains 0 .. `fragment_grains` for the energy `excess_cm1` above the pair asymptote; empty below
     /// the asymptote.
     pub fn distribution(&self, excess_cm1: f64, grain_width_cm1: f64, fragment_grains: usize, temperature_kelvin: f64) -> Result<Vec<(usize, f64)>, String> {
+        if !excess_cm1.is_finite()
+            || !grain_width_cm1.is_finite()
+            || !temperature_kelvin.is_finite()
+            || grain_width_cm1 <= 0.0
+            || temperature_kelvin <= 0.0
+            || fragment_grains == 0
+        {
+            return Err("Fragment energy partition: energies and temperature must be finite, with positive grain width, temperature and grid size.".into());
+        }
         if excess_cm1 < 0.0 {
             return Ok(Vec::new());
         }
-        let top = fragment_grains.min(grain_of(excess_cm1, grain_width_cm1) + 1);
+        let top = fragment_grains.min(grain_of(excess_cm1, grain_width_cm1).saturating_add(1));
         match self {
             FragmentKernel::Prior { fragment_cells, remainder_cells, cell_width_cm1 } => {
                 prior(fragment_cells, remainder_cells, *cell_width_cm1, 1.0, excess_cm1, grain_width_cm1, top)
             }
             FragmentKernel::ModifiedPrior { fragment_cells, remainder_cells, cell_width_cm1, order, temperature_exponent, reference_temperature_kelvin } => {
-                let n = order * (temperature_kelvin / reference_temperature_kelvin).powf(*temperature_exponent);
+                if !order.is_finite()
+                    || !temperature_exponent.is_finite()
+                    || !reference_temperature_kelvin.is_finite()
+                    || *reference_temperature_kelvin <= 0.0
+                {
+                    return Err("Modified-prior fragment energy: order and exponent must be finite and the reference temperature positive and finite.".into());
+                }
+                let temperature_ratio = temperature_kelvin / reference_temperature_kelvin;
+                if !temperature_ratio.is_finite() || temperature_ratio <= 0.0 {
+                    return Err("Modified-prior fragment energy: invalid temperature ratio.".into());
+                }
+                let n = order * temperature_ratio.powf(*temperature_exponent);
                 prior(fragment_cells, remainder_cells, *cell_width_cm1, n, excess_cm1, grain_width_cm1, top)
             }
             FragmentKernel::LowestGrain => Ok(vec![(0, 1.0)]),
             FragmentKernel::TwoPieceGaussian { mu, sigma_left, sigma_right } => {
                 let centre = mu[0] + mu[1] * excess_cm1;
                 let (left, right) = (sigma_left[0] + sigma_left[1] * excess_cm1, sigma_right[0] + sigma_right[1] * excess_cm1);
-                if !(left > 0.0 && right > 0.0) {
+                if !centre.is_finite() || !left.is_finite() || !right.is_finite() || left <= 0.0 || right <= 0.0 {
                     return Err(format!(
                         "Two-piece Gaussian fragment energy: the widths at X = {excess_cm1:.1} cm-1 are {left:.1} and {right:.1} cm-1; \
                          both must be positive."
@@ -137,7 +198,7 @@ impl FragmentKernel {
                         if b > a { mass(a, b) } else if j == 0 { 1.0 } else { 0.0 }
                     })
                     .collect();
-                Ok(normalized(masses))
+                normalized(masses)
             }
         }
     }
@@ -145,7 +206,27 @@ impl FragmentKernel {
 
 /// rho_B(c)^n R(N - c) on the cells c = 0 .. N (N the excess energy in cells), summed into the grains below `top`.
 fn prior(fragment: &[f64], remainder: &[f64], cell: f64, n: f64, excess_cm1: f64, grain_width_cm1: f64, top: usize) -> Result<Vec<(usize, f64)>, String> {
-    let cells = (excess_cm1 / cell).round() as usize;
+    if !cell.is_finite()
+        || !n.is_finite()
+        || !excess_cm1.is_finite()
+        || !grain_width_cm1.is_finite()
+        || cell <= 0.0
+        || excess_cm1 < 0.0
+        || grain_width_cm1 <= 0.0
+        || fragment.is_empty()
+        || remainder.is_empty()
+        || fragment.iter().any(|rho| !rho.is_finite() || *rho < 0.0)
+        || remainder.iter().any(|rho| !rho.is_finite() || *rho < 0.0)
+    {
+        return Err("Prior fragment energy: invalid densities, cell, order, excess energy or grain width.".into());
+    }
+    let cell_ratio = excess_cm1 / cell;
+    if !cell_ratio.is_finite() {
+        return Err("Prior fragment energy: non-finite excess-energy cell count.".into());
+    }
+    // Cell c represents energy c*cell. Include only cells not above the available energy X;
+    // rounding X/cell could otherwise admit a cell center above X.
+    let cells = cell_ratio.floor() as usize;
     if cells >= fragment.len() || cells >= remainder.len() {
         return Err(format!(
             "Prior fragment energy: X = {excess_cm1:.1} cm-1 lies beyond the {} cells of the densities of states.",
@@ -160,7 +241,7 @@ fn prior(fragment: &[f64], remainder: &[f64], cell: f64, n: f64, excess_cm1: f64
             masses[j] += rho * remainder[cells - c];
         }
     }
-    Ok(normalized(masses))
+    normalized(masses)
 }
 
 #[cfg(test)]
@@ -291,5 +372,47 @@ mod tests {
         let k = FragmentKernel::LowestGrain;
         assert_eq!(k.distribution(1234.0, 10.0, 1, 300.0).unwrap(), vec![(0, 1.0)]);
         assert!(k.distribution(-1.0, 10.0, 1, 300.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fragment_kernel_inputs_are_validated_before_convolution_and_powers() {
+        assert!(prior_remainder(&[1.0], 2, 1.0).is_err());
+        assert!(prior_remainder(&[1.0, 1.0], 2, 0.0).is_err());
+        assert!(prior_remainder(&[1.0, f64::NAN], 2, 1.0).is_err());
+
+        let modified = FragmentKernel::ModifiedPrior {
+            fragment_cells: vec![1.0; 4],
+            remainder_cells: vec![1.0; 4],
+            cell_width_cm1: 1.0,
+            order: 1.0,
+            temperature_exponent: 2.0,
+            reference_temperature_kelvin: -300.0,
+        };
+        // An even exponent would hide the invalid negative reference temperature without this check.
+        assert!(modified.distribution(1.6, 1.0, 4, 300.0).is_err());
+
+        let negative_density = FragmentKernel::Prior {
+            fragment_cells: vec![1.0, -1.0, 1.0, 1.0],
+            remainder_cells: vec![1.0; 4],
+            cell_width_cm1: 1.0,
+        };
+        assert!(negative_density.distribution(1.6, 1.0, 4, 300.0).is_err());
+    }
+
+    #[test]
+    fn fragment_partitions_respect_energy_bounds_and_reject_invalid_mass() {
+        let kernel = FragmentKernel::Prior {
+            fragment_cells: vec![1.0; 4],
+            remainder_cells: vec![1.0; 4],
+            cell_width_cm1: 1.0,
+        };
+        let p = kernel.distribution(1.6, 1.0, 4, 300.0).unwrap();
+        assert_eq!(p, vec![(0, 0.5), (1, 0.5)]); // cell 2 at energy 2 > X is excluded
+        assert!((sum(&p) - 1.0).abs() < 1.0e-15);
+        assert!(kernel.distribution(f64::NAN, 1.0, 4, 300.0).is_err());
+        assert!(normalized(vec![0.0]).is_err());
+        assert!(normalized(vec![f64::NAN]).is_err());
+        let huge = normalized(vec![1.0e308, 1.0e308]).unwrap();
+        assert!((sum(&huge) - 1.0).abs() < 1.0e-15);
     }
 }

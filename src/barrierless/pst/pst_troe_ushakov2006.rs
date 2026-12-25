@@ -24,7 +24,7 @@
 /// simple collisions partners.
 
 
-use crate::barrierless::pst::collision_type::{CollisionType, ReactantType};
+use crate::barrierless::pst::collision_type::CollisionType;
 
 //----------------------------------------------------------------------------------
 // Correction factor for primitive W0(E,J) to get W_PST(E,J) = W0(E,J) * wcorr(E,J)

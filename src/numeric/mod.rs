@@ -5,6 +5,7 @@ pub mod iterative_solvers;
 pub mod jacobi_diag;
 pub mod krylov;
 pub mod lanczos_gamma;
+pub(crate) mod norm;
 pub mod lapack_interface;
 pub mod special_functions;
 pub mod ldlt_solvers;

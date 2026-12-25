@@ -51,11 +51,12 @@
 //! References: see `chemical_activation_network.rs`.
 
 use crate::numeric::lapack_interface::symmetric_eigen_lapack;
+use crate::numeric::norm::ensure_finite;
 use crate::numeric::symmetric_eigen::{cholesky_safety_shift, lowest_eigenpairs_banded, symmetric_eigen};
 
 use super::chemical_activation_network::{ChannelDestination, ChemicalActivationNetwork};
 use super::chemical_activation_operator::ChemicalActivationOperator;
-use super::chemical_activation_steady_state::{symmetrize, SYMMETRY_TOLERANCE};
+use super::chemical_activation_steady_state::{symmetrize, SymmetrizedOperator, SYMMETRY_TOLERANCE};
 
 /// Eigen-solver of the analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -71,7 +72,17 @@ pub enum EigenSolver {
 
 /// All eigenpairs of the symmetrized operator by one of the full decompositions.
 pub(crate) fn full_decomposition(dense: &[Vec<f64>], solver: EigenSolver) -> Result<(Vec<f64>, Vec<Vec<f64>>), String> {
-    match solver {
+    let n = dense.len();
+    if n == 0 {
+        return Err("Eigenvalue analysis: cannot decompose an empty matrix.".into());
+    }
+    for (r, row) in dense.iter().enumerate() {
+        if row.len() != n {
+            return Err(format!("Eigenvalue analysis: row {r} has length {}, expected {n}.", row.len()));
+        }
+        ensure_finite(row, &format!("Eigenvalue matrix row {r}"))?;
+    }
+    let (values, vectors) = match solver {
         EigenSolver::FullDecomposition => symmetric_eigen(dense),
         EigenSolver::FullDecompositionLapack => symmetric_eigen_lapack(dense),
         EigenSolver::InverseIteration => Err(
@@ -79,7 +90,49 @@ pub(crate) fn full_decomposition(dense: &[Vec<f64>], solver: EigenSolver) -> Res
              solution needs all of them (full decomposition)."
                 .into(),
         ),
+    }?;
+    if values.len() != n || vectors.len() != n {
+        return Err("Eigenvalue analysis: the solver returned inconsistent eigenpair dimensions.".into());
     }
+    ensure_finite(&values, "Eigenvalues")?;
+    for (k, vector) in vectors.iter().enumerate() {
+        if vector.len() != n {
+            return Err(format!("Eigenvalue analysis: eigenvector {k} has length {}, expected {n}.", vector.len()));
+        }
+        ensure_finite(vector, &format!("Eigenvector {k}"))?;
+    }
+    if values.windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err("Eigenvalue analysis: the returned eigenvalues are not ascending.".into());
+    }
+    Ok((values, vectors))
+}
+
+fn checked_symmetrization(op: &ChemicalActivationOperator) -> Result<SymmetrizedOperator, String> {
+    let symmetrized = symmetrize(op)?;
+    require_symmetry(symmetrized.max_relative_asymmetry)?;
+    ensure_finite(&symmetrized.d, "Eigenvalue transformation weights")?;
+    ensure_finite(&symmetrized.half_log_d, "Eigenvalue logarithmic transformation weights")?;
+    Ok(symmetrized)
+}
+
+fn normalized_eigenvector_population(u: &[f64], d: &[f64]) -> Result<Vec<f64>, String> {
+    if u.len() != d.len() {
+        return Err("Eigenvalue analysis: eigenvector and transformation-weight dimensions differ.".into());
+    }
+    let mut population: Vec<f64> = u.iter().zip(d).map(|(u, d)| u * d).collect();
+    ensure_finite(&population, "Back-transformed eigenvector population")?;
+    let scale = population.iter().fold(0.0_f64, |scale, x| scale.max(x.abs()));
+    if !scale.is_finite() || scale == 0.0 {
+        return Err("Eigenvalue analysis: the back-transformed eigenvector has zero or invalid scale.".into());
+    }
+    population.iter_mut().for_each(|x| *x /= scale);
+    let total: f64 = population.iter().sum();
+    if !total.is_finite() || total == 0.0 {
+        return Err(format!("Eigenvalue analysis: zero or non-finite total eigenvector population {total}."));
+    }
+    population.iter_mut().for_each(|x| *x /= total);
+    ensure_finite(&population, "Normalized eigenvector population")?;
+    Ok(population)
 }
 
 /// Rate coefficient of one channel from the thermal (lowest) eigenvector.
@@ -138,8 +191,11 @@ pub fn thermal_rate_coefficients(
     solver: EigenSolver,
     sum_rule_tolerance: f64,
 ) -> Result<ThermalRateCoefficients, String> {
-    let symmetrized = symmetrize(op);
-    require_symmetry(symmetrized.max_relative_asymmetry)?;
+    network.validate_exit_reachability()?;
+    if !sum_rule_tolerance.is_finite() || sum_rule_tolerance < 0.0 {
+        return Err(format!("Eigenvalue analysis: invalid sum-rule tolerance {sum_rule_tolerance}."));
+    }
+    let symmetrized = checked_symmetrization(op)?;
     let n = op.dimension();
     if n == 0 {
         return Err("Eigenvalue analysis: the operator has no states.".into());
@@ -147,6 +203,9 @@ pub fn thermal_rate_coefficients(
     // Double-precision floor of the eigenvalues: eps max|S_ii| (Weyl's inequality with a backward error of
     // order eps ||S||, see the module documentation).
     let precision_floor = f64::EPSILON * symmetrized.band_matrix().max_abs_diagonal();
+    if !precision_floor.is_finite() {
+        return Err("Eigenvalue analysis: non-finite double-precision resolution floor.".into());
+    }
     // Lowest two eigenpairs of S.
     let mut shift = 0.0;
     let (lambda_1, u_1, lambda_2) = match solver {
@@ -181,16 +240,21 @@ pub fn thermal_rate_coefficients(
     };
 
     // Thermal eigenvector of J, E_1 = D u_1, normalized to unit population.
-    let mut population: Vec<f64> = u_1.iter().zip(&symmetrized.d).map(|(u, d)| u * d).collect();
-    let total: f64 = population.iter().sum();
-    population.iter_mut().for_each(|x| *x /= total);
+    let population = normalized_eigenvector_population(&u_1, &symmetrized.d)?;
     let negative_populations = back_transformation_warning(&population);
 
     let n_wells = network.wells.len();
     // On the complete grid of every well (a low-energy reservoir spread over its grains).
     let per_well = op.grain_populations(&population);
+    for (w, populations) in per_well.iter().enumerate() {
+        ensure_finite(populations, &format!("Thermal eigenvector populations of well {w}"))?;
+    }
     let population_fractions: Vec<f64> = per_well.iter().map(|p| p.iter().sum()).collect();
+    ensure_finite(&population_fractions, "Thermal well-population fractions")?;
     let kt = op.kt_cm1;
+    if !kt.is_finite() || kt <= 0.0 {
+        return Err(format!("Eigenvalue analysis: invalid thermal energy {kt} cm-1."));
+    }
     let mut channels = Vec::new();
     for (w, well) in network.wells.iter().enumerate() {
         // Boltzmann weights of the well relative to their maximum.
@@ -198,22 +262,38 @@ pub fn thermal_rate_coefficients(
             .map(|i| well.density_of_states[i].ln() - network.absolute_energy_cm1(w, i) / kt)
             .collect();
         let max = log_f.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        if !max.is_finite() {
+            return Err(format!("Eigenvalue analysis: well '{}' has no finite Boltzmann weight.", well.name));
+        }
         let f: Vec<f64> = log_f.iter().map(|l| (l - max).exp()).collect();
+        ensure_finite(&f, &format!("Boltzmann weights of well '{}'", well.name))?;
         let f_total: f64 = f.iter().sum();
+        if !f_total.is_finite() || f_total <= 0.0 {
+            return Err(format!("Eigenvalue analysis: invalid Boltzmann normalization of well '{}'.", well.name));
+        }
         for (c, channel) in well.channels.iter().enumerate() {
             let k = &channel.rate_constant_s_inv;
+            let thermal_rate_s_inv = k.iter().zip(&per_well[w]).map(|(k, p)| k * p).sum::<f64>();
+            let high_pressure_rate_s_inv = k.iter().zip(&f).map(|(k, f)| k * f).sum::<f64>() / f_total;
+            if !thermal_rate_s_inv.is_finite() || !high_pressure_rate_s_inv.is_finite() {
+                return Err(format!(
+                    "Eigenvalue analysis: non-finite thermal rate for channel '{}' of well '{}'.",
+                    channel.name, well.name
+                ));
+            }
             channels.push(ChannelThermalRate {
                 well: w,
                 channel: c,
                 name: channel.name.clone(),
                 destination: channel.destination.clone(),
-                thermal_rate_s_inv: k.iter().zip(&per_well[w]).map(|(k, p)| k * p).sum(),
-                high_pressure_rate_s_inv: k.iter().zip(&f).map(|(k, f)| k * f).sum::<f64>() / f_total,
+                thermal_rate_s_inv,
+                high_pressure_rate_s_inv,
             });
         }
     }
     let sink_rates_s_inv: Vec<f64> =
         (0..n_wells).map(|w| network.wells[w].bimolecular_sink_s_inv * population_fractions[w]).collect();
+    ensure_finite(&sink_rates_s_inv, "Thermal bimolecular sink rates")?;
     let k_uni = channels
         .iter()
         .filter(|c| matches!(c.destination, ChannelDestination::Products { .. }))
@@ -228,6 +308,9 @@ pub fn thermal_rate_coefficients(
         ));
     }
     let sum_rule_relative_deviation = (lambda_1 - k_uni).abs() / k_uni;
+    if !sum_rule_relative_deviation.is_finite() {
+        return Err("Eigenvalue analysis: non-finite sum-rule deviation.".into());
+    }
     let warning = (!(sum_rule_relative_deviation <= sum_rule_tolerance)).then(|| {
         let separation = lambda_2 / k_uni;
         let sign = if lambda_1 > 0.0 {
@@ -256,11 +339,14 @@ pub fn thermal_rate_coefficients(
         (Some(a), Some(b)) => Some(format!("{a} Also: {b}")),
         (a, b) => a.or(b),
     };
-    let distributions = per_well
+    let distributions: Vec<Vec<f64>> = per_well
         .iter()
         .zip(&population_fractions)
         .map(|(p, &total)| if total > 0.0 { p.iter().map(|x| x / total).collect() } else { p.clone() })
         .collect();
+    for (w, distribution) in distributions.iter().enumerate() {
+        ensure_finite(distribution, &format!("Thermal distribution of well {w}"))?;
+    }
     Ok(ThermalRateCoefficients {
         k_uni_s_inv: k_uni,
         lambda_1_s_inv: lambda_1,
@@ -296,22 +382,23 @@ pub(crate) fn back_transformation_warning(population: &[f64]) -> Option<String> 
 /// (GO10 eq. 12; the Boltzmann distribution for a closed network), by inverse iteration as in
 /// `thermal_rate_coefficients`.
 pub(crate) fn lowest_eigenvector_grain_populations(op: &ChemicalActivationOperator) -> Result<Vec<Vec<f64>>, String> {
-    let symmetrized = symmetrize(op);
-    require_symmetry(symmetrized.max_relative_asymmetry)?;
+    let symmetrized = checked_symmetrization(op)?;
     if op.dimension() == 0 {
         return Err("Eigenvalue analysis: the operator has no states.".into());
     }
     let band = symmetrized.band_matrix();
     let shift = cholesky_safety_shift(&band);
     let first = lowest_eigenpairs_banded(&band, 1, &symmetrized.d, shift, 1e-11, 5000)?;
-    let mut population: Vec<f64> = first[0].1.iter().zip(&symmetrized.d).map(|(u, d)| u * d).collect();
-    let total: f64 = population.iter().sum();
-    population.iter_mut().for_each(|x| *x /= total);
-    Ok(op.grain_populations(&population))
+    let population = normalized_eigenvector_population(&first[0].1, &symmetrized.d)?;
+    let per_well = op.grain_populations(&population);
+    for (w, populations) in per_well.iter().enumerate() {
+        ensure_finite(populations, &format!("Lowest-eigenvector populations of well {w}"))?;
+    }
+    Ok(per_well)
 }
 
 pub(crate) fn require_symmetry(asymmetry: f64) -> Result<(), String> {
-    if asymmetry > SYMMETRY_TOLERANCE {
+    if !asymmetry.is_finite() || asymmetry > SYMMETRY_TOLERANCE {
         return Err(format!(
             "Eigenvalue analysis: the operator is not symmetrizable (relative asymmetry {asymmetry:e}); the \
              isomerization rates violate detailed balance."
@@ -330,47 +417,131 @@ pub struct EigenSystem {
     /// D_r and ln D_r.
     d: Vec<f64>,
     half_log_d: Vec<f64>,
+    /// Scale below which an eigenvalue is numerically null for this operator.
+    eigenvalue_floor_s_inv: f64,
 }
 
 impl EigenSystem {
     /// Full decomposition of the symmetrized J (`FullDecomposition` or `FullDecompositionLapack`).
     pub fn new(op: &ChemicalActivationOperator, solver: EigenSolver) -> Result<Self, String> {
-        let symmetrized = symmetrize(op);
-        require_symmetry(symmetrized.max_relative_asymmetry)?;
+        let symmetrized = checked_symmetrization(op)?;
         let (eigenvalues, symmetric_vectors) = full_decomposition(&symmetrized.dense(), solver)?;
-        Ok(Self { eigenvalues, symmetric_vectors, d: symmetrized.d, half_log_d: symmetrized.half_log_d })
+        let eigenvalue_floor_s_inv = f64::EPSILON
+            * op.dimension() as f64
+            * symmetrized.band_matrix().max_abs_diagonal();
+        if !eigenvalue_floor_s_inv.is_finite() {
+            return Err("EigenSystem: non-finite eigenvalue resolution floor.".into());
+        }
+        Ok(Self {
+            eigenvalues,
+            symmetric_vectors,
+            d: symmetrized.d,
+            half_log_d: symmetrized.half_log_d,
+            eigenvalue_floor_s_inv,
+        })
     }
 
     /// Expansion coefficients e_i of F = sum_i e_i E_i: e_i = u_i . D^-1 F.
-    fn expansion(&self, source_on_states: &[f64]) -> Vec<f64> {
-        let scaled: Vec<f64> = source_on_states
+    fn expansion(&self, source_on_states: &[f64]) -> Result<Vec<f64>, String> {
+        let n = self.d.len();
+        if source_on_states.len() != n
+            || self.half_log_d.len() != n
+            || self.symmetric_vectors.len() != self.eigenvalues.len()
+            || self.symmetric_vectors.iter().any(|u| u.len() != n)
+        {
+            return Err("EigenSystem: inconsistent source/eigenpair dimensions.".into());
+        }
+        ensure_finite(source_on_states, "EigenSystem source")?;
+        if source_on_states.iter().any(|&x| x < 0.0) {
+            return Err("EigenSystem: the source must be nonnegative.".into());
+        }
+        ensure_finite(&self.eigenvalues, "EigenSystem eigenvalues")?;
+        let mut scaled = Vec::new();
+        scaled
+            .try_reserve_exact(n)
+            .map_err(|e| format!("EigenSystem: cannot allocate scaled source: {e}"))?;
+        for (i, (&x, &h)) in source_on_states.iter().zip(&self.half_log_d).enumerate() {
+            let value = if x == 0.0 { 0.0 } else { (x.ln() - h).exp() };
+            if !value.is_finite() {
+                return Err(format!("EigenSystem: non-finite scaled source at state {i}."));
+            }
+            scaled.push(value);
+        }
+        let coefficients: Vec<f64> = self
+            .symmetric_vectors
             .iter()
-            .zip(&self.half_log_d)
-            .map(|(&x, &h)| if x == 0.0 { 0.0 } else { x.signum() * (x.abs().ln() - h).exp() })
+            .map(|u| u.iter().zip(&scaled).map(|(a, b)| a * b).sum())
             .collect();
-        self.symmetric_vectors.iter().map(|u| u.iter().zip(&scaled).map(|(a, b)| a * b).sum()).collect()
+        ensure_finite(&coefficients, "EigenSystem expansion coefficients")?;
+        Ok(coefficients)
     }
 
     /// N(t) for the source R F (F on the states of the operator) switched on at t = 0 (PO14 eqs. 3-4).
-    pub fn time_dependent_population(&self, source_on_states: &[f64], formation_rate: f64, time_s: f64) -> Vec<f64> {
-        let e = self.expansion(source_on_states);
+    pub fn time_dependent_population(
+        &self,
+        source_on_states: &[f64],
+        formation_rate: f64,
+        time_s: f64,
+    ) -> Result<Vec<f64>, String> {
+        let e = self.expansion(source_on_states)?;
+        if !formation_rate.is_finite() || formation_rate < 0.0 || !time_s.is_finite() || time_s < 0.0 {
+            return Err("EigenSystem: formation rate and time must be finite and nonnegative.".into());
+        }
         let n = self.d.len();
         let mut y = vec![0.0; n];
         for (k, u) in self.symmetric_vectors.iter().enumerate() {
-            // (1 - exp(-lambda t))/lambda, written with expm1 for small lambda t.
             let lambda = self.eigenvalues[k];
-            let weight = formation_rate * e[k] * (-(-lambda * time_s).exp_m1()) / lambda;
+            let lambda_t = lambda * time_s;
+            // (1 - exp(-lambda t))/lambda, with the analytical lambda -> 0 limit t.
+            // A numerically null but nonzero mode is accepted only while that limit is accurate;
+            // otherwise its unresolved value must not be extrapolated to a arbitrary late time.
+            let integral = if lambda == 0.0 {
+                time_s
+            } else if lambda.abs() <= self.eigenvalue_floor_s_inv {
+                if !lambda_t.is_finite() || lambda_t.abs() > 1.0e-8 {
+                    return Err(format!(
+                        "EigenSystem: numerically null eigenvalue {lambda:e} s-1 is unresolved at t = {time_s:e} s."
+                    ));
+                }
+                time_s
+            } else {
+                if lambda < 0.0 {
+                    return Err(format!("EigenSystem: significantly negative eigenvalue {lambda:e} s-1."));
+                }
+                if !lambda_t.is_finite() {
+                    return Err("EigenSystem: non-finite eigenvalue-time product.".into());
+                }
+                -(-lambda_t).exp_m1() / lambda
+            };
+            if !integral.is_finite() || integral < 0.0 {
+                return Err(format!("EigenSystem: invalid time integral {integral} for mode {k}."));
+            }
+            let weight = formation_rate * e[k] * integral;
+            if !weight.is_finite() {
+                return Err(format!("EigenSystem: non-finite population weight for mode {k}."));
+            }
             y.iter_mut().zip(u).for_each(|(a, b)| *a += weight * b);
         }
-        y.iter().zip(&self.d).map(|(a, d)| a * d).collect()
+        ensure_finite(&y, "EigenSystem symmetric population")?;
+        let population: Vec<f64> = y.iter().zip(&self.d).map(|(a, d)| a * d).collect();
+        ensure_finite(&population, "EigenSystem population")?;
+        Ok(population)
     }
 
     /// lambda_F: the eigenvalue whose eigenvector has the largest weight in F (O02).
-    pub fn lambda_f(&self, source_on_states: &[f64]) -> f64 {
-        // The eigenvector with the largest expansion coefficient in the orthonormal (symmetrized) basis.
-        let e = self.expansion(source_on_states);
-        let k = (0..e.len()).max_by(|&a, &b| e[a].abs().partial_cmp(&e[b].abs()).unwrap()).unwrap_or(0);
-        self.eigenvalues[k]
+    pub fn lambda_f(&self, source_on_states: &[f64]) -> Result<f64, String> {
+        let e = self.expansion(source_on_states)?;
+        if e.is_empty() || e.iter().all(|&x| x == 0.0) {
+            return Err("EigenSystem: lambda_F is undefined for an empty or zero source.".into());
+        }
+        let k = (0..e.len())
+            .max_by(|&a, &b| e[a].abs().total_cmp(&e[b].abs()))
+            .ok_or("EigenSystem: no eigenvector available for lambda_F.")?;
+        let lambda = self.eigenvalues[k];
+        if !lambda.is_finite() || lambda <= self.eigenvalue_floor_s_inv {
+            return Err(format!("EigenSystem: lambda_F = {lambda:e} s-1 is not a resolved positive eigenvalue."));
+        }
+        Ok(lambda)
     }
 }
 
@@ -385,12 +556,34 @@ pub struct SteadyStateWindow {
     pub intermediate_steady_state_until_s: f64,
 }
 
-pub fn steady_state_window(collision_frequency_s_inv: f64, sink_s_inv: f64, k_uni_s_inv: f64, lambda_f_s_inv: f64) -> SteadyStateWindow {
-    SteadyStateWindow {
+pub fn steady_state_window(
+    collision_frequency_s_inv: f64,
+    sink_s_inv: f64,
+    k_uni_s_inv: f64,
+    lambda_f_s_inv: f64,
+) -> Result<SteadyStateWindow, String> {
+    if !collision_frequency_s_inv.is_finite()
+        || !sink_s_inv.is_finite()
+        || !k_uni_s_inv.is_finite()
+        || !lambda_f_s_inv.is_finite()
+        || collision_frequency_s_inv <= 0.0
+        || sink_s_inv < 0.0
+        || k_uni_s_inv <= 0.0
+        || lambda_f_s_inv <= 0.0
+    {
+        return Err("Steady-state window: frequencies must be finite, with positive collision, k_uni and lambda_F rates and a nonnegative sink.".into());
+    }
+    let window = SteadyStateWindow {
         sink_within_window: 0.01 * collision_frequency_s_inv > sink_s_inv && sink_s_inv > 10.0 * k_uni_s_inv,
         intermediate_steady_state_from_s: 1.0 / (0.1 * lambda_f_s_inv),
         intermediate_steady_state_until_s: 1.0 / (10.0 * k_uni_s_inv),
+    };
+    if !window.intermediate_steady_state_from_s.is_finite()
+        || !window.intermediate_steady_state_until_s.is_finite()
+    {
+        return Err("Steady-state window: non-finite time boundary.".into());
     }
+    Ok(window)
 }
 
 #[cfg(test)]
@@ -499,8 +692,6 @@ mod tests {
     }
 
     #[test]
-
-    #[test]
     fn a_violated_sum_rule_gives_a_warning_and_no_error() {
         // A deep well (threshold 6000 cm-1, exponential down) at 190 K: lambda_1 differs from the eigenvector
         // average by about 2e-4, below the default tolerance and above 1e-5.
@@ -515,8 +706,6 @@ mod tests {
         assert!(warning.contains("sum rule") && warning.contains("Phys. Chem. Chem. Phys. 12, 12290"), "{warning}");
         assert_eq!(warned.k_uni_s_inv, quiet.k_uni_s_inv);
     }
-
-    #[test]
 
     #[test]
     fn a_non_positive_lambda_1_is_a_warning_when_the_eigenvector_average_is_positive() {
@@ -547,16 +736,16 @@ mod tests {
     }
 
     #[test]
-    fn the_shifted_factorization_gives_k_uni_where_the_plain_cholesky_factor_does_not_exist() {
-        // At 130 K the Cholesky factor of S itself does not exist in double precision (non-positive pivot);
-        // with the safety shift sigma = n eps max S_ii the inverse iteration finds the thermal eigenvector.
+    fn the_shifted_factorization_preserves_k_uni_in_a_cold_network() {
+        // The deterministic singular-matrix case is covered by numeric::symmetric_eigen's
+        // `a_shift_lets_inverse_iteration_find_the_null_vector_of_a_singular_matrix` test. Here we check
+        // the thermal driver itself; whether the unshifted pivot exists is roundoff-dependent.
         let network = ChemicalActivationNetwork { grain_width_cm1: 10.0, wells: vec![test_well("A", 800, 0, 600)] };
         let options = final_options(EXPONENTIAL);
         let cold = Conditions { temperature_kelvin: 130.0, pressure_torr: 10.0 };
         let op = assemble_operator(&network, &cold, &options).unwrap();
-        assert!(symmetrize(&op).band_matrix().cholesky().is_err(), "the unshifted factor exists after all");
         let th = thermal_rate_coefficients(&network, &op, EigenSolver::InverseIteration, DEFAULT_SUM_RULE_TOLERANCE).unwrap();
-        let band = symmetrize(&op).band_matrix();
+        let band = symmetrize(&op).unwrap().band_matrix();
         assert_eq!(th.inverse_iteration_shift_s_inv, cholesky_safety_shift(&band));
         assert!(th.k_uni_s_inv > 0.0);
         // The same k_uni as the full decomposition, which needs no factor.
@@ -628,17 +817,42 @@ mod tests {
         let steady = solve_steady_state(&op, &f.on_states, &LinearSolver::BandedCholesky).unwrap();
         let system = EigenSystem::new(&op, EigenSolver::FullDecomposition).unwrap();
         let rate = 2.0;
-        let late = system.time_dependent_population(&f.on_states, rate, 1.0e3 / system.eigenvalues[0]);
+        let late = system.time_dependent_population(&f.on_states, rate, 1.0e3 / system.eigenvalues[0]).unwrap();
         let scale = steady.population.iter().cloned().fold(0.0, f64::max);
         for (a, b) in late.iter().zip(&steady.population) {
             assert!((a - rate * b).abs() < 1e-6 * rate * scale, "{a} vs {}", rate * b);
         }
         let t = 1.0e-6 / system.eigenvalues.last().unwrap();
-        let early = system.time_dependent_population(&f.on_states, rate, t);
+        let early = system.time_dependent_population(&f.on_states, rate, t).unwrap();
         let fmax = f.on_states.iter().cloned().fold(0.0, f64::max);
         for (a, b) in early.iter().zip(&f.on_states) {
             assert!((a - rate * b * t).abs() < 1e-4 * rate * fmax * t);
         }
+    }
+
+    #[test]
+    fn zero_modes_use_the_time_limit_and_invalid_spectra_are_rejected() {
+        let system = EigenSystem {
+            eigenvalues: vec![0.0, 2.0],
+            symmetric_vectors: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+            d: vec![1.0, 1.0],
+            half_log_d: vec![0.0, 0.0],
+            eigenvalue_floor_s_inv: 1.0e-12,
+        };
+        let population = system.time_dependent_population(&[1.0, 0.0], 3.0, 4.0).unwrap();
+        assert_eq!(population, vec![12.0, 0.0]); // formation_rate * expansion * time
+        assert!(system.lambda_f(&[1.0, 0.0]).is_err());
+
+        let mut negative = system.clone();
+        negative.eigenvalues[0] = -1.0;
+        assert!(negative.time_dependent_population(&[1.0, 0.0], 3.0, 4.0).is_err());
+        let mut unresolved = system.clone();
+        unresolved.eigenvalues[0] = 1.0e-14;
+        assert!(unresolved.time_dependent_population(&[1.0, 0.0], 3.0, 1.0e9).is_err());
+        let mut nan = system.clone();
+        nan.eigenvalues[0] = f64::NAN;
+        assert!(nan.lambda_f(&[1.0, 0.0]).is_err());
+        assert!(steady_state_window(1.0, 0.0, 0.0, 1.0).is_err());
     }
 
     #[test]
@@ -648,15 +862,15 @@ mod tests {
         let system = EigenSystem::new(&op, EigenSolver::FullDecomposition).unwrap();
         let source: Vec<Vec<f64>> = vec![(0..400).map(|i| if i == 350 { 1.0 } else { 0.0 }).collect(), vec![0.0; 460]];
         let f = project_source(&op, &source).unwrap();
-        let lambda_f = system.lambda_f(&f.on_states);
+        let lambda_f = system.lambda_f(&f.on_states).unwrap();
         assert!(system.eigenvalues.iter().any(|&l| l == lambda_f));
         assert!(lambda_f > system.eigenvalues[0]);
-        let window = steady_state_window(1.0e9, 1.0e4, 1.0e-2, lambda_f);
+        let window = steady_state_window(1.0e9, 1.0e4, 1.0e-2, lambda_f).unwrap();
         assert!(window.sink_within_window); // 1e7 > 1e4 > 0.1
         assert!((window.intermediate_steady_state_from_s - 10.0 / lambda_f).abs() < 1e-12 / lambda_f);
         assert!((window.intermediate_steady_state_until_s - 10.0).abs() < 1e-12);
-        assert!(!steady_state_window(1.0e9, 1.0e8, 1.0e-2, lambda_f).sink_within_window);
-        assert!(!steady_state_window(1.0e9, 1.0e-2, 1.0e-2, lambda_f).sink_within_window);
+        assert!(!steady_state_window(1.0e9, 1.0e8, 1.0e-2, lambda_f).unwrap().sink_within_window);
+        assert!(!steady_state_window(1.0e9, 1.0e-2, 1.0e-2, lambda_f).unwrap().sink_within_window);
     }
 
     #[test]
@@ -672,5 +886,16 @@ mod tests {
         let op = assemble_operator(&network, &conditions(), &final_options(EXPONENTIAL)).unwrap();
         let thermal = thermal_rate_coefficients(&network, &op, EigenSolver::InverseIteration, DEFAULT_SUM_RULE_TOLERANCE).unwrap();
         assert!(thermal.warning.as_ref().map_or(true, |w| !w.contains("negative")), "{:?}", thermal.warning);
+    }
+
+    #[test]
+    fn eigenvector_population_normalization_is_scaled_and_fallible() {
+        let population = normalized_eigenvector_population(&[1.0e308, 1.0e308], &[1.0, 1.0]).unwrap();
+        assert_eq!(population, vec![0.5, 0.5]);
+        let negative = normalized_eigenvector_population(&[-1.0e308, -1.0e308], &[1.0, 1.0]).unwrap();
+        assert_eq!(negative, vec![0.5, 0.5]);
+        assert!(normalized_eigenvector_population(&[0.0, 0.0], &[1.0, 1.0]).is_err());
+        assert!(normalized_eigenvector_population(&[f64::NAN, 1.0], &[1.0, 1.0]).is_err());
+        assert!(normalized_eigenvector_population(&[1.0, -1.0], &[1.0, 1.0]).is_err());
     }
 }

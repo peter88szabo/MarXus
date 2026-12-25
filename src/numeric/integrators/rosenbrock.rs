@@ -17,6 +17,7 @@
 //!    grow; after two successive rejections h is multiplied by fac_rejection.
 
 use super::rosenbrock_methods::RosenbrockMethod;
+use crate::numeric::norm::{ensure_finite, l2_norm};
 
 /// The system dy/dt = f(t, y) and its linear algebra.
 pub trait StiffSystem {
@@ -107,11 +108,40 @@ pub fn integrate<S: StiffSystem>(
     options: &RosenbrockOptions,
 ) -> Result<IntegrationStatistics, String> {
     let n = system.dimension();
+    if n == 0 {
+        return Err("Rosenbrock: cannot integrate an empty system.".into());
+    }
     if y.len() != n {
         return Err(format!(
             "Rosenbrock: {} initial values for a system of dimension {n}.",
             y.len()
         ));
+    }
+    ensure_finite(y, "Rosenbrock initial state")?;
+    if !t_start.is_finite() || !t_end.is_finite() {
+        return Err("Rosenbrock: the integration endpoints must be finite.".into());
+    }
+    for (name, value) in [
+        ("h_min", options.h_min),
+        ("h_max", options.h_max),
+        ("h_start", options.h_start),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            return Err(format!("Rosenbrock: {name} must be finite and nonnegative."));
+        }
+    }
+    for (name, value) in [
+        ("fac_min", options.fac_min),
+        ("fac_max", options.fac_max),
+        ("fac_rejection", options.fac_rejection),
+        ("fac_safety", options.fac_safety),
+    ] {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(format!("Rosenbrock: {name} must be positive and finite."));
+        }
+    }
+    if options.fac_min > options.fac_max {
+        return Err("Rosenbrock: fac_min must not exceed fac_max.".into());
     }
     let tableau = options.method.tableau();
     let roundoff = f64::EPSILON;
@@ -137,6 +167,9 @@ pub fn integrate<S: StiffSystem>(
     // Step bounds (KPP Rosenbrock: Hmin, Hmax, Hstart with DeltaMin = 1e-5).
     const DELTA_MIN: f64 = 1.0e-5;
     let interval = (t_end - t_start).abs();
+    if !interval.is_finite() || interval == 0.0 {
+        return Err("Rosenbrock: the integration interval must be finite and nonzero.".into());
+    }
     let h_min = options.h_min.max(0.0);
     let h_max = if options.h_max > 0.0 {
         options.h_max.min(interval)
@@ -175,6 +208,7 @@ pub fn integrate<S: StiffSystem>(
     let mut df_dt = vec![0.0; n];
     let mut y_new = vec![0.0; n];
     let mut y_stage = vec![0.0; n];
+    let mut error_weights = vec![0.0; n];
 
     while (direction > 0.0 && (t - t_end) + time_roundoff <= 0.0)
         || (direction < 0.0 && (t_end - t) + time_roundoff <= 0.0)
@@ -195,14 +229,17 @@ pub fn integrate<S: StiffSystem>(
 
         system.rhs(t, y, &mut f0);
         stats.function_evaluations += 1;
+        ensure_finite(&f0, "Rosenbrock right-hand side")?;
         if !options.autonomous {
             // df/dt by finite differences (KPP ros_FunTimeDerivative).
             let delta = roundoff.sqrt() * 1.0e-6_f64.max(t.abs());
             system.rhs(t + delta, y, &mut df_dt);
             stats.function_evaluations += 1;
+            ensure_finite(&df_dt, "Rosenbrock time-derivative right-hand side")?;
             for (d, &f0k) in df_dt.iter_mut().zip(&f0) {
                 *d = (*d - f0k) / delta;
             }
+            ensure_finite(&df_dt, "Rosenbrock time derivative")?;
         }
 
         // Repeat the step until it is accepted.
@@ -229,8 +266,10 @@ pub fn integrate<S: StiffSystem>(
                             }
                         }
                     }
+                    ensure_finite(&y_stage, "Rosenbrock stage state")?;
                     system.rhs(t + tableau.alpha[i] * direction * h, &y_stage, &mut f);
                     stats.function_evaluations += 1;
+                    ensure_finite(&f, "Rosenbrock stage right-hand side")?;
                 }
                 let mut stage = f.clone();
                 for j in 0..i {
@@ -247,22 +286,37 @@ pub fn integrate<S: StiffSystem>(
                 }
                 system.solve(&mut stage)?;
                 stats.solves += 1;
+                ensure_finite(&stage, "Rosenbrock linear-solver result")?;
                 k[i] = stage;
             }
 
-            // New solution and error estimate.
+            // New solution and error estimate. Scale before squaring so huge or tiny residuals do
+            // not overflow/underflow, and reject every non-finite state before accepting a step.
             y_new.copy_from_slice(y);
-            let mut error_sum = 0.0;
             for (c, yn) in y_new.iter_mut().enumerate() {
                 let mut e = 0.0;
                 for i in 0..s {
                     *yn += tableau.m[i] * k[i][c];
                     e += tableau.e[i] * k[i][c];
                 }
+                if !yn.is_finite() || !e.is_finite() {
+                    return Err(format!(
+                        "Rosenbrock: non-finite trial state or error at component {c} (t = {t:e})."
+                    ));
+                }
                 let scale = atol(c) + rtol(c) * y[c].abs().max(yn.abs());
-                error_sum += (e / scale).powi(2);
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Err(format!(
+                        "Rosenbrock: invalid error scale at component {c}: {scale}."
+                    ));
+                }
+                error_weights[c] = e / scale;
             }
-            let error = (error_sum / n as f64).sqrt().max(1.0e-10);
+            let error_norm = l2_norm(&error_weights);
+            if !error_norm.is_finite() {
+                return Err("Rosenbrock: the error norm is not finite.".into());
+            }
+            let error = (error_norm / (n as f64).sqrt()).max(1.0e-10);
 
             // New step bounded by fac_min <= h_new/h <= fac_max.
             let factor = options.fac_max.min(
@@ -271,6 +325,9 @@ pub fn integrate<S: StiffSystem>(
                     .max(options.fac_safety / error.powf(1.0 / tableau.error_order)),
             );
             let mut h_new = h * factor;
+            if !h_new.is_finite() || h_new <= 0.0 {
+                return Err(format!("Rosenbrock: invalid next step size {h_new:e}."));
+            }
             stats.steps += 1;
             if error <= 1.0 || h <= h_min {
                 stats.accepted_steps += 1;
@@ -322,8 +379,12 @@ fn check_tolerances(options: &RosenbrockOptions, n: usize, roundoff: f64) -> Res
             ));
         }
     }
-    if options.absolute_tolerance.iter().any(|&a| !(a > 0.0)) {
-        return Err("Rosenbrock: the absolute tolerance must be positive.".into());
+    if options
+        .absolute_tolerance
+        .iter()
+        .any(|&a| !a.is_finite() || a <= 0.0)
+    {
+        return Err("Rosenbrock: the absolute tolerance must be positive and finite.".into());
     }
     if options
         .relative_tolerance
@@ -352,7 +413,11 @@ fn prepare_matrix<S: StiffSystem>(
     let mut failures = 0;
     loop {
         stats.factorizations += 1;
-        match system.prepare(t, y, 1.0 / (direction * *h * gamma_1)) {
+        let shift = 1.0 / (direction * *h * gamma_1);
+        if !shift.is_finite() {
+            return Err(format!("Rosenbrock: non-finite matrix shift at t = {t:e}, h = {h:e}."));
+        }
+        match system.prepare(t, y, shift) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 failures += 1;
@@ -360,6 +425,9 @@ fn prepare_matrix<S: StiffSystem>(
                     return Err(format!("Rosenbrock: the matrix 1/(h gamma) - J could not be factorized ({e}); t = {t:e}, h = {h:e}."));
                 }
                 *h *= 0.5;
+                if !h.is_finite() || *h <= 0.0 {
+                    return Err("Rosenbrock: step size became invalid during factorization retries.".into());
+                }
             }
         }
     }
@@ -638,11 +706,69 @@ mod tests {
             |_t, _y: &[f64]| vec![vec![-1.0]],
         );
         let mut y = [1.0];
-        for (rtol, atol) in [(1e-20, 1e-10), (1.0, 1e-10), (1e-6, 0.0)] {
+        for (rtol, atol) in [
+            (1e-20, 1e-10),
+            (1.0, 1e-10),
+            (1e-6, 0.0),
+            (1e-6, f64::INFINITY),
+            (1e-6, f64::NAN),
+            (f64::NAN, 1e-10),
+        ] {
             let options = RosenbrockOptions::new(RosenbrockMethod::Ros4, rtol, atol);
             assert!(integrate(&mut system, &mut y, 0.0, 1.0, &options)
                 .unwrap_err()
                 .contains("tolerance"));
         }
+    }
+
+    #[test]
+    fn non_finite_rhs_and_initial_state_are_refused() {
+        let mut options = RosenbrockOptions::new(RosenbrockMethod::Ros4, 1e-8, 1e-12);
+        options.autonomous = true;
+
+        let mut nan_rhs = Dense::new(
+            1,
+            |_t, _y: &[f64], d: &mut [f64]| d[0] = f64::NAN,
+            |_t, _y: &[f64]| vec![vec![-1.0]],
+        );
+        let mut y = [1.0];
+        let error = integrate(&mut nan_rhs, &mut y, 0.0, 1.0, &options).unwrap_err();
+        assert!(error.contains("finite"), "{error}");
+        assert_eq!(y[0], 1.0);
+
+        let mut ordinary = Dense::new(
+            1,
+            |_t, y: &[f64], d: &mut [f64]| d[0] = -y[0],
+            |_t, _y: &[f64]| vec![vec![-1.0]],
+        );
+        let mut y = [f64::NAN];
+        assert!(integrate(&mut ordinary, &mut y, 0.0, 1.0, &options).is_err());
+    }
+
+    #[test]
+    fn a_non_finite_linear_solver_result_is_never_accepted() {
+        struct NaNSolve;
+        impl StiffSystem for NaNSolve {
+            fn dimension(&self) -> usize {
+                1
+            }
+            fn rhs(&self, _t: f64, y: &[f64], dydt: &mut [f64]) {
+                dydt[0] = -y[0];
+            }
+            fn prepare(&mut self, _t: f64, _y: &[f64], _shift: f64) -> Result<(), String> {
+                Ok(())
+            }
+            fn solve(&self, b: &mut [f64]) -> Result<(), String> {
+                b[0] = f64::NAN;
+                Ok(())
+            }
+        }
+
+        let mut options = RosenbrockOptions::new(RosenbrockMethod::Ros4, 1e-8, 1e-12);
+        options.autonomous = true;
+        let mut y = [1.0];
+        let error = integrate(&mut NaNSolve, &mut y, 0.0, 1.0, &options).unwrap_err();
+        assert!(error.contains("linear-solver result"), "{error}");
+        assert_eq!(y[0], 1.0);
     }
 }

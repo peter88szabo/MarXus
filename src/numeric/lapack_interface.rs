@@ -13,6 +13,7 @@
 
 #[cfg(feature = "openblas")]
 use std::os::raw::{c_char, c_int};
+use super::norm::{ensure_finite, validate_eigenpairs};
 
 #[cfg(feature = "openblas")]
 #[link(name = "openblas")]
@@ -66,7 +67,12 @@ pub fn symmetric_eigen_lapack(matrix: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<
     if matrix.iter().any(|row| row.len() != n) {
         return Err("symmetric_eigen_lapack: the matrix is not square.".into());
     }
-    dsyevd_all_eigenpairs(matrix)
+    for (r, row) in matrix.iter().enumerate() {
+        ensure_finite(row, &format!("symmetric_eigen_lapack matrix row {r}"))?;
+    }
+    let (values, vectors) = dsyevd_all_eigenpairs(matrix)?;
+    validate_eigenpairs(n, &values, &vectors, "symmetric_eigen_lapack")?;
+    Ok((values, vectors))
 }
 
 #[cfg(not(feature = "openblas"))]
@@ -218,8 +224,10 @@ mod tests {
     }
 
     #[test]
-    fn a_non_square_matrix_is_an_error() {
+    fn invalid_matrices_are_errors() {
         assert!(symmetric_eigen_lapack(&[vec![1.0, 0.0], vec![0.0]]).is_err());
+        assert!(symmetric_eigen_lapack(&[vec![f64::NAN]]).is_err());
+        assert!(symmetric_eigen_lapack(&[vec![f64::INFINITY]]).is_err());
     }
 
     #[cfg(not(feature = "openblas"))]

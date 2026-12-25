@@ -1,12 +1,17 @@
 //! Inverse of a small dense matrix by Gauss-Jordan elimination with partial pivoting (W. H. Press,
 //! S. A. Teukolsky, W. T. Vetterling, B. P. Flannery, Numerical Recipes in Fortran, 2nd ed. (1992), Sec. 2.1).
 
+use crate::numeric::norm::ensure_finite;
+
 /// Inverse of the square matrix given by its rows. An error if the matrix is not square or is singular
 /// (a pivot of relative size below 1e-14 of the largest element).
 pub fn invert_dense(matrix: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
     let n = matrix.len();
     if matrix.iter().any(|row| row.len() != n) {
         return Err("invert_dense: the matrix is not square.".into());
+    }
+    for (r, row) in matrix.iter().enumerate() {
+        ensure_finite(row, &format!("invert_dense matrix row {r}"))?;
     }
     let scale = matrix.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
     // Augmented matrix [A | I].
@@ -22,7 +27,7 @@ pub fn invert_dense(matrix: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
     for col in 0..n {
         // Partial pivoting: the largest element of the column at or below the diagonal.
         let pivot_row = (col..n)
-            .max_by(|&x, &y| a[x][col].abs().partial_cmp(&a[y][col].abs()).unwrap())
+            .max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))
             .unwrap();
         if !(a[pivot_row][col].abs() > 1e-14 * scale) {
             return Err(format!("invert_dense: the matrix is singular (column {col})."));
@@ -40,7 +45,11 @@ pub fn invert_dense(matrix: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, String> {
             }
         }
     }
-    Ok(a.into_iter().map(|row| row[n..].to_vec()).collect())
+    let inverse: Vec<Vec<f64>> = a.into_iter().map(|row| row[n..].to_vec()).collect();
+    for (r, row) in inverse.iter().enumerate() {
+        ensure_finite(row, &format!("invert_dense inverse row {r}"))?;
+    }
+    Ok(inverse)
 }
 
 #[cfg(test)]
@@ -77,5 +86,7 @@ mod tests {
     fn singular_and_non_square_matrices_are_errors() {
         assert!(invert_dense(&[vec![1.0, 2.0], vec![2.0, 4.0]]).is_err());
         assert!(invert_dense(&[vec![1.0, 2.0], vec![2.0]]).is_err());
+        assert!(invert_dense(&[vec![f64::NAN]]).is_err());
+        assert!(invert_dense(&[vec![f64::INFINITY]]).is_err());
     }
 }

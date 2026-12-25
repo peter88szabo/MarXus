@@ -1,4 +1,5 @@
 use super::linear_algebra::{cholesky_solve_spd, DenseMatrix};
+use super::norm::{ensure_finite, l2_norm, normalize_in_place, restore_scale};
 
 fn banded_matvec_general(
     diag: &[f64],
@@ -11,7 +12,8 @@ fn banded_matvec_general(
     for i in 0..n {
         y[i] = diag[i] * x[i];
     }
-    let bw = upper.len().min(lower.len());
+    debug_assert_eq!(upper.len(), lower.len());
+    let bw = upper.len();
     for d in 1..=bw {
         for i in 0..n.saturating_sub(d) {
             let j = i + d;
@@ -26,8 +28,41 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
-fn l2_norm(v: &[f64]) -> f64 {
-    v.iter().copied().map(|x| x * x).sum::<f64>().sqrt()
+fn validate_bands(
+    diag: &[f64],
+    upper: &[Vec<f64>],
+    lower: &[Vec<f64>],
+    rhs: &[f64],
+    what: &str,
+) -> Result<usize, String> {
+    let n = diag.len();
+    if rhs.len() != n {
+        return Err(format!("{what}: RHS length {} does not match dimension {n}.", rhs.len()));
+    }
+    if n == 0 {
+        return Err(format!("{what}: empty system."));
+    }
+    if upper.len() != lower.len() {
+        return Err(format!("{what}: {} upper bands but {} lower bands.", upper.len(), lower.len()));
+    }
+    if upper.len() >= n {
+        return Err(format!("{what}: {} bands are outside a dimension-{n} matrix.", upper.len()));
+    }
+    ensure_finite(diag, &format!("{what} diagonal"))?;
+    ensure_finite(rhs, &format!("{what} right-hand side"))?;
+    for d in 1..=upper.len() {
+        let expected = n - d;
+        for (side, band) in [("upper", &upper[d - 1]), ("lower", &lower[d - 1])] {
+            if band.len() != expected {
+                return Err(format!(
+                    "{what}: {side} band {d} has length {}, expected {expected}.",
+                    band.len()
+                ));
+            }
+            ensure_finite(band, &format!("{what} {side} band {d}"))?;
+        }
+    }
+    Ok(upper.len())
 }
 
 pub(crate) fn solve_banded_bicgstab_left_jacobi(
@@ -39,12 +74,7 @@ pub(crate) fn solve_banded_bicgstab_left_jacobi(
     max_iter: usize,
 ) -> Result<Vec<f64>, String> {
     let n = diag.len();
-    if rhs.len() != n {
-        return Err("RHS length mismatch in BiCGSTAB solve.".into());
-    }
-    if n == 0 {
-        return Err("Empty system in BiCGSTAB solve.".into());
-    }
+    validate_bands(diag, upper, lower, rhs, "Banded BiCGSTAB")?;
     if tol <= 0.0 || !tol.is_finite() {
         return Err("Invalid tolerance in BiCGSTAB solve.".into());
     }
@@ -53,13 +83,21 @@ pub(crate) fn solve_banded_bicgstab_left_jacobi(
     }
 
     // Left Jacobi preconditioner: solve A' x = b', A' = M^{-1}A, b' = M^{-1}b with M=diag(A).
+    ensure_finite(rhs, "Banded BiCGSTAB right-hand side")?;
     let mut b_prime = vec![0.0; n];
     for i in 0..n {
         b_prime[i] = rhs[i] / diag[i];
     }
-    let b_norm = l2_norm(&b_prime).max(1e-300);
-
+    let rhs_scale = normalize_in_place(&mut b_prime, "Banded BiCGSTAB preconditioned RHS")?;
     let mut x = vec![0.0; n];
+    if rhs_scale == 0.0 {
+        return Ok(x);
+    }
+    let b_norm = l2_norm(&b_prime);
+    if !b_norm.is_finite() || b_norm <= 0.0 {
+        return Err("Banded BiCGSTAB: invalid normalized RHS norm.".into());
+    }
+
     let mut r = b_prime.clone(); // x=0 => r=b'
     let r0 = r.clone();
 
@@ -72,40 +110,65 @@ pub(crate) fn solve_banded_bicgstab_left_jacobi(
     let mut alpha = 1.0_f64;
     let mut omega = 1.0_f64;
 
-    if l2_norm(&r) / b_norm <= tol {
+    let initial_relative = l2_norm(&r) / b_norm;
+    if !initial_relative.is_finite() {
+        return Err("Banded BiCGSTAB: non-finite initial residual.".into());
+    }
+    if initial_relative <= tol {
+        restore_scale(&mut x, rhs_scale, "Banded BiCGSTAB solution")?;
         return Ok(x);
     }
 
     for _iter in 0..max_iter {
         let rho_new = dot(&r0, &r);
+        if !rho_new.is_finite() {
+            return Err("BiCGSTAB breakdown (non-finite rho).".into());
+        }
         if rho_new.abs() < 1e-300 {
             return Err("BiCGSTAB breakdown (rho ~ 0).".into());
         }
 
         let beta = (rho_new / rho_old) * (alpha / omega);
+        if !beta.is_finite() {
+            return Err("BiCGSTAB breakdown (non-finite beta).".into());
+        }
         for i in 0..n {
             p[i] = r[i] + beta * (p[i] - omega * v[i]);
         }
+        ensure_finite(&p, "Banded BiCGSTAB search direction")?;
 
         // v = A' p = M^{-1}(A p)
         let ap = banded_matvec_general(diag, upper, lower, &p);
         for i in 0..n {
             v[i] = ap[i] / diag[i];
         }
+        ensure_finite(&v, "Banded BiCGSTAB operator result")?;
 
         let denom = dot(&r0, &v);
+        if !denom.is_finite() {
+            return Err("BiCGSTAB breakdown (non-finite denominator).".into());
+        }
         if denom.abs() < 1e-300 {
             return Err("BiCGSTAB breakdown (r0·v ~ 0).".into());
         }
         alpha = rho_new / denom;
+        if !alpha.is_finite() {
+            return Err("BiCGSTAB breakdown (non-finite alpha).".into());
+        }
 
         for i in 0..n {
             s[i] = r[i] - alpha * v[i];
         }
-        if l2_norm(&s) / b_norm <= tol {
+        ensure_finite(&s, "Banded BiCGSTAB intermediate residual")?;
+        let relative = l2_norm(&s) / b_norm;
+        if !relative.is_finite() {
+            return Err("Banded BiCGSTAB: non-finite residual norm.".into());
+        }
+        if relative <= tol {
             for i in 0..n {
                 x[i] += alpha * p[i];
             }
+            restore_scale(&mut x, rhs_scale, "Banded BiCGSTAB solution")?;
             return Ok(x);
         }
 
@@ -114,24 +177,36 @@ pub(crate) fn solve_banded_bicgstab_left_jacobi(
         for i in 0..n {
             t[i] = as_vec[i] / diag[i];
         }
+        ensure_finite(&t, "Banded BiCGSTAB operator result")?;
 
         let t_dot_t = dot(&t, &t);
+        if !t_dot_t.is_finite() {
+            return Err("BiCGSTAB breakdown (non-finite t·t).".into());
+        }
         if t_dot_t.abs() < 1e-300 {
             return Err("BiCGSTAB breakdown (t·t ~ 0).".into());
         }
         omega = dot(&t, &s) / t_dot_t;
+        if !omega.is_finite() {
+            return Err("BiCGSTAB breakdown (non-finite omega).".into());
+        }
         if omega.abs() < 1e-300 {
             return Err("BiCGSTAB breakdown (omega ~ 0).".into());
         }
 
         for i in 0..n {
             x[i] += alpha * p[i] + omega * s[i];
-        }
-        for i in 0..n {
             r[i] = s[i] - omega * t[i];
         }
+        ensure_finite(&x, "Banded BiCGSTAB iterate")?;
+        ensure_finite(&r, "Banded BiCGSTAB residual")?;
 
-        if l2_norm(&r) / b_norm <= tol {
+        let relative = l2_norm(&r) / b_norm;
+        if !relative.is_finite() {
+            return Err("Banded BiCGSTAB: non-finite residual norm.".into());
+        }
+        if relative <= tol {
+            restore_scale(&mut x, rhs_scale, "Banded BiCGSTAB solution")?;
             return Ok(x);
         }
 
@@ -150,19 +225,27 @@ pub(crate) fn solve_banded_gauss_seidel(
     max_iter: usize,
 ) -> Result<Vec<f64>, String> {
     let n = diag.len();
-    if rhs.len() != n {
-        return Err("RHS length mismatch in Gauss-Seidel solve.".into());
-    }
-    if n == 0 {
-        return Err("Empty system in Gauss-Seidel solve.".into());
+    let bw = validate_bands(diag, upper, lower, rhs, "Gauss-Seidel")?;
+    if !tol.is_finite() || tol <= 0.0 {
+        return Err("Invalid tolerance in Gauss-Seidel solve.".into());
     }
     if diag.iter().any(|d| !d.is_finite() || *d == 0.0) {
         return Err("Invalid diagonal in Gauss-Seidel solve.".into());
     }
 
-    let bw = upper.len().min(lower.len());
-    let rhs_norm = l2_norm(rhs).max(1e-300);
+    ensure_finite(rhs, "Gauss-Seidel right-hand side")?;
+    let rhs_norm = l2_norm(rhs);
+    if !rhs_norm.is_finite() {
+        return Err("Gauss-Seidel: non-finite RHS norm.".into());
+    }
     let mut x = vec![0.0; n];
+    if rhs_norm == 0.0 {
+        return Ok(x);
+    }
+    let residual_tolerance = tol * rhs_norm;
+    if !residual_tolerance.is_finite() {
+        return Err("Gauss-Seidel: non-finite residual tolerance.".into());
+    }
 
     for _iter in 0..max_iter {
         let x_old = x.clone();
@@ -191,7 +274,12 @@ pub(crate) fn solve_banded_gauss_seidel(
         for i in 0..n {
             r[i] = ax[i] - rhs[i];
         }
-        if l2_norm(&r) <= tol * rhs_norm {
+        let residual_norm = l2_norm(&r);
+        if !residual_norm.is_finite() {
+            return Err("Gauss-Seidel: non-finite residual norm.".into());
+        }
+        if residual_norm <= residual_tolerance {
+            ensure_finite(&x, "Gauss-Seidel solution")?;
             return Ok(x);
         }
     }
@@ -205,29 +293,14 @@ pub(crate) fn solve_spd_symmetric_banded_cholesky(
     rhs: &[f64],
 ) -> Result<Vec<f64>, String> {
     let n = diag.len();
-    if rhs.len() != n {
-        return Err("RHS length mismatch in banded Cholesky solve.".into());
-    }
-    if n == 0 {
-        return Err("Empty system in banded Cholesky solve.".into());
-    }
-    if diag.iter().any(|d| !d.is_finite() || *d <= 0.0) {
+    let bw = validate_bands(diag, bands, bands, rhs, "Banded Cholesky")?;
+    if diag.iter().any(|d| *d <= 0.0) {
         return Err("Invalid diagonal in banded Cholesky solve.".into());
-    }
-    if bands.iter().any(|b| b.iter().any(|x| !x.is_finite())) {
-        return Err("Invalid band entries in banded Cholesky solve.".into());
     }
 
     // A is represented by:
     // - diag[i] = A_{i,i}
     // - bands[d-1][i] = A_{i, i+d} = A_{i+d, i} for d=1..bw
-    let bw = bands.len();
-    for (d, b) in bands.iter().enumerate() {
-        let expected = n.saturating_sub(d + 1);
-        if b.len() != expected {
-            return Err("Band length mismatch in banded Cholesky solve.".into());
-        }
-    }
 
     // Cholesky factor L (lower-triangular banded), stored similarly:
     // - l_diag[i] = L_{i,i}
@@ -295,6 +368,7 @@ pub(crate) fn solve_spd_symmetric_banded_cholesky(
         }
         y[i] = sum / l_diag[i];
     }
+    ensure_finite(&y, "Banded Cholesky forward solution")?;
 
     // Back solve: L^T x = y
     let mut x = vec![0.0; n];
@@ -308,6 +382,7 @@ pub(crate) fn solve_spd_symmetric_banded_cholesky(
         }
         x[i] = sum / l_diag[i];
     }
+    ensure_finite(&x, "Banded Cholesky solution")?;
 
     Ok(x)
 }
@@ -318,9 +393,7 @@ pub(crate) fn solve_spd_symmetric_banded_dense_fallback(
     rhs: &[f64],
 ) -> Result<Vec<f64>, String> {
     let n = diag.len();
-    if rhs.len() != n {
-        return Err("RHS length mismatch in dense fallback solve.".into());
-    }
+    validate_bands(diag, bands, bands, rhs, "Dense Cholesky fallback")?;
     let mut a = DenseMatrix::zeros(n);
     for i in 0..n {
         a.set(i, i, diag[i]);
@@ -381,6 +454,8 @@ impl SymmetricBandMatrix {
     /// Cholesky factorization A = L L^T of a symmetric positive definite band matrix; L keeps the band.
     pub fn cholesky(&self) -> Result<BandedCholeskyFactor, String> {
         let (n, bw) = (self.n, self.bandwidth);
+        ensure_finite(&self.diag, "Banded Cholesky diagonal")?;
+        ensure_finite(&self.lower, "Banded Cholesky lower band")?;
         let mut l = BandedCholeskyFactor { n, bandwidth: bw, diag: vec![0.0; n], lower: self.lower.clone() };
         // Row-oriented Cholesky-Crout: for row i and k < i,
         //   L_ik = (A_ik - sum_{m<k} L_im L_km) / L_kk,   L_ii = sqrt(A_ii - sum_{m<i} L_im^2),
@@ -406,6 +481,8 @@ impl SymmetricBandMatrix {
             }
             l.diag[i] = d.sqrt();
         }
+        ensure_finite(&l.diag, "Banded Cholesky factor diagonal")?;
+        ensure_finite(&l.lower, "Banded Cholesky factor lower band")?;
         Ok(l)
     }
 }
@@ -426,6 +503,9 @@ impl BandedCholeskyFactor {
         if rhs.len() != n {
             return Err(format!("Banded Cholesky solve: right-hand side of length {} for dimension {n}.", rhs.len()));
         }
+        ensure_finite(rhs, "Banded Cholesky solve right-hand side")?;
+        ensure_finite(&self.diag, "Banded Cholesky factor diagonal")?;
+        ensure_finite(&self.lower, "Banded Cholesky factor lower band")?;
         // Forward substitution L y = rhs.
         let mut x = rhs.to_vec();
         for i in 0..n {
@@ -435,6 +515,7 @@ impl BandedCholeskyFactor {
             }
             x[i] = sum / self.diag[i];
         }
+        ensure_finite(&x, "Banded Cholesky forward solution")?;
         // Back substitution L^T x = y, by rows of L: once x_i is known, remove its contribution
         // L_ik x_i from the equations k < i.
         for i in (0..n).rev() {
@@ -444,6 +525,7 @@ impl BandedCholeskyFactor {
                 x[k] -= self.lower[i * bw + k + bw - i] * xi;
             }
         }
+        ensure_finite(&x, "Banded Cholesky solution")?;
         Ok(x)
     }
 }
@@ -503,5 +585,100 @@ mod tests {
         band.set_diagonal(2, 1.0);
         band.set_lower(1, 0, 2.0); // [[1,2],[2,1]] has eigenvalue -1
         assert!(band.cholesky().is_err());
+    }
+
+    #[test]
+    fn banded_cholesky_rejects_non_finite_inputs_and_solutions() {
+        let mut band = SymmetricBandMatrix::zeros(2, 1);
+        band.set_diagonal(0, 1.0);
+        band.set_diagonal(1, 2.0);
+        band.set_lower(1, 0, 0.1);
+        band.set_diagonal(0, f64::NAN);
+        assert!(band.cholesky().is_err());
+
+        band.set_diagonal(0, 1.0);
+        let factor = band.cholesky().unwrap();
+        assert!(factor.solve(&[1.0, f64::NAN]).is_err());
+
+        let mut tiny = SymmetricBandMatrix::zeros(1, 0);
+        tiny.set_diagonal(0, 1.0e-320);
+        let factor = tiny.cholesky().unwrap();
+        assert!(factor.solve(&[1.0e308]).is_err());
+    }
+
+    #[test]
+    fn banded_bicgstab_scales_tiny_and_huge_rhs_values() {
+        let diagonal = vec![1.0];
+        let upper: Vec<Vec<f64>> = Vec::new();
+        let lower: Vec<Vec<f64>> = Vec::new();
+        for scale in [1.0e-200, 1.0e200] {
+            let x = solve_banded_bicgstab_left_jacobi(
+                &diagonal,
+                &upper,
+                &lower,
+                &[scale],
+                1.0e-13,
+                20,
+            )
+            .unwrap();
+            assert!((x[0] / scale - 1.0).abs() < 1.0e-13, "scale {scale}: {x:?}");
+        }
+        let scale = f64::MAX / 1.25;
+        let x = solve_banded_bicgstab_left_jacobi(
+            &[1.0, 1.0],
+            &upper,
+            &lower,
+            &[scale, scale],
+            1.0e-13,
+            20,
+        )
+        .unwrap();
+        assert!(x.iter().all(|value| (value / scale - 1.0).abs() < 1.0e-13), "{x:?}");
+        assert!(solve_banded_bicgstab_left_jacobi(
+            &diagonal,
+            &upper,
+            &lower,
+            &[f64::NAN],
+            1.0e-13,
+            20,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn banded_solvers_reject_invalid_band_dimensions_before_zero_rhs() {
+        let diagonal = [1.0, 1.0];
+        let valid = vec![vec![0.1]];
+        let short = vec![Vec::<f64>::new()];
+        let none: Vec<Vec<f64>> = Vec::new();
+        let extra = vec![vec![0.1], Vec::<f64>::new()];
+        let nonfinite = vec![vec![f64::NAN]];
+        let zero_rhs = [0.0, 0.0];
+
+        assert!(solve_banded_bicgstab_left_jacobi(&diagonal, &valid, &none, &zero_rhs, 1e-13, 20).is_err());
+        assert!(solve_banded_bicgstab_left_jacobi(&diagonal, &short, &short, &zero_rhs, 1e-13, 20).is_err());
+        assert!(solve_banded_bicgstab_left_jacobi(&diagonal, &extra, &extra, &zero_rhs, 1e-13, 20).is_err());
+        assert!(solve_banded_bicgstab_left_jacobi(&diagonal, &nonfinite, &nonfinite, &zero_rhs, 1e-13, 20).is_err());
+        assert!(solve_banded_bicgstab_left_jacobi(&diagonal, &valid, &valid, &[0.0], 1e-13, 20).is_err());
+        assert!(solve_banded_gauss_seidel(&diagonal, &valid, &none, &zero_rhs, 1e-13, 20).is_err());
+        assert!(solve_spd_symmetric_banded_cholesky(&diagonal, &short, &zero_rhs).is_err());
+        assert!(solve_spd_symmetric_banded_dense_fallback(&diagonal, &short, &zero_rhs).is_err());
+    }
+
+    #[test]
+    fn gauss_seidel_rejects_invalid_tolerances() {
+        let diagonal = vec![1.0];
+        let bands: Vec<Vec<f64>> = Vec::new();
+        for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(solve_banded_gauss_seidel(
+                &diagonal,
+                &bands,
+                &bands,
+                &[1.0],
+                tolerance,
+                20,
+            )
+            .is_err());
+        }
     }
 }

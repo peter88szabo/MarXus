@@ -1586,7 +1586,7 @@ Potential[kcal/mol] 2\n        0. 1.\n      End\n";
         let depths = [25.0 / CM1_TO_KCAL, 20.0 / CM1_TO_KCAL];
         for t in [300.0, 500.0] {
             let kt = KB_CM * t;
-            let kappa_exact = eckart(1.0 / kt, 1500.0, depths[0], depths[1], 0.1, depths[0] + 40.0 * kt);
+            let kappa_exact = eckart(1.0 / kt, 1500.0, depths[0], depths[1], 0.1, depths[0] + 40.0 * kt).unwrap();
             let kappa_mess = MessEckartTunneling::new(1500.0, depths).unwrap().canonical_factor(kt);
             let ratio = k_inf(&mess, t) / k_inf(&exact, t);
             assert!((ratio / (kappa_mess / kappa_exact) - 1.0).abs() < 1e-2, "T {t}: {ratio} vs {}", kappa_mess / kappa_exact);
@@ -1906,7 +1906,7 @@ End
         }
         let options = ChemicalActivationOptions { collision_model: m.collision_model, steady_state: SteadyState::Final };
         let op = crate::masterequation::chemical_activation_operator::assemble_operator(network, &Conditions { temperature_kelvin: 500.0, pressure_torr: 760.0 }, &options).unwrap();
-        let symmetrized = crate::masterequation::chemical_activation_steady_state::symmetrize(&op);
+        let symmetrized = crate::masterequation::chemical_activation_steady_state::symmetrize(&op).unwrap();
         assert!(symmetrized.max_relative_asymmetry < 1e-10, "{:e}", symmetrized.max_relative_asymmetry);
     }
 

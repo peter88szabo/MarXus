@@ -33,12 +33,23 @@ fn normalized(mut dist: Vec<f64>, what: &str) -> Result<Vec<f64>, String> {
     if dist.iter().any(|x| !(*x >= 0.0) || !x.is_finite()) {
         return Err(format!("{what}: the distribution must be finite and >= 0."));
     }
-    let total: f64 = dist.iter().sum();
-    if !(total > 0.0) {
+    let scale = dist.iter().copied().fold(0.0_f64, f64::max);
+    if scale == 0.0 {
         return Err(format!("{what}: the distribution is zero everywhere."));
     }
-    dist.iter_mut().for_each(|x| *x /= total);
+    let scaled_total = dist.iter().map(|&x| x / scale).sum::<f64>();
+    if !scaled_total.is_finite() || scaled_total <= 0.0 {
+        return Err(format!("{what}: invalid normalized mass."));
+    }
+    dist.iter_mut().for_each(|x| *x = (*x / scale) / scaled_total);
     Ok(dist)
+}
+
+fn validate_thermal_parameters(grain_width_cm1: f64, kt_cm1: f64, what: &str) -> Result<(), String> {
+    if !grain_width_cm1.is_finite() || grain_width_cm1 <= 0.0 || !kt_cm1.is_finite() || kt_cm1 <= 0.0 {
+        return Err(format!("{what}: the grain width and kT must be positive and finite."));
+    }
+    Ok(())
 }
 
 /// Fraction of a normalized distribution that may be lost beyond the top of the receiving grid.
@@ -46,6 +57,7 @@ pub const MAX_TRUNCATED_FRACTION: f64 = 1.0e-10;
 
 /// Thermal (Boltzmann) distribution rho(E_i) exp(-E_i/kT) on a grid, normalized.
 pub fn thermal_distribution(rho: &[f64], grain_width_cm1: f64, kt_cm1: f64) -> Result<Vec<f64>, String> {
+    validate_thermal_parameters(grain_width_cm1, kt_cm1, "Thermal distribution")?;
     if rho.iter().any(|r| !(*r >= 0.0) || !r.is_finite()) {
         return Err("Thermal distribution: the density of states must be finite and >= 0.".into());
     }
@@ -56,6 +68,9 @@ pub fn thermal_distribution(rho: &[f64], grain_width_cm1: f64, kt_cm1: f64) -> R
 
 /// exp(log_weight) normalized, evaluated relative to the largest weight (no under- or overflow).
 fn from_log_weights(log_weight: &[f64], what: &str) -> Result<Vec<f64>, String> {
+    if log_weight.iter().any(|l| l.is_nan() || *l == f64::INFINITY) {
+        return Err(format!("{what}: the log weights must not be NaN or positive infinity."));
+    }
     let max = log_weight.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     if !max.is_finite() {
         return Err(format!("{what}: the distribution is zero everywhere."));
@@ -77,6 +92,7 @@ pub fn thermal_source_from_rate(
     grain_width_cm1: f64,
     kt_cm1: f64,
 ) -> Result<Vec<f64>, String> {
+    validate_thermal_parameters(grain_width_cm1, kt_cm1, "Thermal source")?;
     if rho.len() != reverse_rate_s_inv.len() {
         return Err(format!(
             "Thermal source: {} densities of states for {} rate coefficients.",
@@ -109,6 +125,11 @@ pub fn thermal_entrance_source(
     channels: &[(usize, usize)],
     kt_cm1: f64,
 ) -> Result<Vec<Vec<f64>>, String> {
+    if !kt_cm1.is_finite() || kt_cm1 <= 0.0 {
+        return Err("Thermal entrance source: kT must be positive and finite.".into());
+    }
+    // Closed networks are valid sources; only the basic grid/rate consistency is required here.
+    network.validate()?;
     if channels.is_empty() {
         return Err("Thermal entrance source: no entrance channel given.".into());
     }
@@ -134,12 +155,21 @@ pub fn thermal_entrance_source(
             }
         }
     }
+    if log_weight.iter().flatten().any(|l| l.is_nan() || *l == f64::INFINITY) {
+        return Err("Thermal entrance source: invalid non-finite log weight.".into());
+    }
     let max = log_weight.iter().flatten().cloned().fold(f64::NEG_INFINITY, f64::max);
     if !max.is_finite() {
         return Err("Thermal entrance source: the entrance channels are closed on the whole grid.".into());
     }
     let mut f: Vec<Vec<f64>> = log_weight.iter().map(|lw| lw.iter().map(|l| (l - max).exp()).collect()).collect();
+    if f.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("Thermal entrance source: non-finite unnormalized weight.".into());
+    }
     let total: f64 = f.iter().flatten().sum();
+    if !total.is_finite() || total <= 0.0 {
+        return Err("Thermal entrance source: invalid total entrance flux.".into());
+    }
     f.iter_mut().flatten().for_each(|x| *x /= total);
     Ok(f)
 }
@@ -153,6 +183,7 @@ pub fn thermal_source_from_sum_of_states(
     grain_width_cm1: f64,
     kt_cm1: f64,
 ) -> Result<Vec<f64>, String> {
+    validate_thermal_parameters(grain_width_cm1, kt_cm1, "Thermal source")?;
     if threshold_grain >= grains {
         return Err(format!("Thermal source: threshold grain {threshold_grain} beyond the grid ({grains} grains)."));
     }
@@ -186,13 +217,13 @@ pub fn single_grain_source(grains: usize, grain: usize) -> Result<Vec<f64>, Stri
 
 /// Place the masses `mass[m]` at grains `first + m` of a grid of `grains` grains (`first` may be
 /// negative); masses that fall outside the grid may not exceed MAX_TRUNCATED_FRACTION of the total.
-fn place_on_grid(grains: usize, first: isize, mass: &[f64], what: &str) -> Result<Vec<f64>, String> {
+fn place_on_grid(grains: usize, first: i128, mass: &[f64], what: &str) -> Result<Vec<f64>, String> {
     let total: f64 = mass.iter().sum();
     let mut f = vec![0.0; grains];
     let mut lost = 0.0;
     for (m, &x) in mass.iter().enumerate() {
-        let i = first + m as isize;
-        if i >= 0 && (i as usize) < grains {
+        let i = first.checked_add(m as i128);
+        if let Some(i) = i.filter(|&i| i >= 0 && (i as u128) < grains as u128) {
             f[i as usize] = x;
         } else {
             lost += x;
@@ -226,7 +257,7 @@ pub fn convolution_source(grains: usize, threshold_grain: usize, a: &[f64], b: &
             c[k + l] += x * y;
         }
     }
-    place_on_grid(grains, threshold_grain as isize, &c, "Convolution source")
+    place_on_grid(grains, threshold_grain as i128, &c, "Convolution source")
 }
 
 /// Shift approximation of PO14 eqs. 12-13: F(E) = n_A(E + RE - <E_B>), with the 0 K reaction energy
@@ -240,8 +271,19 @@ pub fn shifted_source(
     grain_width_cm1: f64,
 ) -> Result<Vec<f64>, String> {
     let n_a = normalized(activated_reactant.to_vec(), "Shifted source")?;
+    if !reaction_energy_cm1.is_finite()
+        || !partner_mean_energy_cm1.is_finite()
+        || !grain_width_cm1.is_finite()
+        || grain_width_cm1 <= 0.0
+    {
+        return Err("Shifted source: energies must be finite and the grain width positive and finite.".into());
+    }
     // f(E) = n_A(E + RE - <E_B>): grain j of A appears at grain j + shift, shift = (-RE + <E_B>)/dE.
-    let shift = ((-reaction_energy_cm1 + partner_mean_energy_cm1) / grain_width_cm1).round() as isize;
+    let shift_grains = (-reaction_energy_cm1 + partner_mean_energy_cm1) / grain_width_cm1;
+    if !shift_grains.is_finite() || shift_grains.abs() > i128::MAX as f64 {
+        return Err("Shifted source: the grain shift is outside the supported integer range.".into());
+    }
+    let shift = shift_grains.round() as i128;
     place_on_grid(grains, shift, &n_a, "Shifted source")
 }
 
@@ -297,6 +339,9 @@ mod tests {
         assert_close(&single[0], &expected, 1e-12);
         assert!(single[1].iter().all(|&x| x == 0.0));
         assert!(thermal_entrance_source(&network, &[(0, 9)], KT).is_err());
+        for kt in [0.0, -KT, f64::NAN, f64::INFINITY] {
+            assert!(thermal_entrance_source(&network, &[(0, 0)], kt).is_err());
+        }
     }
 
     #[test]
@@ -326,6 +371,22 @@ mod tests {
     }
 
     #[test]
+    fn thermal_sources_reject_invalid_grid_and_temperature_parameters() {
+        for (grain_width, kt) in [
+            (0.0, KT),
+            (-1.0, KT),
+            (D_E, 0.0),
+            (D_E, -KT),
+            (D_E, f64::NAN),
+            (f64::INFINITY, KT),
+        ] {
+            assert!(thermal_distribution(&[1.0, 1.0], grain_width, kt).is_err());
+            assert!(thermal_source_from_rate(&[1.0, 1.0], &[1.0, 1.0], grain_width, kt).is_err());
+            assert!(thermal_source_from_sum_of_states(2, 0, &[1.0, 1.0], grain_width, kt).is_err());
+        }
+    }
+
+    #[test]
     fn thermal_distribution_is_normalized_boltzmann() {
         let rho: Vec<f64> = (0..300).map(|i| 1.0 + i as f64).collect();
         let n = thermal_distribution(&rho, D_E, KT).unwrap();
@@ -342,5 +403,17 @@ mod tests {
         assert!(shifted_source(101, &n1, -990.0, 0.0, D_E).is_ok());
         assert!(single_grain_source(10, 10).is_err());
         assert!(convolution_source(100, 99, &[0.0, 1.0], &[1.0]).is_err());
+    }
+
+    #[test]
+    fn source_normalization_scales_and_non_finite_shifts_are_rejected() {
+        let normalized = normalized(vec![1.0e308, 1.0e308], "test").unwrap();
+        assert!((normalized.iter().sum::<f64>() - 1.0).abs() < 1.0e-15);
+        assert_eq!(normalized, vec![0.5, 0.5]);
+        assert!(shifted_source(10, &[1.0], 0.0, f64::NAN, 1.0).is_err());
+        assert!(shifted_source(10, &[1.0], f64::INFINITY, 0.0, 1.0).is_err());
+        assert!(shifted_source(10, &[1.0], -f64::MAX, f64::MAX, 1.0).is_err());
+        assert!(shifted_source(10, &[1.0, 1.0], -1.0e30, 0.0, 1.0).is_err());
+        assert!(shifted_source(10, &[1.0, 1.0], -(i128::MAX as f64), 0.0, 1.0).is_err());
     }
 }

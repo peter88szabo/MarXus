@@ -34,6 +34,7 @@ use super::chemical_activation_network::{ChannelDestination, ChemicalActivationN
 use super::chemical_activation_operator::ChemicalActivationOperator;
 use super::chemical_activation_steady_state::symmetrize;
 use crate::numeric::dense_inverse::invert_dense;
+use crate::numeric::norm::ensure_finite;
 
 /// Ratio Lambda_N / Lambda_(N+1) above which a warning says that the chemical eigenvalues are not well
 /// separated from the relaxation ones.
@@ -79,16 +80,44 @@ impl Default for CseMerging {
 /// Number of chemical eigenvectors by the relaxation projection threshold of MESS's direct method: counted from the
 /// lowest while 1 - F_ne <= `threshold` (mess.cc, `direct_diagonalization_method`: `relaxation_projection[itemp] >
 /// chemical_threshold` ends the count).
-pub fn chemical_projection_count(relaxational_projections: &[f64], threshold: f64) -> usize {
-    relaxational_projections.iter().take_while(|&&p| p <= threshold).count()
+pub fn chemical_projection_count(relaxational_projections: &[f64], threshold: f64) -> Result<usize, String> {
+    ensure_finite(relaxational_projections, "CSE relaxational projections")?;
+    if !threshold.is_finite() {
+        return Err(format!("CSE projection count: non-finite threshold {threshold}."));
+    }
+    Ok(relaxational_projections.iter().take_while(|&&p| p <= threshold).count())
 }
 
 /// Number of chemical eigenvalues: the eigenvalues (ascending) Lambda_0 .. Lambda_(N-1) that are at most
 /// `chemical_eigenvalue_max` x Lambda_N, counted from the lowest (MESS: `eigenval[itemp] > chemical_threshold *
 /// relax_eval_min` ends the count, with relax_eval_min = eigenval[well_size()]).
-pub fn chemical_eigenvalue_count(values: &[f64], n_wells: usize, chemical_eigenvalue_max: f64) -> usize {
+pub fn chemical_eigenvalue_count(
+    values: &[f64],
+    n_wells: usize,
+    chemical_eigenvalue_max: f64,
+) -> Result<usize, String> {
+    if values.len() <= n_wells {
+        return Err(format!(
+            "CSE eigenvalue count: {} values cannot provide {n_wells} chemical values and one relaxation value.",
+            values.len()
+        ));
+    }
+    ensure_finite(values, "CSE eigenvalue spectrum")?;
+    if values.windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err("CSE eigenvalue count: the spectrum is not ascending.".into());
+    }
+    if !chemical_eigenvalue_max.is_finite() || chemical_eigenvalue_max < 0.0 {
+        return Err(format!("CSE eigenvalue count: invalid threshold {chemical_eigenvalue_max}."));
+    }
     let relaxation = values[n_wells];
-    values[..n_wells].iter().take_while(|&&v| v <= chemical_eigenvalue_max * relaxation).count()
+    if relaxation <= 0.0 {
+        return Err(format!("CSE eigenvalue count: nonpositive relaxation eigenvalue {relaxation}."));
+    }
+    let cutoff = chemical_eigenvalue_max * relaxation;
+    if !cutoff.is_finite() {
+        return Err("CSE eigenvalue count: non-finite eigenvalue cutoff.".into());
+    }
+    Ok(values[..n_wells].iter().take_while(|&&v| v <= cutoff).count())
 }
 
 /// The wells grouped into chemical species, and the wells in equilibrium with the bimolecular species.
@@ -125,10 +154,48 @@ fn group_projection(group: &[usize], pop_chem: &[Vec<f64>], q: &[f64]) -> f64 {
 ///    not negative; the wells left over form the bimolecular group.
 ///
 /// `pop_chem[w][lambda]` = M_(w,lambda) of the chemical eigenvectors (G13 eq. 25), `q` the Q_w of the wells.
-pub fn partition_wells(pop_chem: &[Vec<f64>], q: &[f64], chem_size: usize, well_projection_threshold: f64) -> WellPartition {
+const MAX_PARTITION_DEPTH: usize = 64;
+const MAX_PARTITION_VISITS: usize = 200_000;
+
+pub fn partition_wells(
+    pop_chem: &[Vec<f64>],
+    q: &[f64],
+    chem_size: usize,
+    well_projection_threshold: f64,
+) -> Result<WellPartition, String> {
     let n = pop_chem.len();
+    if n == 0 || q.len() != n {
+        return Err("CSE partition: population and well-partition dimensions differ.".into());
+    }
+    if chem_size == 0 || chem_size > n {
+        return Err(format!("CSE partition: invalid chemical size {chem_size} for {n} wells."));
+    }
+    if !well_projection_threshold.is_finite() || !(0.0..=1.0).contains(&well_projection_threshold) {
+        return Err("CSE partition: the well projection threshold must be finite and lie in [0, 1].".into());
+    }
+    if q.iter().any(|&x| !x.is_finite() || x <= 0.0) {
+        return Err("CSE partition: every well partition function must be positive and finite.".into());
+    }
+    if !q.iter().sum::<f64>().is_finite() {
+        return Err("CSE partition: the total partition function is not finite.".into());
+    }
+    if pop_chem.iter().any(|row| {
+        row.len() != chem_size || row.iter().any(|&x| !x.is_finite())
+    }) {
+        return Err("CSE partition: projected eigenvectors have invalid dimensions or non-finite entries.".into());
+    }
+
     let mut order: Vec<usize> = (0..n).collect();
-    let own: Vec<f64> = (0..n).map(|w| group_projection(&[w], pop_chem, q)).collect();
+    let own: Vec<f64> = (0..n)
+        .map(|w| {
+            let projection = group_projection(&[w], pop_chem, q);
+            if projection.is_finite() {
+                Ok(projection)
+            } else {
+                Err(format!("CSE partition: non-finite projection of well {w}."))
+            }
+        })
+        .collect::<Result<_, String>>()?;
     order.sort_by(|&a, &b| own[b].total_cmp(&own[a]).then(a.cmp(&b)));
     let mut primary = Vec::new();
     for &w in &order {
@@ -136,6 +203,12 @@ pub fn partition_wells(pop_chem: &[Vec<f64>], q: &[f64], chem_size: usize, well_
             break;
         }
         primary.push(w);
+    }
+    if primary.len() > MAX_PARTITION_DEPTH {
+        return Err(format!(
+            "CSE partition: primary-well depth {} exceeds the limit {MAX_PARTITION_DEPTH}.",
+            primary.len()
+        ));
     }
 
     // All partitions of the primary wells into exactly chem_size non-empty groups (restricted growth strings).
@@ -149,7 +222,17 @@ pub fn partition_wells(pop_chem: &[Vec<f64>], q: &[f64], chem_size: usize, well_
         chem_size: usize,
         score: &dyn Fn(&[Vec<usize>]) -> f64,
         best: &mut Option<(f64, Vec<Vec<usize>>)>,
-    ) {
+        visits: &mut usize,
+    ) -> Result<(), String> {
+        *visits = visits
+            .checked_add(1)
+            .ok_or("CSE partition: visitation counter overflow.")?;
+        if *visits > MAX_PARTITION_VISITS {
+            return Err(format!("CSE partition: more than {MAX_PARTITION_VISITS} partition visits."));
+        }
+        if k > MAX_PARTITION_DEPTH {
+            return Err(format!("CSE partition: recursion depth exceeds {MAX_PARTITION_DEPTH}."));
+        }
         if k == primary.len() {
             if used == chem_size {
                 let mut groups = vec![Vec::new(); chem_size];
@@ -158,24 +241,31 @@ pub fn partition_wells(pop_chem: &[Vec<f64>], q: &[f64], chem_size: usize, well_
                 }
                 groups.iter_mut().for_each(|g| g.sort());
                 let projection = score(&groups);
+                if !projection.is_finite() {
+                    return Err("CSE partition: non-finite partition score.".into());
+                }
                 if best.as_ref().map_or(true, |(p, _)| projection > *p) {
                     *best = Some((projection, groups));
                 }
             }
-            return;
+            return Ok(());
         }
         // Not enough elements left to open the missing groups.
         if chem_size - used > primary.len() - k {
-            return;
+            return Ok(());
         }
         for label in 0..(used + 1).min(chem_size) {
             labels[k] = label;
-            visit(k + 1, used.max(label + 1), labels, primary, chem_size, score, best);
+            visit(k + 1, used.max(label + 1), labels, primary, chem_size, score, best, visits)?;
         }
+        Ok(())
     }
     let score = |groups: &[Vec<usize>]| groups.iter().map(|g| group_projection(g, pop_chem, q)).sum::<f64>();
-    visit(0, 0, &mut labels, &primary, chem_size, &score, &mut best);
-    let mut groups = best.map(|(_, g)| g).unwrap_or_default();
+    let mut visits = 0;
+    visit(0, 0, &mut labels, &primary, chem_size, &score, &mut best, &mut visits)?;
+    let mut groups = best
+        .ok_or("CSE partition: no valid non-empty partition was found.")?
+        .1;
 
     // The other wells, the best (well, group) pair first, while the projection does not decrease.
     let mut rest: Vec<usize> = (0..n).filter(|w| !primary.contains(w)).collect();
@@ -186,6 +276,9 @@ pub fn partition_wells(pop_chem: &[Vec<f64>], q: &[f64], chem_size: usize, well_
                 let mut with = group.clone();
                 with.push(w);
                 let raise = group_projection(&with, pop_chem, q) - group_projection(group, pop_chem, q);
+                if !raise.is_finite() {
+                    return Err("CSE partition: non-finite secondary-well projection gain.".into());
+                }
                 if choice.map_or(true, |(best, _, _)| raise > best) {
                     choice = Some((raise, r, g));
                 }
@@ -199,8 +292,12 @@ pub fn partition_wells(pop_chem: &[Vec<f64>], q: &[f64], chem_size: usize, well_
             _ => break,
         }
     }
-    let projection_error = chem_size as f64 - score(&groups);
-    WellPartition { groups, bimolecular_group: rest, projection_error }
+    let final_score = score(&groups);
+    let projection_error = chem_size as f64 - final_score;
+    if !final_score.is_finite() || !projection_error.is_finite() {
+        return Err("CSE partition: non-finite final projection error.".into());
+    }
+    Ok(WellPartition { groups, bimolecular_group: rest, projection_error })
 }
 
 /// A prepared distribution F (a pulse) on the CSE description (G13 eqs. 13, 14, 24, 37-41): per unit of F, the populations
@@ -331,6 +428,7 @@ pub fn phenomenological_rate_coefficients_with_sources(
     solver: EigenSolver,
     merging: &CseMerging,
 ) -> Result<PhenomenologicalRates, String> {
+    network.validate_exit_reachability()?;
     if !(merging.chemical_eigenvalue_max > 0.0 && merging.chemical_eigenvalue_max < 1.0) {
         return Err(format!(
             "CSE analysis: ChemicalEigenvalueMax = {} is outside 0 < value < 1. MESS's direct method reads a value \
@@ -339,7 +437,7 @@ pub fn phenomenological_rate_coefficients_with_sources(
             merging.chemical_eigenvalue_max
         ));
     }
-    let symmetrized = symmetrize(op);
+    let symmetrized = symmetrize(op)?;
     require_symmetry(symmetrized.max_relative_asymmetry)?;
     let (values, vectors) = full_decomposition(&symmetrized.dense(), solver)?;
     let n_wells = network.wells.len();
@@ -347,13 +445,20 @@ pub fn phenomenological_rate_coefficients_with_sources(
     if n_states <= n_wells {
         return Err("CSE analysis: fewer states than wells.".into());
     }
+    for (l, &value) in values.iter().enumerate() {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(format!(
+                "CSE analysis: eigenvalue {l} = {value:e} s-1 is not positive; the CSE rate formulas require positive, non-null denominators."
+            ));
+        }
+    }
     let d = &symmetrized.d;
     // Q_i and the states of every well.
     let mut q = vec![0.0; n_wells];
     for (k, &(w, _)) in op.states.iter().enumerate() {
         q[w] += d[k] * d[k];
     }
-    if let Some(w) = q.iter().position(|x| !(*x > 0.0)) {
+    if let Some(w) = q.iter().position(|x| !x.is_finite() || *x <= 0.0) {
         return Err(format!("CSE analysis: well '{}' has no states.", network.wells[w].name));
     }
 
@@ -408,9 +513,9 @@ pub fn phenomenological_rate_coefficients_with_sources(
     let projections: Vec<f64> =
         (0..n_wells_all).map(|l| 1.0 - (0..n_wells_all).map(|w| m_wells[w][l] * m_wells[w][l]).sum::<f64>()).collect();
     let chem_size = match merging.criterion {
-        ChemicalSubspaceCriterion::RelaxationProjection => chemical_projection_count(&projections, merging.chemical_eigenvalue_max),
+        ChemicalSubspaceCriterion::RelaxationProjection => chemical_projection_count(&projections, merging.chemical_eigenvalue_max)?,
         ChemicalSubspaceCriterion::EigenvalueRatio => {
-            chemical_eigenvalue_count(&values, n_wells_all, merging.chemical_eigenvalue_max)
+            chemical_eigenvalue_count(&values, n_wells_all, merging.chemical_eigenvalue_max)?
         }
     };
     let partition = if chem_size == n_wells_all {
@@ -419,7 +524,7 @@ pub fn phenomenological_rate_coefficients_with_sources(
         WellPartition { groups: Vec::new(), bimolecular_group: (0..n_wells_all).collect(), projection_error: 0.0 }
     } else {
         let pop_chem: Vec<Vec<f64>> = m_wells.iter().map(|row| row[..chem_size].to_vec()).collect();
-        partition_wells(&pop_chem, &q, chem_size, merging.well_projection_threshold)
+        partition_wells(&pop_chem, &q, chem_size, merging.well_projection_threshold)?
     };
     let groups = &partition.groups;
     let n = groups.len();
@@ -459,30 +564,65 @@ pub fn phenomenological_rate_coefficients_with_sources(
     };
     let kappa: Vec<Vec<f64>> =
         (0..n_wells_all).map(|w| (0..bimolecular.len()).map(|nu| kappa_sum(w, nu, n..values.len())).collect()).collect();
-    let kappa_sum_rule_max_deviation = (0..n_wells_all)
-        .map(|w| ((0..bimolecular.len()).map(|nu| kappa_sum(w, nu, 0..values.len())).sum::<f64>() - 1.0).abs())
-        .fold(0.0, f64::max);
+    let mut kappa_sum_rule_max_deviation = 0.0_f64;
+    for w in 0..n_wells_all {
+        let mut sum = 0.0;
+        for nu in 0..bimolecular.len() {
+            let value = kappa_sum(w, nu, 0..values.len());
+            if !value.is_finite() {
+                return Err(format!("CSE analysis: non-finite kappa sum for well {w}, channel {nu}."));
+            }
+            sum += value;
+        }
+        let deviation = (sum - 1.0).abs();
+        if !deviation.is_finite() {
+            return Err(format!("CSE analysis: non-finite kappa sum rule for well {w}."));
+        }
+        kappa_sum_rule_max_deviation = kappa_sum_rule_max_deviation.max(deviation);
+    }
 
     // k_(i->nu) (eq. 30).
     let well_to_bimolecular: Vec<Vec<f64>> = (0..n)
         .map(|i| (0..bimolecular.len()).map(|nu| (0..n).map(|l| m_inv[l][i] * p[nu][l]).sum::<f64>() / q[i].sqrt()).collect())
         .collect();
+    if well_to_well.iter().flatten().chain(well_to_bimolecular.iter().flatten()).any(|&x| !x.is_finite()) {
+        return Err("CSE analysis: non-finite phenomenological well rate.".into());
+    }
 
-    // Diagnostics.
-    let loss_balance_max_deviation = (0..n)
-        .map(|i| {
-            let out: f64 = (0..n).filter(|&j| j != i).map(|j| well_to_well[i][j]).sum::<f64>()
-                + well_to_bimolecular[i].iter().sum::<f64>();
-            (well_to_well[i][i] - out).abs() / well_to_well[i][i].abs()
-        })
-        .fold(0.0, f64::max);
+    // Diagnostics. Negative physical rates are flagged separately from numerical failure: zero and
+    // non-finite denominators are errors, while the invalid-regime policy for negative rates remains explicit.
+    let mut warnings = Vec::new();
+    let mut loss_balance_max_deviation = 0.0_f64;
+    for i in 0..n {
+        let diagonal = well_to_well[i][i];
+        if !diagonal.is_finite() || diagonal == 0.0 {
+            return Err(format!("CSE analysis: well {i} has a zero or non-finite loss rate ({diagonal})."));
+        }
+        if diagonal < 0.0 {
+            warnings.push(format!(
+                "CSE analysis produced a negative loss rate for well {i} ({diagonal:e} s-1): the result is outside \
+                 the physical CSE regime and must not be interpreted as a usable rate coefficient."
+            ));
+        }
+        let out: f64 = (0..n).filter(|&j| j != i).map(|j| well_to_well[i][j]).sum::<f64>()
+            + well_to_bimolecular[i].iter().sum::<f64>();
+        let deviation = (diagonal - out).abs() / diagonal.abs();
+        if !deviation.is_finite() {
+            return Err(format!("CSE analysis: non-finite loss balance for well {i}."));
+        }
+        loss_balance_max_deviation = loss_balance_max_deviation.max(deviation);
+    }
     let mut detailed_balance_max_deviation: f64 = 0.0;
     for i in 0..n {
         for j in i + 1..n {
             let (a, b) = (well_to_well[i][j] * q[i], well_to_well[j][i] * q[j]);
             let scale = a.abs().max(b.abs());
             if scale > 0.0 {
-                detailed_balance_max_deviation = detailed_balance_max_deviation.max((a - b).abs() / scale);
+                let deviation = (a - b).abs() / scale;
+                if !deviation.is_finite() {
+                    return Err(format!("CSE analysis: non-finite detailed-balance deviation for wells {i}, {j}."));
+                }
+                detailed_balance_max_deviation = detailed_balance_max_deviation.max(deviation);
             }
         }
     }
@@ -494,7 +634,6 @@ pub fn phenomenological_rate_coefficients_with_sources(
     let well_names: Vec<String> = network.wells.iter().map(|w| w.name.clone()).collect();
     let species_names: Vec<String> =
         groups.iter().map(|g| g.iter().map(|&w| well_names[w].clone()).collect::<Vec<_>>().join("+")).collect();
-    let mut warnings = Vec::new();
     if n < n_wells_all {
         let eigenvalues: Vec<String> = values[..n_wells_all].iter().map(|v| format!("{v:.4e}")).collect();
         let free: Vec<String> = partition.bimolecular_group.iter().map(|&w| well_names[w].clone()).collect();
@@ -553,13 +692,16 @@ pub fn phenomenological_rate_coefficients_with_sources(
     // Rows of a bimolecular species with capture rate coefficient k^(c) (eqs. 28, 21, 22); 1/Q_nu = k^(c)/sum k_(->nu) f0 (eq. 23).
     // Eq. 21 runs over every eigenstate that is not chemical.
     let source_rates = |name: &str, capture: f64, role: &str| -> Result<ReactantRates, String> {
+        if !capture.is_finite() || capture <= 0.0 {
+            return Err(format!("CSE analysis: the {role} '{name}' has an invalid capture rate {capture}."));
+        }
         let r = bimolecular
             .iter()
             .position(|b| b == name)
             .ok_or_else(|| format!("CSE analysis: no channel leads to the {role} '{name}'."))?;
         let denominator: f64 = (0..n_states).map(|k| k_into[r][k] * d[k] * d[k]).sum();
-        if !(denominator > 0.0) {
-            return Err(format!("CSE analysis: the {role} '{name}' has no association flux."));
+        if !denominator.is_finite() || denominator <= 0.0 {
+            return Err(format!("CSE analysis: the {role} '{name}' has no finite positive association flux."));
         }
         let to_well: Vec<f64> =
             (0..n).map(|i| capture * q[i].sqrt() * (0..n).map(|l| m[i][l] * p[r][l]).sum::<f64>() / denominator).collect();
@@ -573,6 +715,9 @@ pub fn phenomenological_rate_coefficients_with_sources(
             })
             .collect();
         to_bimolecular[r] = capture - to_well.iter().sum::<f64>() - to_bimolecular.iter().sum::<f64>();
+        if to_well.iter().chain(&to_bimolecular).any(|&x| !x.is_finite()) {
+            return Err(format!("CSE analysis: non-finite rate in the {role} '{name}' row."));
+        }
         Ok(ReactantRates { name: name.to_string(), capture_cm3_s: capture, to_well_cm3_s: to_well, to_bimolecular_cm3_s: to_bimolecular })
     };
     let reactant = reactant.map(|(name, capture)| source_rates(name, capture, "reactant")).transpose()?;
@@ -591,6 +736,9 @@ pub fn phenomenological_rate_coefficients_with_sources(
         if on_states.len() != n_states {
             return Err(format!("CSE analysis: the source '{name}' has {} states, the operator {n_states}.", on_states.len()));
         }
+        if on_states.iter().any(|&x| !x.is_finite() || x < 0.0) {
+            return Err(format!("CSE analysis: the source '{name}' must be finite and nonnegative."));
+        }
         let c: Vec<f64> = vectors
             .iter()
             .map(|u| {
@@ -600,14 +748,23 @@ pub fn phenomenological_rate_coefficients_with_sources(
                     .sum()
             })
             .collect();
+        if c.iter().any(|&x| !x.is_finite()) {
+            return Err(format!("CSE analysis: non-finite expansion of source '{name}'."));
+        }
         let species_populations: Vec<f64> = (0..n).map(|g| q[g].sqrt() * (0..n).map(|l| m[g][l] * c[l]).sum::<f64>()).collect();
         let prompt_bimolecular: Vec<f64> =
             (0..bimolecular.len()).map(|nu| (n..values.len()).map(|l| p[nu][l] * c[l] / values[l]).sum()).collect();
+        let source_total = on_states.iter().sum::<f64>();
+        if !source_total.is_finite()
+            || species_populations.iter().chain(&prompt_bimolecular).any(|&x| !x.is_finite())
+        {
+            return Err(format!("CSE analysis: non-finite projection of source '{name}'."));
+        }
         warnings.extend(projection_warnings(
             name,
             &species_populations,
             &prompt_bimolecular,
-            on_states.iter().sum(),
+            source_total,
             !partition.bimolecular_group.is_empty(),
         ));
         source_projections.push(SourceProjection { name: name.to_string(), species_populations, prompt_bimolecular });
@@ -677,25 +834,51 @@ pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantY
         let others: Vec<usize> = (0..rates.bimolecular.len())
             .filter(|&nu| nu != r_index)
             .collect();
+        let n = rates.wells.len();
+        if rates.well_to_well_s_inv.len() != n
+            || rates.well_to_well_s_inv.iter().any(|row| row.len() != n)
+            || rates.well_to_bimolecular_s_inv.len() != n
+            || rates.well_to_bimolecular_s_inv.iter().any(|row| row.len() != rates.bimolecular.len())
+            || reactant.to_well_cm3_s.len() != n
+            || reactant.to_bimolecular_cm3_s.len() != rates.bimolecular.len()
+        {
+            return Err("Reactant yields: inconsistent rate-table dimensions.".into());
+        }
 
         // Prompt branching of the net reaction of the reactant (wells, then the other bimolecular channels).
         let mut prompt_branching = reactant.to_well_cm3_s.clone();
         prompt_branching.extend(others.iter().map(|&nu| reactant.to_bimolecular_cm3_s[nu]));
+        if let Some((index, &value)) = prompt_branching
+            .iter()
+            .enumerate()
+            .find(|(_, x)| !x.is_finite())
+        {
+            return Err(format!(
+                "Reactant yields: prompt rate at index {index} is not finite (value {value})."
+            ));
+        }
         let net: f64 = prompt_branching.iter().sum();
+        if !net.is_finite() || net == 0.0 {
+            return Err(format!("Reactant yields: the net reaction is zero or non-finite ({net})."));
+        }
         prompt_branching.iter_mut().for_each(|x| *x /= net);
 
         // Thermal fates of the wells: absorbing chain B = (I - Q)^-1 A, with Q_ij = k_(i->j)/k_i between the
         // wells, A_i,nu = k_(i->nu)/k_i into the bimolecular channels, k_i the sum of all rates out of well i.
-        let n = rates.wells.len();
         let loss: Vec<f64> = (0..n)
             .map(|i| {
-                (0..n)
+                let value = (0..n)
                     .filter(|&j| j != i)
                     .map(|j| rates.well_to_well_s_inv[i][j])
                     .sum::<f64>()
-                    + rates.well_to_bimolecular_s_inv[i].iter().sum::<f64>()
+                    + rates.well_to_bimolecular_s_inv[i].iter().sum::<f64>();
+                if value.is_finite() && value != 0.0 {
+                    Ok(value)
+                } else {
+                    Err(format!("Reactant yields: well {i} has a zero or non-finite loss rate ({value})."))
+                }
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         let i_minus_q: Vec<Vec<f64>> = (0..n)
             .map(|i| {
                 (0..n)
@@ -709,6 +892,9 @@ pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantY
                     .collect()
             })
             .collect();
+        if i_minus_q.iter().flatten().any(|&x| !x.is_finite()) {
+            return Err("Reactant yields: non-finite absorbing-chain matrix.".into());
+        }
         let fundamental =
             invert_dense(&i_minus_q).map_err(|e| format!("Reactant yields, well chain: {e}"))?;
         let well_fates: Vec<Vec<f64>> = (0..n)
@@ -724,6 +910,9 @@ pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantY
                     .collect()
             })
             .collect();
+        if fundamental.iter().flatten().chain(well_fates.iter().flatten()).any(|&x| !x.is_finite()) {
+            return Err("Reactant yields: non-finite thermal well fate.".into());
+        }
 
         // Long-time yields: direct formation plus formation through the wells, normalized to the eventual net
         // reaction (the final return to the reactant excluded).
@@ -740,9 +929,15 @@ pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantY
             })
             .collect();
         let eventual: f64 = direct_raw.iter().chain(&via_raw).sum();
+        if !eventual.is_finite() || eventual == 0.0 {
+            return Err(format!("Reactant yields: the eventual net reaction is zero or non-finite ({eventual})."));
+        }
         let direct: Vec<f64> = direct_raw.iter().map(|x| x / eventual).collect();
         let via_wells: Vec<f64> = via_raw.iter().map(|x| x / eventual).collect();
-        let total = direct.iter().zip(&via_wells).map(|(a, b)| a + b).collect();
+        let total: Vec<f64> = direct.iter().zip(&via_wells).map(|(a, b)| a + b).collect();
+        if direct.iter().chain(&via_wells).chain(&total).any(|&x| !x.is_finite()) {
+            return Err("Reactant yields: non-finite long-time yield.".into());
+        }
         let channels = others
             .iter()
             .map(|&nu| rates.bimolecular[nu].clone())
@@ -792,10 +987,15 @@ pub(crate) mod tests {
         // Chemical eigenvalues are those with Lambda <= ChemicalEigenvalueMax x Lambda_(N+1), counted from the
         // lowest; Lambda_(N+1) is the lowest relaxation eigenvalue for N wells (MESS, direct method).
         let values = [1.0, 50.0, 300.0, 1000.0];
-        assert_eq!(chemical_eigenvalue_count(&values, 3, 0.2), 2);
-        assert_eq!(chemical_eigenvalue_count(&values, 3, 0.01), 1);
-        assert_eq!(chemical_eigenvalue_count(&values, 3, 0.5), 3);
-        assert_eq!(chemical_eigenvalue_count(&values, 3, 0.0005), 0);
+        assert_eq!(chemical_eigenvalue_count(&values, 3, 0.2).unwrap(), 2);
+        assert_eq!(chemical_eigenvalue_count(&values, 3, 0.01).unwrap(), 1);
+        assert_eq!(chemical_eigenvalue_count(&values, 3, 0.5).unwrap(), 3);
+        assert_eq!(chemical_eigenvalue_count(&values, 3, 0.0005).unwrap(), 0);
+        assert!(chemical_eigenvalue_count(&values[..3], 3, 0.2).is_err());
+        assert!(chemical_eigenvalue_count(&[1.0, f64::NAN, 300.0, 1000.0], 3, 0.2).is_err());
+        assert!(chemical_eigenvalue_count(&[1.0, 50.0, 200.0, 1000.0], 3, f64::NAN).is_err());
+        assert!(chemical_eigenvalue_count(&[1.0, 50.0, 300.0, 200.0], 3, 0.2).is_err());
+        assert!(chemical_eigenvalue_count(&[-3.0, -2.0, -1.0, 0.0], 3, 0.2).is_err());
     }
 
     #[test]
@@ -803,7 +1003,7 @@ pub(crate) mod tests {
         // One chemical eigenvector, in equilibrium between wells 0 and 1 (Q = 3 and 1), absent from well 2.
         let q = [3.0, 1.0, 2.0];
         let pop = vec![vec![(3.0f64 / 4.0).sqrt()], vec![(1.0f64 / 4.0).sqrt()], vec![0.0]];
-        let p = partition_wells(&pop, &q, 1, 0.2);
+        let p = partition_wells(&pop, &q, 1, 0.2).unwrap();
         assert_eq!(p.groups, vec![vec![0, 1]]);
         assert_eq!(p.bimolecular_group, vec![2]);
         assert!(p.projection_error.abs() < 1e-12, "{}", p.projection_error);
@@ -814,7 +1014,7 @@ pub(crate) mod tests {
         // Two chemical eigenvectors: well 2 alone, and wells 0 + 1 in equilibrium.
         let q = [3.0, 1.0, 2.0];
         let pop = vec![vec![0.0, (3.0f64 / 4.0).sqrt()], vec![0.0, (1.0f64 / 4.0).sqrt()], vec![1.0, 0.0]];
-        let p = partition_wells(&pop, &q, 2, 0.2);
+        let p = partition_wells(&pop, &q, 2, 0.2).unwrap();
         let mut groups = p.groups.clone();
         groups.sort();
         assert_eq!(groups, vec![vec![0, 1], vec![2]]);
@@ -829,10 +1029,29 @@ pub(crate) mod tests {
         let q = [3.0, 0.96, 0.04];
         let total: f64 = q.iter().sum();
         let pop: Vec<Vec<f64>> = q.iter().map(|x| vec![(x / total).sqrt()]).collect();
-        let p = partition_wells(&pop, &q, 1, 0.2);
+        let p = partition_wells(&pop, &q, 1, 0.2).unwrap();
         assert_eq!(p.groups, vec![vec![0, 1, 2]]);
         assert!(p.bimolecular_group.is_empty());
         assert!(p.projection_error.abs() < 1e-12, "{}", p.projection_error);
+    }
+
+    #[test]
+    fn partition_input_and_work_limits_are_enforced() {
+        assert!(partition_wells(&[], &[], 1, 0.2).is_err());
+        assert!(partition_wells(&[vec![f64::NAN]], &[1.0], 1, 0.2).is_err());
+        assert!(partition_wells(&[vec![1.0]], &[0.0], 1, 0.2).is_err());
+
+        let deep_pop = vec![vec![1.0]; MAX_PARTITION_DEPTH + 1];
+        let deep_q = vec![1.0; MAX_PARTITION_DEPTH + 1];
+        let error = partition_wells(&deep_pop, &deep_q, 1, 0.2).unwrap_err();
+        assert!(error.contains("depth"), "{error}");
+
+        let mut wide_pop = vec![vec![0.0; 10]; 20];
+        for row in &mut wide_pop {
+            row[0] = 1.0;
+        }
+        let error = partition_wells(&wide_pop, &vec![1.0; 20], 10, 0.2).unwrap_err();
+        assert!(error.contains("partition visits"), "{error}");
     }
 
     /// Two wells A, B with a low isomerization barrier (absolute grain 100, k = W#/(h rho) both ways): they
@@ -856,12 +1075,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn chemical_projection_count_rejects_nonfinite_inputs() {
+        assert!(chemical_projection_count(&[0.05, f64::NAN, 0.1], 0.2).is_err());
+        assert!(chemical_projection_count(&[0.05], f64::NAN).is_err());
+    }
+
+    #[test]
     fn by_default_an_eigenvector_is_chemical_while_its_relaxational_projection_is_below_the_threshold() {
         // MESS direct method (mess.cc, direct_diagonalization_method, "relaxation projection threshold"): for
         // 0 < ChemicalEigenvalueMax < 1 the eigenvectors, from the lowest, are chemical while 1 - F_ne <= the value.
         assert_eq!(ChemicalSubspaceCriterion::default(), ChemicalSubspaceCriterion::RelaxationProjection);
-        assert_eq!(chemical_projection_count(&[0.05, 0.15, 0.3], 0.2), 2);
-        assert_eq!(chemical_projection_count(&[0.25, 0.1], 0.2), 0);
+        assert_eq!(chemical_projection_count(&[0.05, 0.15, 0.3], 0.2).unwrap(), 2);
+        assert_eq!(chemical_projection_count(&[0.25, 0.1], 0.2).unwrap(), 0);
         let network = fast_equilibrium_network();
         let op = assemble_operator(&network, &conditions(), &final_options()).unwrap();
         let rates = |threshold: f64| {
@@ -1155,6 +1380,16 @@ pub(crate) mod tests {
         .unwrap();
         let projection = &rates.source_projections[0];
         let fates = reactant_yields(&rates).unwrap().unwrap().well_fates;
+        let mut zero_net = rates.clone();
+        let reactant = zero_net.reactant.as_mut().unwrap();
+        reactant.to_well_cm3_s.iter_mut().for_each(|x| *x = 0.0);
+        reactant.to_bimolecular_cm3_s.iter_mut().for_each(|x| *x = 0.0);
+        assert!(reactant_yields(&zero_net).unwrap().is_err());
+        let mut zero_loss = rates.clone();
+        zero_loss.well_to_well_s_inv.iter_mut().flatten().for_each(|x| *x = 0.0);
+        zero_loss.well_to_bimolecular_s_inv.iter_mut().flatten().for_each(|x| *x = 0.0);
+        assert!(reactant_yields(&zero_loss).unwrap().is_err());
+
         let run = ChemicalActivationRun {
             temperatures_kelvin: vec![conditions().temperature_kelvin],
             pressures_torr: vec![conditions().pressure_torr],

@@ -118,7 +118,7 @@ use MarXus::masterequation::chemically_significant_eigenvalues::{ChemicalSubspac
 use MarXus::masterequation::chemical_activation_sources::thermal_entrance_source;
 use MarXus::masterequation::chemical_activation_steady_state::LinearSolver;
 use MarXus::masterequation::direct_time_integration::{
-    integrate_master_equation, log_spaced_times, InitialState, TimeIntegrationSettings,
+    checked_log_spaced_times, integrate_master_equation, InitialState, TimeIntegrationSettings,
 };
 use MarXus::masterequation::mess_input::parse_mess_input_file;
 use MarXus::masterequation::preparation_input::{parse_preparation_in, preparation_from_deck, PreparationSpec};
@@ -151,6 +151,58 @@ use MarXus::masterequation::solution_method::{
     chemical_subspace_criterion_from_keyword, collision_integral_from_keyword, eigen_solver_from_keyword, rotor_reduced_moment_from_keyword, initial_state_from_keyword, integrator_from_keyword, Solution,
     SolutionMethod, SolutionSettings, STEADY_STATE_KEYWORD_REPLACED,
 };
+
+/// Turn collected per-condition failures into a process error after any partial output is written.
+fn reject_condition_errors(errors: &[String]) -> Result<(), String> {
+    if errors.is_empty() {
+        return Ok(());
+    }
+    let mut message = format!("{} calculation/output failure(s)", errors.len());
+    for error in errors.iter().take(3) {
+        message.push_str(&format!("\n- {error}"));
+    }
+    if errors.len() > 3 {
+        message.push_str(&format!("\n- ... and {} more", errors.len() - 3));
+    }
+    Err(message)
+}
+
+/// Prepared distributions have yields per unit source, not thermal-reactant rate coefficients.
+fn steady_state_groups_for_source(groups: Vec<QuantityGroup>, prepared: bool) -> Vec<QuantityGroup> {
+    if !prepared {
+        return groups;
+    }
+    groups
+        .into_iter()
+        .filter(|group| {
+            !group.title.contains("Bimolecular") && !group.title.starts_with("Capture, return")
+        })
+        .map(|mut group| {
+            group.title = if group.title == "Yields (% of the formed adducts)" {
+                "Prepared-source yields (% of unit prepared distribution)".into()
+            } else if group.title.starts_with("Chemical-activation rate coefficients") {
+                "Prepared-source effective chemical-activation rate coefficients k_ca (1/s)".into()
+            } else {
+                format!("Prepared-source {}", group.title)
+            };
+            group
+        })
+        .collect()
+}
+
+fn steady_state_explanation(is_intermediate: bool, prepared: bool) -> &'static str {
+    if prepared {
+        "Yields of every exit per unit of the prepared source distribution. No thermal-reactant capture, return, net-reaction, or k_inf Phi_X rate coefficient is implied by a non-thermal preparation."
+    } else if is_intermediate {
+        "J N = F with a lower absorbing barrier: the fate of the nascent, chemically activated adducts on their first\n\
+         collisional descent (Gonzalez-Garcia, Olzmann, PCCP 12, 12290 (2010), Sec. 3.2; Olzmann, PCCP 4, 3614 (2002)).\n\
+         A molecule transferred below the barrier counts as stabilized. Bimolecular rate coefficients k(R -> X) = k_inf Phi_X\n\
+         (Pilling, Robertson, Annu. Rev. Phys. Chem. 54, 245 (2003), eq. 44)."
+    } else {
+        "J N = R F without a barrier: under continuous formation, after the stabilized population has reached its own\n\
+         steady state, the yields of every exit, chemical activation and thermal reaction together (GO10 eqs. 7-9)."
+    }
+}
 
 fn main() -> Result<(), String> {
     // Positional arguments: deck, reactant; options: see the module documentation.
@@ -682,9 +734,13 @@ fn main() -> Result<(), String> {
             Ok(())
         };
 
+    // Collected throughout all requested methods; partial output is written before this is returned.
+    let mut condition_errors = Vec::new();
+
     // ---- Steady-state method.
     if let Some((label, steady_state)) = steady_state {
         let is_intermediate = matches!(steady_state, SteadyState::Intermediate { .. });
+        let prepared = preparation_spec.is_some();
         let run = ChemicalActivationRun {
             temperatures_kelvin: temperatures.clone(),
             pressures_torr: pressures.clone(),
@@ -727,35 +783,44 @@ fn main() -> Result<(), String> {
                 },
             )
         });
-        if preparation_spec.is_some() {
-            let how = steady_source_shape(&prepared_at(temperatures[0], pressures[0])?)?.1;
-            writeln!(machine, "# source of the steady state: the prepared shape of {how}").map_err(io)?;
+        if prepared {
+            match prepared_at(temperatures[0], pressures[0]).and_then(|prep| steady_source_shape(&prep)) {
+                Ok((_, how)) => {
+                    writeln!(machine, "# source of the steady state: the prepared shape of {how}").map_err(io)?;
+                }
+                Err(e) => {
+                    // The per-condition calculation above is handled below and still reaches the common
+                    // partial-output/final-error path.
+                    writeln!(machine, "# prepared-source description not available: {e}").map_err(io)?;
+                }
+            }
+            writeln!(
+                machine,
+                "# Phi values are yields per unit prepared distribution; k_ca/k_tot are prepared-source effective rates; thermal k_inf Phi_X tables are omitted"
+            )
+            .map_err(io)?;
         }
         for outcome in per_condition {
             match outcome {
                 Ok(mut r) => results.append(&mut r),
                 Err(e) => {
                     writeln!(machine, "# not available: {e}").map_err(io)?;
-                    unavailable.push(e);
+                    unavailable.push(e.clone());
+                    condition_errors.push(e);
                 }
             }
         }
-        let (title, text) = if is_intermediate {
-            (
-                "INTERMEDIATE STEADY STATE (absorbing barrier below the lowest threshold of each well)",
-                "J N = F with a lower absorbing barrier: the fate of the nascent, chemically activated adducts on their first\n\
-                 collisional descent (Gonzalez-Garcia, Olzmann, PCCP 12, 12290 (2010), Sec. 3.2; Olzmann, PCCP 4, 3614 (2002)).\n\
-                 A molecule transferred below the barrier counts as stabilized. Bimolecular rate coefficients k(R -> X) = k_inf Phi_X\n\
-                 (Pilling, Robertson, Annu. Rev. Phys. Chem. 54, 245 (2003), eq. 44).",
-            )
+        let title = if is_intermediate {
+            "INTERMEDIATE STEADY STATE (absorbing barrier below the lowest threshold of each well)"
         } else {
-            (
-                "FINAL STEADY STATE (no absorbing barrier)",
-                "J N = R F without a barrier: under continuous formation, after the stabilized population has reached its own\n\
-                 steady state, the yields of every exit, chemical activation and thermal reaction together (GO10 eqs. 7-9).",
-            )
+            "FINAL STEADY STATE (no absorbing barrier)"
         };
-        section(&mut report, title, text).map_err(io)?;
+        section(
+            &mut report,
+            title,
+            steady_state_explanation(is_intermediate, prepared),
+        )
+        .map_err(io)?;
         for e in &unavailable {
             writeln!(report, "Not available: {e}").map_err(io)?;
         }
@@ -763,10 +828,14 @@ fn main() -> Result<(), String> {
             write_results_table(network, &results, &mut machine).map_err(io)?;
             // k(R -> X) = k_inf Phi_X: bimolecular-to-bimolecular and bimolecular-to-well rates (intermediate steady
             // state) or the overall bimolecular-to-bimolecular rates (final steady state).
-            let bimolecular = model
-                .entrance_high_pressure_rate
-                .as_ref()
-                .map(|_| &k_inf as &dyn Fn(f64) -> f64);
+            let bimolecular = if prepared {
+                None
+            } else {
+                model
+                    .entrance_high_pressure_rate
+                    .as_ref()
+                    .map(|_| &k_inf as &dyn Fn(f64) -> f64)
+            };
             let groups = steady_state_groups(
                 network,
                 &temperatures,
@@ -775,12 +844,13 @@ fn main() -> Result<(), String> {
                 reactant.as_deref(),
                 bimolecular,
             );
+            let groups = steady_state_groups_for_source(groups, prepared);
             write_groups(&mut report, &temperatures, &pressures, &groups).map_err(io)?;
             tables.extend(prefixed(label, &groups));
 
             // Bimolecular rate coefficients of the Reactant, k(R -> X) = k_inf Phi_X (cm3/s), machine-readable.
             if let (true, Some(k_inf_rate), Some(reactant)) = (
-                is_intermediate,
+                is_intermediate && !prepared,
                 &model.entrance_high_pressure_rate,
                 deck.global.reactant_name.as_ref(),
             ) {
@@ -877,7 +947,8 @@ fn main() -> Result<(), String> {
                 }
                 Err(e) => {
                     writeln!(machine, "# not available: {e}").map_err(io)?;
-                    unavailable.push(e);
+                    unavailable.push(e.clone());
+                    condition_errors.push(e);
                 }
             }
         }
@@ -985,7 +1056,11 @@ fn main() -> Result<(), String> {
         for outcome in per_condition {
             match outcome {
                 Ok(mut f) => fates.append(&mut f),
-                Err(e) => unavailable.push(e),
+                Err(e) => {
+                    writeln!(machine, "# thermal fates not available: {e}").map_err(io)?;
+                    unavailable.push(e.clone());
+                    condition_errors.push(e);
+                }
             }
         }
         section(
@@ -1008,7 +1083,7 @@ fn main() -> Result<(), String> {
             method: plan.integrator,
             relative_tolerance: plan.relative_tolerance,
             absolute_tolerance: plan.absolute_tolerance,
-            times_s: log_spaced_times(plan.time_range_s.0, plan.time_range_s.1, plan.times_per_decade),
+            times_s: checked_log_spaced_times(plan.time_range_s.0, plan.time_range_s.1, plan.times_per_decade)?,
         };
         // The CSE description propagated in time (CompareWithCse), for a constant bath.
         let compare = |prep: &Preparation, r: &TransientResult| -> Option<Result<CseTimeComparison, String>> {
@@ -1156,12 +1231,14 @@ fn main() -> Result<(), String> {
                             }
                         }
                         Some(Err(e)) => {
+                            condition_errors.push(format!("{label}: CSE comparison: {e}"));
                             writeln!(report, "\nCSE description in time: not available: {e}").map_err(io)?;
                             writeln!(machine, "# CSE description in time: not available: {e}").map_err(io)?;
                         }
                     }
                 }
                 Err(e) => {
+                    condition_errors.push(format!("{label}: {e}"));
                     writeln!(report, "{label}: not available: {e}").map_err(io)?;
                     writeln!(machine, "# {label}: not available: {e}").map_err(io)?;
                 }
@@ -1171,11 +1248,11 @@ fn main() -> Result<(), String> {
 
     // ---- Direct time integration.
     if let Some(plan) = time_integration.filter(|_| preparation_spec.is_none()) {
-        let times = log_spaced_times(
+        let times = checked_log_spaced_times(
             plan.time_range_s.0,
             plan.time_range_s.1,
             plan.times_per_decade,
-        );
+        )?;
         let integration = TimeIntegrationSettings {
             method: plan.integrator,
             relative_tolerance: plan.relative_tolerance,
@@ -1208,7 +1285,8 @@ fn main() -> Result<(), String> {
                 Ok(e) => evolutions.push(e),
                 Err(e) => {
                     writeln!(machine, "# not available: {e}").map_err(io)?;
-                    unavailable.push(e);
+                    unavailable.push(e.clone());
+                    condition_errors.push(e);
                 }
             }
         }
@@ -1339,7 +1417,8 @@ fn main() -> Result<(), String> {
                 }
                 Err(e) => {
                     writeln!(machine, "# not available: {e}").map_err(io)?;
-                    unavailable.push(e);
+                    unavailable.push(e.clone());
+                    condition_errors.push(e);
                 }
             }
         }
@@ -1371,9 +1450,32 @@ fn main() -> Result<(), String> {
             .map_err(io)?;
             write_cse_source_projections(&mut report, &all).map_err(io)?;
         }
-        let groups = cse_groups(&temperatures, &pressures, &all);
+        let groups = match cse_groups(&temperatures, &pressures, &all) {
+            Ok(groups) => groups,
+            Err(e) => {
+                condition_errors.push(format!("CSE reporting: {e}"));
+                writeln!(report, "CSE quantity tables not available: {e}").map_err(io)?;
+                writeln!(machine, "# CSE quantity tables not available: {e}").map_err(io)?;
+                Vec::new()
+            }
+        };
         write_groups(&mut report, &temperatures, &pressures, &groups).map_err(io)?;
         tables.extend(prefixed("CSE", &groups));
+    }
+
+    if !condition_errors.is_empty() {
+        writeln!(
+            report,
+            "\nPARTIAL OUTPUT: {} calculation/output failure(s); see the error messages above.\n",
+            condition_errors.len()
+        )
+        .map_err(io)?;
+        writeln!(
+            machine,
+            "\n# PARTIAL OUTPUT: {} calculation/output failure(s); see the error messages above",
+            condition_errors.len()
+        )
+        .map_err(io)?;
     }
 
     if let Some(file) = csv_path {
@@ -1384,8 +1486,60 @@ fn main() -> Result<(), String> {
             |stem| format!("{stem}_tables.csv"),
         );
         let mut buffer = Vec::new();
+        if !condition_errors.is_empty() {
+            buffer.extend_from_slice(
+                format!(
+                    "# PARTIAL OUTPUT: {} calculation/output failure(s); see the main report\n",
+                    condition_errors.len()
+                )
+                .as_bytes(),
+            );
+        }
         write_groups_csv(&mut buffer, &temperatures, &pressures, &tables).map_err(io)?;
         std::fs::write(&tables_file, &buffer).map_err(|e| format!("{tables_file}: {e}"))?;
     }
-    Ok(())
+    reject_condition_errors(&condition_errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(title: &str) -> QuantityGroup {
+        QuantityGroup {
+            title: title.into(),
+            quantities: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn collected_condition_failures_become_a_process_error() {
+        assert!(reject_condition_errors(&[]).is_ok());
+        let errors: Vec<String> = (0..5).map(|i| format!("failure {i}")).collect();
+        let message = reject_condition_errors(&errors).unwrap_err();
+        assert!(message.starts_with("5 calculation/output failure(s)"), "{message}");
+        assert!(message.contains("failure 0"), "{message}");
+        assert!(message.contains("and 2 more"), "{message}");
+    }
+
+    #[test]
+    fn prepared_steady_state_output_excludes_thermal_reactant_rates() {
+        let groups = vec![
+            group("Yields (% of the formed adducts)"),
+            group("Chemical-activation rate coefficients k_ca (1/s)"),
+            group("Bimolecular-to-well rate coefficients (stabilization): k(R -> W) = k_inf Phi_stab,W (cm^3/s)"),
+            group("Capture, return and net reaction of R: k_inf (cm^3/s)"),
+        ];
+        let prepared = steady_state_groups_for_source(groups, true);
+        assert_eq!(prepared.len(), 2);
+        assert_eq!(prepared[0].title, "Prepared-source yields (% of unit prepared distribution)");
+        assert!(prepared[1].title.starts_with("Prepared-source effective"));
+        assert!(prepared.iter().all(|g| !g.title.contains("Bimolecular")));
+        assert!(prepared.iter().all(|g| !g.title.starts_with("Capture, return")));
+
+        let explanation = steady_state_explanation(true, true);
+        assert!(explanation.contains("per unit of the prepared source"));
+        assert!(explanation.contains("No thermal-reactant"));
+        assert!(steady_state_explanation(true, false).contains("Bimolecular rate coefficients"));
+    }
 }

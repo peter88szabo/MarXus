@@ -157,14 +157,34 @@ fn well_collision_kernel(
     temperature_kelvin: f64,
     collision_model: CollisionModel,
 ) -> Result<CollisionKernel, String> {
+    if !grain_width_cm1.is_finite()
+        || !temperature_kelvin.is_finite()
+        || grain_width_cm1 <= 0.0
+        || temperature_kelvin <= 0.0
+    {
+        return Err(format!("Well '{}': grain width and temperature must be positive and finite.", well.name));
+    }
     let kt_cm1 = KB_CM * temperature_kelvin;
     let mean_down = well.energy_transfer.mean_down_cm1(temperature_kelvin);
+    if !kt_cm1.is_finite() || !mean_down.is_finite() || kt_cm1 <= 0.0 || mean_down <= 0.0 {
+        return Err(format!("Well '{}': non-finite thermal energy or mean energy transfer.", well.name));
+    }
     match collision_model {
         CollisionModel::ExponentialDown { cutoff_in_mean_down } => {
-            if !(cutoff_in_mean_down > 0.0) {
-                return Err("The exponential-down cutoff must be positive.".into());
+            if !cutoff_in_mean_down.is_finite() || cutoff_in_mean_down <= 0.0 {
+                return Err("The exponential-down cutoff must be positive and finite.".into());
             }
-            let band = (cutoff_in_mean_down * mean_down / grain_width_cm1).ceil() as usize;
+            let full_band = well.grain_count().saturating_sub(1);
+            let band_ratio = cutoff_in_mean_down * mean_down / grain_width_cm1;
+            if band_ratio.is_nan() || band_ratio <= 0.0 {
+                return Err("The exponential-down cutoff gives an invalid band width.".into());
+            }
+            // Cap before the float-to-usize conversion. Positive overflow has the same full-band meaning.
+            let band = if band_ratio == f64::INFINITY || band_ratio >= full_band as f64 {
+                full_band
+            } else {
+                band_ratio.ceil() as usize
+            };
             exponential_down_kernel(&well.density_of_states, grain_width_cm1, mean_down, kt_cm1, band)
         }
         // Step size dE_SL = <dE_down> (GO10, text before eq. 16; PO14: "the step size, dE_SL, which
@@ -252,6 +272,11 @@ fn well_log_offsets(network: &ChemicalActivationNetwork, temperature_kelvin: f64
     let mut edges: Vec<Vec<(usize, f64, &str)>> = vec![Vec::new(); n];
     for (w, well) in network.wells.iter().enumerate() {
         for channel in &well.channels {
+            // A channel that is closed on every grain creates neither a kinetic edge nor an
+            // equilibrium-weight constraint, so it must not trigger a spurious cycle error.
+            if !channel.rate_constant_s_inv.iter().any(|&k| k > 0.0) {
+                continue;
+            }
             let step = match &channel.destination {
                 ChannelDestination::Well { index } => Some((*index, 0.0)),
                 ChannelDestination::Fragment { index, partner, .. } => Some((*index, partner.log_weight_factor(temperature_kelvin))),
@@ -304,9 +329,13 @@ pub fn assemble_operator(
 ) -> Result<ChemicalActivationOperator, String> {
     network.validate()?;
     let temperature = conditions.temperature_kelvin;
-    if !(temperature > 0.0) || !(conditions.pressure_torr > 0.0) {
+    if !temperature.is_finite()
+        || !conditions.pressure_torr.is_finite()
+        || temperature <= 0.0
+        || conditions.pressure_torr <= 0.0
+    {
         return Err(format!(
-            "Temperature ({temperature} K) and pressure ({} Torr) must be positive.",
+            "Temperature ({temperature} K) and pressure ({} Torr) must be positive and finite.",
             conditions.pressure_torr
         ));
     }
@@ -416,7 +445,7 @@ pub fn assemble_operator(
         };
         states.extend((first..well.grain_count()).map(|i| (w, i)));
     }
-    states.sort_by_key(|&(w, i)| (i as isize + network.wells[w].bottom_offset_grains, w));
+    states.sort_by_key(|&(w, i)| (i as i128 + network.wells[w].bottom_offset_grains as i128, w));
     let mut index_of: Vec<Vec<Option<usize>>> =
         network.wells.iter().map(|well| vec![None; well.grain_count()]).collect();
     let mut reservoirs: Vec<Option<Reservoir>> = vec![None; network.wells.len()];
@@ -546,7 +575,8 @@ pub fn assemble_operator(
                 if let ChannelDestination::Well { index: target } = channel.destination {
                     let t = network.aligned_grain(w, g, target);
                     let target_well = &network.wells[target];
-                    if t < 0 || t as usize >= target_well.grain_count() {
+                    let target_grain = usize::try_from(t).ok().filter(|&grain| grain < target_well.grain_count());
+                    let Some(t) = target_grain else {
                         return Err(format!(
                             "Channel '{}' of well '{}' is open at grain {g} ({} cm-1 absolute), outside the grid \
                              of well '{}' (absolute {} to {} cm-1). Extend the energy grids to a common top.",
@@ -554,11 +584,11 @@ pub fn assemble_operator(
                             well.name,
                             network.absolute_energy_cm1(w, g),
                             target_well.name,
-                            target_well.bottom_offset_grains as f64 * d_e,
-                            (target_well.bottom_offset_grains + target_well.grain_count() as isize - 1) as f64 * d_e
+                            network.absolute_energy_cm1(target, 0),
+                            network.absolute_energy_cm1(target, target_well.grain_count() - 1)
                         ));
-                    }
-                    match index_of[target][t as usize] {
+                    };
+                    match index_of[target][t] {
                         Some(r) => rows[r].push((c, -k)),
                         None => stabilization[c].push((target, k)),
                     }
@@ -590,6 +620,24 @@ pub fn assemble_operator(
             }
         }
         *row = merged;
+    }
+
+    if log_boltzmann_weight.iter().any(|x| !x.is_finite()) {
+        return Err("The master-equation operator has a non-finite Boltzmann weight.".into());
+    }
+    for (r, row) in rows.iter().enumerate() {
+        for &(c, value) in row {
+            if c >= n || !value.is_finite() {
+                return Err(format!("Non-finite operator entry J[{r}][{c}] = {value}."));
+            }
+        }
+    }
+    for row in &stabilization {
+        for &(well, rate) in row {
+            if well >= network.wells.len() || !rate.is_finite() || rate < 0.0 {
+                return Err(format!("Invalid stabilization rate from well {well}: {rate}."));
+            }
+        }
     }
 
     Ok(ChemicalActivationOperator {
@@ -641,10 +689,10 @@ pub fn isomerization_detailed_balance(network: &ChemicalActivationNetwork) -> Ve
             let mut max_dev: f64 = 0.0;
             for i in 0..network.wells[a].grain_count() {
                 let j = network.aligned_grain(a, i, b);
-                if j < 0 || j as usize >= network.wells[b].grain_count() {
+                let j = usize::try_from(j).ok().filter(|&grain| grain < network.wells[b].grain_count());
+                let Some(j) = j else {
                     continue;
-                }
-                let j = j as usize;
+                };
                 let forward = network.wells[a].density_of_states[i] * total_rate(a, b, i);
                 let backward = network.wells[b].density_of_states[j] * total_rate(b, a, j);
                 let larger = forward.max(backward);
@@ -1161,9 +1209,48 @@ pub(crate) mod tests {
         // A fragment edge C -> B + A and an isomerization C <-> B give B two different weights.
         let mut network = fragment_network(gaussian_kernel(), 1e17);
         let k: Vec<f64> = (0..300).map(|i| if i >= 280 { 1e5 } else { 0.0 }).collect();
-        network.wells[1].channels.push(Channel { name: "B->C".into(), destination: ChannelDestination::Well { index: 0 }, threshold_grain: None, rate_constant_s_inv: k });
+        network.wells[1].channels.push(Channel { name: "B->C".into(), destination: ChannelDestination::Well { index: 0 }, threshold_grain: None, rate_constant_s_inv: vec![0.0; 300] });
         let options = ChemicalActivationOptions { collision_model: EXPONENTIAL_DOWN, steady_state: SteadyState::Final };
+        assert!(assemble_operator(&network, &conditions(), &options).is_ok(), "a zero-rate edge must not constrain weights");
+        network.wells[1].channels.last_mut().unwrap().rate_constant_s_inv = k;
         let error = assemble_operator(&network, &conditions(), &options).unwrap_err();
         assert!(error.contains("inconsistent"), "{error}");
+    }
+
+    #[test]
+    fn collision_cutoffs_are_finite_and_capped_before_conversion() {
+        let network = two_well_network();
+        let well = &network.wells[0];
+        let temperature = conditions().temperature_kelvin;
+        for cutoff in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(well_collision_kernel(
+                well,
+                D_E,
+                temperature,
+                CollisionModel::ExponentialDown { cutoff_in_mean_down: cutoff },
+            )
+            .is_err());
+        }
+
+        let mean_down = well.energy_transfer.mean_down_cm1(temperature);
+        let full_band = well.grain_count() - 1;
+        let huge = well_collision_kernel(
+            well,
+            D_E,
+            temperature,
+            CollisionModel::ExponentialDown { cutoff_in_mean_down: f64::MAX },
+        )
+        .unwrap();
+        let explicit = well_collision_kernel(
+            well,
+            D_E,
+            temperature,
+            CollisionModel::ExponentialDown {
+                cutoff_in_mean_down: full_band as f64 * D_E / mean_down,
+            },
+        )
+        .unwrap();
+        assert_eq!(huge.transitions, explicit.transitions);
+        assert_eq!(huge.elastic, explicit.elastic);
     }
 }

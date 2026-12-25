@@ -125,19 +125,19 @@ pub struct ChemicalActivationNetwork {
 impl ChemicalActivationNetwork {
     /// Absolute energy (common scale) of grain `grain` of well `well`, cm-1.
     pub fn absolute_energy_cm1(&self, well: usize, grain: usize) -> f64 {
-        (grain as isize + self.wells[well].bottom_offset_grains) as f64 * self.grain_width_cm1
+        (grain as i128 + self.wells[well].bottom_offset_grains as i128) as f64 * self.grain_width_cm1
     }
 
     /// Grain of well `to` at the absolute energy of grain `grain` of well `from` (may be negative or
     /// beyond the grid of `to`; the caller decides what that means).
-    pub fn aligned_grain(&self, from: usize, grain: usize, to: usize) -> isize {
-        grain as isize + self.wells[from].bottom_offset_grains - self.wells[to].bottom_offset_grains
+    pub fn aligned_grain(&self, from: usize, grain: usize, to: usize) -> i128 {
+        grain as i128 + self.wells[from].bottom_offset_grains as i128 - self.wells[to].bottom_offset_grains as i128
     }
 
     /// Consistency checks of the input data.
     pub fn validate(&self) -> Result<(), String> {
-        if !(self.grain_width_cm1 > 0.0) {
-            return Err("The grain width must be positive.".into());
+        if !self.grain_width_cm1.is_finite() || self.grain_width_cm1 <= 0.0 {
+            return Err("The grain width must be positive and finite.".into());
         }
         if self.wells.is_empty() {
             return Err("The network has no wells.".into());
@@ -153,17 +153,37 @@ impl ChemicalActivationNetwork {
                     well.name
                 ));
             }
-            if !(well.bimolecular_sink_s_inv >= 0.0) {
-                return Err(format!("Well '{}': the bimolecular sink must be >= 0.", well.name));
+            for grain in 0..n {
+                let energy = self.absolute_energy_cm1(w, grain);
+                if !energy.is_finite() {
+                    return Err(format!(
+                        "Well '{}': absolute energy of grain {grain} is not finite ({energy}).",
+                        well.name
+                    ));
+                }
+            }
+            if !well.bimolecular_sink_s_inv.is_finite() || well.bimolecular_sink_s_inv < 0.0 {
+                return Err(format!("Well '{}': the bimolecular sink must be finite and >= 0.", well.name));
             }
             let lj = &well.lennard_jones;
-            if !(lj.sigma_angstrom > 0.0 && lj.epsilon_kelvin > 0.0 && lj.reduced_mass_amu > 0.0) {
-                return Err(format!("Well '{}': Lennard-Jones parameters must be positive.", well.name));
+            if !lj.sigma_angstrom.is_finite()
+                || !lj.epsilon_kelvin.is_finite()
+                || !lj.reduced_mass_amu.is_finite()
+                || lj.sigma_angstrom <= 0.0
+                || lj.epsilon_kelvin <= 0.0
+                || lj.reduced_mass_amu <= 0.0
+            {
+                return Err(format!("Well '{}': Lennard-Jones parameters must be positive and finite.", well.name));
             }
             let et = &well.energy_transfer;
-            if !(et.mean_down_at_reference_cm1 > 0.0 && et.reference_temperature_kelvin > 0.0) {
+            if !et.mean_down_at_reference_cm1.is_finite()
+                || !et.reference_temperature_kelvin.is_finite()
+                || !et.temperature_exponent.is_finite()
+                || et.mean_down_at_reference_cm1 <= 0.0
+                || et.reference_temperature_kelvin <= 0.0
+            {
                 return Err(format!(
-                    "Well '{}': <dE_down> and its reference temperature must be positive.",
+                    "Well '{}': <dE_down>, its reference temperature and exponent must be finite, with positive energy and temperature.",
                     well.name
                 ));
             }
@@ -204,6 +224,55 @@ impl ChemicalActivationNetwork {
                     partner.validate().map_err(|e| format!("Well '{}', channel '{}': {e}", well.name, channel.name))?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Require a positive-rate directed path from every well to a product channel or sink.
+    ///
+    /// This is intentionally separate from `validate`: closed networks remain valid for operator
+    /// assembly, conservation tests, and time integration, but thermal/CSE decay rates are undefined
+    /// for a component that cannot lose population.
+    pub fn validate_exit_reachability(&self) -> Result<(), String> {
+        self.validate()?;
+        let n = self.wells.len();
+        let mut reverse_edges: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut reachable = vec![false; n];
+        let mut stack = Vec::new();
+
+        for (w, well) in self.wells.iter().enumerate() {
+            let mut has_direct_exit = well.bimolecular_sink_s_inv > 0.0;
+            for channel in &well.channels {
+                if !channel.rate_constant_s_inv.iter().any(|&k| k > 0.0) {
+                    continue;
+                }
+                match &channel.destination {
+                    ChannelDestination::Products { .. } => has_direct_exit = true,
+                    ChannelDestination::Well { index } | ChannelDestination::Fragment { index, .. } => {
+                        reverse_edges[*index].push(w);
+                    }
+                }
+            }
+            if has_direct_exit {
+                reachable[w] = true;
+                stack.push(w);
+            }
+        }
+
+        // Reverse traversal marks every source that can reach an already reachable target.
+        while let Some(target) = stack.pop() {
+            for &source in &reverse_edges[target] {
+                if !reachable[source] {
+                    reachable[source] = true;
+                    stack.push(source);
+                }
+            }
+        }
+        if let Some(w) = reachable.iter().position(|&reachable| !reachable) {
+            return Err(format!(
+                "Well '{}' has no positive-rate path to a product channel or sink; thermal/CSE decay rates are undefined for this component.",
+                self.wells[w].name
+            ));
         }
         Ok(())
     }
@@ -332,6 +401,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn extreme_grain_offsets_do_not_overflow_and_nonfinite_energies_are_rejected() {
+        let mut network = ChemicalActivationNetwork {
+            grain_width_cm1: 1.0,
+            wells: vec![test_well("A", 4, 0, 2)],
+        };
+        network.wells[0].bottom_offset_grains = isize::MAX;
+        assert!(network.absolute_energy_cm1(0, 1).is_finite());
+        assert_eq!(network.aligned_grain(0, 1, 0), 1);
+
+        network.grain_width_cm1 = f64::MAX;
+        assert!(network.validate().is_err());
+    }
+
+    #[test]
     fn lowest_threshold_is_the_first_grain_with_an_open_channel() {
         let mut well = test_well("A", 300, 0, 200);
         well.channels.push(Channel {
@@ -382,5 +465,27 @@ pub(crate) mod tests {
         network.wells[0].channels[0].destination = ChannelDestination::Products { name: "P".into() };
         network.wells[0].channels[0].rate_constant_s_inv.pop();
         assert!(network.validate().is_err());
+    }
+
+    #[test]
+    fn exit_reachability_is_required_only_for_decay_rates() {
+        let mut closed = test_well("B", 300, 0, 200);
+        closed.channels.clear();
+        let mut network = ChemicalActivationNetwork {
+            grain_width_cm1: 10.0,
+            wells: vec![test_well("A", 300, 0, 200), closed],
+        };
+        assert!(network.validate().is_ok()); // closed components remain valid input
+        let error = network.validate_exit_reachability().unwrap_err();
+        assert!(error.contains("B"), "{error}");
+
+        let grains = network.wells[1].grain_count();
+        network.wells[1].channels.push(Channel {
+            name: "B->A".into(),
+            destination: ChannelDestination::Well { index: 0 },
+            threshold_grain: None,
+            rate_constant_s_inv: vec![1.0; grains],
+        });
+        assert!(network.validate_exit_reachability().is_ok());
     }
 }

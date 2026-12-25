@@ -1110,7 +1110,7 @@ mod tests {
         let hot = Conditions { temperature_kelvin: 1000.0, pressure_torr: 760.0 };
         let op = final_operator(&network, &hot);
         let cold = thermal(&network, 0, 300.0).unwrap();
-        let symmetrized = crate::masterequation::chemical_activation_steady_state::symmetrize(&op);
+        let symmetrized = crate::masterequation::chemical_activation_steady_state::symmetrize(&op).unwrap();
         let (values, vectors) = crate::masterequation::chemical_activation_eigen::full_decomposition(&symmetrized.dense(), EigenSolver::FullDecomposition).unwrap();
         let n0 = op.state_populations(&cold.mass);
         let c1: f64 = vectors[0].iter().zip(&n0).zip(&symmetrized.d).map(|((u, n), d)| u * n / d).sum();

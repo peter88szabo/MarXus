@@ -89,15 +89,58 @@ pub struct TimeEvolution {
     pub factorizations_computed: usize,
 }
 
-/// Logarithmically spaced times from `t_min` to `t_max`, `per_decade` points per decade.
-pub fn log_spaced_times(t_min: f64, t_max: f64, per_decade: usize) -> Vec<f64> {
-    if !(t_min > 0.0 && t_max >= t_min) || per_decade == 0 {
-        return Vec::new();
+/// Maximum number of output times allocated by [`checked_log_spaced_times`].
+pub const MAX_TIME_GRID_POINTS: usize = 1_000_000;
+
+/// Logarithmically spaced times from `t_min` through the exact `t_max`, with at most
+/// `per_decade` intervals per decade. Invalid, non-monotonic, or over-budget grids are errors.
+pub fn checked_log_spaced_times(t_min: f64, t_max: f64, per_decade: usize) -> Result<Vec<f64>, String> {
+    if !t_min.is_finite() || !t_max.is_finite() || t_min <= 0.0 || t_max < t_min || per_decade == 0 {
+        return Err("Time grid: require finite 0 < t_min <= t_max and at least one point per decade.".into());
     }
-    let intervals = ((t_max / t_min).log10() * per_decade as f64 + 1e-9).floor() as usize;
-    (0..=intervals)
-        .map(|k| t_min * 10f64.powf(k as f64 / per_decade as f64))
-        .collect()
+    if t_max == t_min {
+        return Ok(vec![t_min]);
+    }
+    // A difference of logarithms avoids overflow in t_max/t_min for finite endpoints.
+    let decades = t_max.log10() - t_min.log10();
+    let interval_estimate = decades * per_decade as f64 + 1.0e-9;
+    if !interval_estimate.is_finite()
+        || interval_estimate < 0.0
+        || interval_estimate.floor() >= (MAX_TIME_GRID_POINTS - 1) as f64
+    {
+        return Err(format!("Time grid: more than {MAX_TIME_GRID_POINTS} output points requested."));
+    }
+    let intervals = interval_estimate.floor() as usize;
+    let mut times = Vec::new();
+    times
+        .try_reserve_exact(intervals.saturating_add(2))
+        .map_err(|e| format!("Time grid: cannot allocate output times: {e}"))?;
+    for k in 0..=intervals {
+        let time = t_min * 10f64.powf(k as f64 / per_decade as f64);
+        if !time.is_finite() || time <= 0.0 {
+            return Err("Time grid: non-finite or nonpositive output time.".into());
+        }
+        if time > t_max {
+            break;
+        }
+        times.push(time);
+    }
+    if times.last().copied() != Some(t_max) {
+        if times.len() >= MAX_TIME_GRID_POINTS {
+            return Err(format!("Time grid: more than {MAX_TIME_GRID_POINTS} output points requested."));
+        }
+        times.push(t_max);
+    }
+    if times.is_empty() || times.windows(2).any(|pair| pair[1] <= pair[0]) {
+        return Err("Time grid: output times must be strictly increasing; reduce the points per decade.".into());
+    }
+    Ok(times)
+}
+
+/// Compatibility wrapper for older callers. New code should use [`checked_log_spaced_times`].
+/// Invalid input returns an empty grid, which the integration entry points reject.
+pub fn log_spaced_times(t_min: f64, t_max: f64, per_decade: usize) -> Vec<f64> {
+    checked_log_spaced_times(t_min, t_max, per_decade).unwrap_or_default()
 }
 
 /// A time-dependent source term R(t) F of the system: F on the states and the part formed directly in the exits
@@ -135,8 +178,8 @@ const FACTOR_CACHE: usize = 4;
 impl<'a> MasterEquationSystem<'a> {
     /// The system of operator `op` with exits `exit_rates`, without formation; `sources` are added by the caller.
     pub(crate) fn new(op: &'a ChemicalActivationOperator, exit_rates: Vec<Vec<(usize, f64)>>) -> Result<Self, String> {
-        let symmetrized = symmetrize(op);
-        if symmetrized.max_relative_asymmetry > SYMMETRY_TOLERANCE {
+        let symmetrized = symmetrize(op)?;
+        if !symmetrized.max_relative_asymmetry.is_finite() || symmetrized.max_relative_asymmetry > SYMMETRY_TOLERANCE {
             return Err(format!(
                 "Time integration: the operator is not symmetrizable (relative asymmetry {:e}); the isomerization \
                  rates violate detailed balance.",
@@ -316,15 +359,15 @@ pub fn integrate_master_equation(
     settings: &TimeIntegrationSettings,
 ) -> Result<TimeEvolution, String> {
     if settings.times_s.is_empty()
-        || settings.times_s.iter().any(|&t| !(t > 0.0))
+        || settings.times_s.iter().any(|&t| !t.is_finite() || t <= 0.0)
         || settings.times_s.windows(2).any(|w| w[1] <= w[0])
     {
         return Err("Time integration: the output times must be positive and increasing.".into());
     }
     let op = assemble_operator(network, conditions, options)?;
     let n = op.dimension();
-    let symmetrized = symmetrize(&op);
-    if symmetrized.max_relative_asymmetry > SYMMETRY_TOLERANCE {
+    let symmetrized = symmetrize(&op)?;
+    if !symmetrized.max_relative_asymmetry.is_finite() || symmetrized.max_relative_asymmetry > SYMMETRY_TOLERANCE {
         return Err(format!(
             "Time integration: the operator is not symmetrizable (relative asymmetry {:e}); the isomerization \
              rates violate detailed balance.",
@@ -504,6 +547,19 @@ mod tests {
     }
 
     #[test]
+    fn checked_time_grids_include_the_endpoint_and_reject_invalid_or_huge_requests() {
+        let times = checked_log_spaced_times(1.0, 150.0, 10).unwrap();
+        assert_eq!(times.last(), Some(&150.0));
+        assert!(times.windows(2).all(|pair| pair[1] > pair[0]));
+        assert_eq!(checked_log_spaced_times(2.0, 2.0, 10).unwrap(), vec![2.0]);
+        assert!(checked_log_spaced_times(f64::NAN, 1.0, 10).is_err());
+        assert!(checked_log_spaced_times(1.0, f64::INFINITY, 10).is_err());
+        assert!(checked_log_spaced_times(1.0, 10.0, 0).is_err());
+        assert!(checked_log_spaced_times(1.0, 10.0, MAX_TIME_GRID_POINTS).is_err());
+        assert!(log_spaced_times(1.0, f64::INFINITY, 10).is_empty());
+    }
+
+    #[test]
     fn a_pulse_conserves_the_total_and_ends_in_the_final_steady_state_yields() {
         // Y_x(infinity) = k_x^T J^-1 F: the yields of the final steady state with the same F.
         let network = network();
@@ -635,7 +691,7 @@ mod tests {
         let projected = project_source(&op, &f).unwrap();
         let eigen = EigenSystem::new(&op, EigenSolver::FullDecomposition).unwrap();
         for (point, &time) in evolution.points.iter().zip(&times) {
-            let expansion = eigen.time_dependent_population(&projected.on_states, 1.0, time);
+            let expansion = eigen.time_dependent_population(&projected.on_states, 1.0, time).unwrap();
             let mut wells = vec![0.0; network.wells.len()];
             for (s, &(w, _)) in op.states.iter().enumerate() {
                 wells[w] += expansion[s];
