@@ -2,7 +2,9 @@
 //!
 //! Both kernels return transition probabilities per collision, P(t|j) for a collision that takes a
 //! molecule from grain j to grain t, on the grid of one well (grain 0 = well bottom). Both obey
-//! detailed balance exactly, P(t|j) f_j = P(j|t) f_t with f_i = rho_i exp(-E_i/kT):
+//! detailed balance exactly, P(t|j) f_j = P(j|t) f_t, where f is the canonical grain Boltzmann weight.
+//! Legacy wrappers use f_i = rho_i exp(-E_i/kT) at grain centers; the `with_log_weights` forms accept
+//! fine-cell sums on the same absolute energy scale:
 //!
 //! - Exponential down: P(t|j) ∝ exp(-(E_j - E_t)/<dE_down>) for t <= j, activating probabilities from
 //!   detailed balance, normalization by back substitution from the top grain (Robertson, Comprehensive
@@ -13,8 +15,9 @@
 //!   their transitions into reservoir grains; it gives no transitions out of reservoir grains (activation
 //!   from the reservoir follows by detailed balance in the operator). Their number is `reservoir_grains`.
 //! - Stepladder: steps of size dE_SL between grains i and i+n, P(i+n|i) = A/(1+A),
-//!   P(i|i+n) = 1 - P(i+n|i), A = (rho_{i+n}/rho_i) exp(-dE_SL/kT)
-//!   (Olzmann, Gebhardt, Scherzer, Int. J. Chem. Kinet. 23, 825 (1991), eqs. 13-18).
+//!   P(i|i+n) = 1 - P(i+n|i), A = f_{i+n}/f_i. At grain centers this is
+//!   (rho_{i+n}/rho_i) exp(-dE_SL/kT) (Olzmann, Gebhardt, Scherzer, Int. J. Chem. Kinet. 23, 825 (1991),
+//!   eqs. 13-18).
 
 /// Transition probabilities per collision on the grid of one well.
 #[derive(Debug, Clone)]
@@ -107,9 +110,7 @@ fn validate_kernel(kernel: CollisionKernel) -> Result<CollisionKernel, String> {
     Ok(kernel)
 }
 
-/// Exponential-down kernel on a well grid with densities `rho` (states per cm-1, grain i at E = i dE),
-/// mean energy transferred in deactivating collisions `mean_down_cm1`, thermal energy `kt_cm1` and
-/// collision band half width `band` (grains).
+/// Exponential-down kernel using legacy grain-center Boltzmann weights.
 pub fn exponential_down_kernel(
     rho: &[f64],
     grain_width: f64,
@@ -117,31 +118,46 @@ pub fn exponential_down_kernel(
     kt_cm1: f64,
     band: usize,
 ) -> Result<CollisionKernel, String> {
-    let n = rho.len();
-    if n == 0 {
-        return Err("Exponential-down kernel: empty energy grid.".into());
-    }
-    if !grain_width.is_finite()
-        || !mean_down_cm1.is_finite()
-        || !kt_cm1.is_finite()
-        || grain_width <= 0.0
-        || mean_down_cm1 <= 0.0
-        || kt_cm1 <= 0.0
-    {
-        return Err(format!(
-            "Exponential-down kernel: grain width ({grain_width}), <dE_down> ({mean_down_cm1}) and kT \
-             ({kt_cm1}) must be positive and finite."
-        ));
+    if !kt_cm1.is_finite() || kt_cm1 <= 0.0 {
+        return Err("Exponential-down kernel: kT must be positive and finite.".into());
     }
     if rho.iter().any(|r| !(*r > 0.0) || !r.is_finite()) {
         return Err("Exponential-down kernel: the density of states must be positive and finite in every grain.".into());
     }
+    let log_weight: Vec<f64> = rho
+        .iter()
+        .enumerate()
+        .map(|(i, rho)| rho.ln() - i as f64 * grain_width / kt_cm1)
+        .collect();
+    exponential_down_kernel_with_log_weights(rho, &log_weight, grain_width, mean_down_cm1, band)
+}
 
-    // Logarithms of beta = exp(-dE/<dE_down>) and gamma = exp(-dE/kT). Keeping the ratios in the
-    // log domain avoids both an overflowing rho_t/rho_j and an underflowing beta*gamma.
+/// Exponential-down kernel using canonical grain Boltzmann weights `w_g`.
+/// Activating detailed-balance ratios are `(w_t/w_j) beta^(t-j)`, so fine-cell sums can be used
+/// without assuming that every cell in a grain has the same energy.
+pub fn exponential_down_kernel_with_log_weights(
+    rho: &[f64],
+    log_weight: &[f64],
+    grain_width: f64,
+    mean_down_cm1: f64,
+    band: usize,
+) -> Result<CollisionKernel, String> {
+    let n = rho.len();
+    if n == 0 {
+        return Err("Exponential-down kernel: empty energy grid.".into());
+    }
+    if !grain_width.is_finite() || !mean_down_cm1.is_finite() || grain_width <= 0.0 || mean_down_cm1 <= 0.0 {
+        return Err("Exponential-down kernel: grain width and <dE_down> must be positive and finite.".into());
+    }
+    if rho.iter().any(|r| !(*r > 0.0) || !r.is_finite()) {
+        return Err("Exponential-down kernel: the density of states must be positive and finite in every grain.".into());
+    }
+    if log_weight.len() != n || log_weight.iter().any(|w| !w.is_finite()) {
+        return Err("Exponential-down kernel: invalid grain Boltzmann weights.".into());
+    }
+
     let log_beta = -grain_width / mean_down_cm1;
-    let log_gamma = -grain_width / kt_cm1;
-    if !log_beta.is_finite() || !log_gamma.is_finite() {
+    if !log_beta.is_finite() {
         return Err("Exponential-down kernel: non-finite energy-transfer exponent.".into());
     }
     let band = checked_band(n, band);
@@ -154,8 +170,7 @@ pub fn exponential_down_kernel(
     // grains only), and the failing grain and all grains below form the reservoir (MESMER manual,
     // Sec. 14.2.1: "a collection of grains that are represented with one grain because we assume that these
     // grains are always thermalized").
-    let (transitions, elastic, failed) =
-        normalize_exponential_down(rho, log_beta, log_gamma, band)?;
+    let (transitions, elastic, failed) = normalize_exponential_down(rho, log_weight, log_beta, band)?;
     let reservoir_grains = failed.map_or(0, |j| j + 1);
     if reservoir_grains >= n {
         return Err(format!(
@@ -173,21 +188,16 @@ pub fn exponential_down_kernel(
 /// from it down have no transitions.
 fn normalize_exponential_down(
     rho: &[f64],
+    log_weight: &[f64],
     log_beta: f64,
-    log_gamma: f64,
     band: usize,
 ) -> Result<(Vec<Vec<(usize, f64)>>, Vec<f64>, Option<usize>), String> {
     let n = rho.len();
-    let log_beta_gamma = log_beta + log_gamma;
-    if !log_beta_gamma.is_finite() {
-        return Err("Exponential-down kernel: non-finite activating exponent.".into());
-    }
-    let log_rho: Vec<f64> = rho.iter().map(|x| x.ln()).collect();
 
-    // A_j is the elastic/deactivating normalization of Robertson eq. 4.7. Equation 4.16 is
-    //   A_j sum_{t<=j} beta^(j-t) + sum_{t>j} A_t (rho_t/rho_j) (beta gamma)^(t-j) = 1.
+    // A_j is the elastic/deactivating normalization of Robertson eq. 4.7. In Boltzmann-weight form,
+    // eq. 4.16 is A_j sum_{t<=j} beta^(j-t) + sum_{t>j} A_t (w_t/w_j) beta^(t-j) = 1.
     // It is upper triangular and solved from the top down. Logarithmic A values and log-sum-exp
-    // activating sums avoid overflow in both density ratios and normalization reciprocals.
+    // activating sums avoid overflow in weight ratios and normalization reciprocals.
     let mut log_a = vec![f64::NEG_INFINITY; n];
     let mut transitions = empty_transitions(n)?;
     let mut elastic = vec![0.0; n];
@@ -213,7 +223,7 @@ fn normalize_exponential_down(
             if !log_a[t].is_finite() {
                 return Err(format!("Exponential-down kernel: invalid normalization at grain {t}."));
             }
-            let log_p = log_a[t] + log_rho[t] - log_rho[j] + (t - j) as f64 * log_beta_gamma;
+            let log_p = log_a[t] + log_weight[t] - log_weight[j] + (t - j) as f64 * log_beta;
             if log_p.is_nan() || log_p == f64::INFINITY {
                 return Err(format!("Exponential-down kernel: invalid activating probability at grain {j}."));
             }
@@ -263,28 +273,47 @@ fn normalize_exponential_down(
     Ok((transitions, elastic, None))
 }
 
-/// Stepladder kernel with step size `step_cm1` (rounded to a whole number of grains, at least one).
+/// Stepladder kernel using legacy grain-center Boltzmann weights.
 pub fn stepladder_kernel(
     rho: &[f64],
     grain_width: f64,
     step_cm1: f64,
     kt_cm1: f64,
 ) -> Result<CollisionKernel, String> {
+    if !kt_cm1.is_finite() || kt_cm1 <= 0.0 {
+        return Err("Stepladder kernel: kT must be positive and finite.".into());
+    }
+    if rho.iter().any(|r| !(*r > 0.0) || !r.is_finite()) {
+        return Err("Stepladder kernel: the density of states must be positive and finite in every grain.".into());
+    }
+    let log_weight: Vec<f64> = rho
+        .iter()
+        .enumerate()
+        .map(|(i, rho)| rho.ln() - i as f64 * grain_width / kt_cm1)
+        .collect();
+    stepladder_kernel_with_log_weights(rho, &log_weight, grain_width, step_cm1)
+}
+
+/// Stepladder kernel using canonical grain Boltzmann weights. The upward detailed-balance
+/// ratio is simply `w_(i+n)/w_i`, including any fine-cell energy variation within the grains.
+pub fn stepladder_kernel_with_log_weights(
+    rho: &[f64],
+    log_weight: &[f64],
+    grain_width: f64,
+    step_cm1: f64,
+) -> Result<CollisionKernel, String> {
     let n = rho.len();
     if n == 0 {
         return Err("Stepladder kernel: empty energy grid.".into());
     }
-    if !grain_width.is_finite()
-        || !step_cm1.is_finite()
-        || !kt_cm1.is_finite()
-        || grain_width <= 0.0
-        || step_cm1 <= 0.0
-        || kt_cm1 <= 0.0
-    {
-        return Err("Stepladder kernel: grain width, step and kT must be positive and finite.".into());
+    if !grain_width.is_finite() || !step_cm1.is_finite() || grain_width <= 0.0 || step_cm1 <= 0.0 {
+        return Err("Stepladder kernel: grain width and step must be positive and finite.".into());
     }
     if rho.iter().any(|r| !(*r > 0.0) || !r.is_finite()) {
         return Err("Stepladder kernel: the density of states must be positive and finite in every grain.".into());
+    }
+    if log_weight.len() != n || log_weight.iter().any(|w| !w.is_finite()) {
+        return Err("Stepladder kernel: invalid grain Boltzmann weights.".into());
     }
 
     // The step dE_SL couples grain i with grain i+n, n = dE_SL/dE, rounded to whole grains.
@@ -299,9 +328,8 @@ pub fn stepladder_kernel(
     }
     let step = step_grains as usize;
     let step_energy = step as f64 * grain_width;
-    let thermal_exponent = step_energy / kt_cm1;
-    if !step_energy.is_finite() || !thermal_exponent.is_finite() {
-        return Err("Stepladder kernel: non-finite step energy or thermal exponent.".into());
+    if !step_energy.is_finite() {
+        return Err("Stepladder kernel: non-finite step energy.".into());
     }
     let entries = 2_usize
         .checked_mul(n.saturating_sub(step))
@@ -312,14 +340,13 @@ pub fn stepladder_kernel(
         ));
     }
 
-    let log_rho: Vec<f64> = rho.iter().map(|x| x.ln()).collect();
     let mut transitions = empty_transitions(n)?;
     let mut out_probability = vec![0.0; n];
 
     // Olzmann et al. (1991), eqs. 16-18: P_up = A/(1+A), P_down = 1-P_up, with
-    // ln A = ln rho_{i+n} - ln rho_i - dE_SL/kT. The logistic forms below avoid overflow in A.
+    // ln A = ln w_(i+n) - ln w_i. The logistic forms below avoid overflow in A.
     for i in 0..n.saturating_sub(step) {
-        let log_a = log_rho[i + step] - log_rho[i] - thermal_exponent;
+        let log_a = log_weight[i + step] - log_weight[i];
         if !log_a.is_finite() {
             return Err(format!("Stepladder kernel: non-finite detailed-balance ratio at grain {i}."));
         }
@@ -388,6 +415,26 @@ mod tests {
                 assert!(
                     ((lhs - rhs) / lhs.max(rhs)).abs() < 1e-12,
                     "detailed balance violated for {j}->{t}: {lhs:e} vs {rhs:e}"
+                );
+            }
+        }
+    }
+
+    fn assert_log_detailed_balance(kernel: &CollisionKernel, log_weight: &[f64], first: usize) {
+        for j in first..log_weight.len() {
+            let row_total = kernel.elastic[j] + kernel.transitions[j].iter().map(|(_, p)| p).sum::<f64>();
+            assert!((row_total - 1.0).abs() < 1.0e-10, "grain {j}: row sum {row_total}");
+            for &(t, p) in &kernel.transitions[j] {
+                if t < first || p == 0.0 {
+                    continue;
+                }
+                let reverse = probability(kernel, j, t);
+                assert!(reverse > 0.0, "missing reverse transition {t}->{j}");
+                let lhs = p.ln() + log_weight[j];
+                let rhs = reverse.ln() + log_weight[t];
+                assert!(
+                    (lhs - rhs).abs() < 1.0e-9,
+                    "log detailed balance violated for {j}->{t}: {lhs} vs {rhs}"
                 );
             }
         }
@@ -593,6 +640,94 @@ mod tests {
         assert!(stepladder_kernel(&[1.0, 2.0, 8.0], 1.0, 1.0, 1.0).is_err());
         assert!(stepladder_kernel(&[1.0, 2.0], 1.0, f64::NAN, 1.0).is_err());
         assert!(exponential_down_kernel(&[1.0, 2.0], 1.0, f64::INFINITY, 1.0, 1).is_err());
+    }
+
+    #[test]
+    fn centered_weight_wrappers_reproduce_the_explicit_weighted_kernels() {
+        let (d_e, alpha, band) = (20.0, 200.0, 30);
+        let rho: Vec<f64> = (0..80).map(|i| (0.002 * i as f64 * d_e).exp()).collect();
+        let log_weight: Vec<f64> = rho
+            .iter()
+            .enumerate()
+            .map(|(i, rho)| rho.ln() - i as f64 * d_e / KT)
+            .collect();
+        let legacy = exponential_down_kernel(&rho, d_e, alpha, KT, band).unwrap();
+        let weighted = exponential_down_kernel_with_log_weights(&rho, &log_weight, d_e, alpha, band).unwrap();
+        assert_eq!(legacy.reservoir_grains, weighted.reservoir_grains);
+        for (a, b) in legacy.elastic.iter().zip(&weighted.elastic) {
+            assert!((a - b).abs() < 1.0e-15);
+        }
+        for (a, b) in legacy.transitions.iter().zip(&weighted.transitions) {
+            assert_eq!(a.len(), b.len());
+            for (&(ta, pa), &(tb, pb)) in a.iter().zip(b) {
+                assert_eq!(ta, tb);
+                assert!((pa - pb).abs() < 1.0e-14);
+            }
+        }
+
+        let rho: Vec<f64> = (0..200).map(|i| (1.0 + 0.02 * i as f64).powi(12)).collect();
+        let log_weight: Vec<f64> = rho
+            .iter()
+            .enumerate()
+            .map(|(i, rho)| rho.ln() - i as f64 * 10.0 / KT)
+            .collect();
+        let legacy = stepladder_kernel(&rho, 10.0, 190.0, KT).unwrap();
+        let weighted = stepladder_kernel_with_log_weights(&rho, &log_weight, 10.0, 190.0).unwrap();
+        assert_eq!(legacy.step_grains, weighted.step_grains);
+        for (a, b) in legacy.elastic.iter().zip(&weighted.elastic) {
+            assert!((a - b).abs() < 1.0e-15);
+        }
+        for (a, b) in legacy.transitions.iter().zip(&weighted.transitions) {
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn noncentered_weights_change_normalization_and_preserve_detailed_balance() {
+        let (d_e, alpha, band) = (20.0, 166.4, 20);
+        let rho: Vec<f64> = (0..60).map(|i| (1.0 + 0.05 * i as f64).powi(10)).collect();
+        let centered: Vec<f64> = rho
+            .iter()
+            .enumerate()
+            .map(|(i, rho)| rho.ln() - i as f64 * d_e / KT)
+            .collect();
+        let log_weight: Vec<f64> = centered
+            .iter()
+            .enumerate()
+            .map(|(i, weight)| weight + 0.1 * if i % 2 == 0 { -1.0 } else { 1.0 })
+            .collect();
+        let legacy = exponential_down_kernel(&rho, d_e, alpha, KT, band).unwrap();
+        let weighted = exponential_down_kernel_with_log_weights(&rho, &log_weight, d_e, alpha, band).unwrap();
+        assert_eq!(legacy.reservoir_grains, 19);
+        assert_eq!(weighted.reservoir_grains, 21);
+        assert_log_detailed_balance(&weighted, &log_weight, weighted.reservoir_grains);
+
+        let rho: Vec<f64> = (0..200).map(|i| (1.0 + 0.02 * i as f64).powi(12)).collect();
+        let log_weight: Vec<f64> = rho
+            .iter()
+            .enumerate()
+            .map(|(i, rho)| rho.ln() - i as f64 * 10.0 / KT + 0.01 * (i as f64 * 0.7).sin())
+            .collect();
+        let kernel = stepladder_kernel_with_log_weights(&rho, &log_weight, 10.0, 190.0).unwrap();
+        assert_log_detailed_balance(&kernel, &log_weight, 0);
+        for i in 0..rho.len() - kernel.step_grains {
+            let log_a = log_weight[i + kernel.step_grains] - log_weight[i];
+            let expected = if log_a >= 0.0 {
+                1.0 / (1.0 + (-log_a).exp())
+            } else {
+                let a = log_a.exp();
+                a / (1.0 + a)
+            };
+            assert!((probability(&kernel, i + kernel.step_grains, i) - expected).abs() < 1.0e-14);
+        }
+    }
+
+    #[test]
+    fn weighted_kernels_reject_invalid_weight_arrays() {
+        let rho = [1.0, 1.1, 1.2];
+        assert!(exponential_down_kernel_with_log_weights(&rho, &[0.0, f64::NAN], 1.0, 2.0, 1).is_err());
+        assert!(stepladder_kernel_with_log_weights(&rho, &[0.0; 2], 1.0, 1.0).is_err());
+        assert!(stepladder_kernel_with_log_weights(&rho, &[0.0, f64::INFINITY, 0.0], 1.0, 1.0).is_err());
     }
 
     #[test]

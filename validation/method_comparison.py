@@ -43,6 +43,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
+try:
+    from .output_tables import read_tables as _read_table_blocks
+except ImportError:  # Direct execution: python3 validation/method_comparison.py
+    from output_tables import read_tables as _read_table_blocks
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TORR_PER_ATM = 760.0
 NAN = math.nan
@@ -54,21 +59,8 @@ FLOOR_RATIO = 1e-2  # precision floor eps*max(S_ii) above this fraction of k_uni
 # Readers
 # ----------------------------------------------------------------------------------------------
 def read_tables(path):
-    """Tables file of a run (--csv FILE writes FILE_tables.csv): {title: {(T, p_torr): row}}."""
-    out, title, header = {}, None, None
-    for line in open(path):
-        line = line.rstrip("\n")
-        if line.startswith("# "):
-            title, header = line[2:], None
-            out[title] = {}
-        elif not line.strip() or title is None:
-            continue
-        elif header is None:
-            header = line.split(",")
-        else:
-            row = {h: (float(v) if v not in ("", "***") else NAN) for h, v in zip(header, line.split(","))}
-            out[title][(row["T[K]"], row["P[Torr]"])] = row
-    return out
+    """Tables file of a run: {title: {(T, p_torr): row}}, excluding metadata comments."""
+    return _read_table_blocks(path, keyed=True)
 
 
 def table(tables, prefix, optional=False):
@@ -103,7 +95,7 @@ def read_evolution(path):
 
 
 def read_thermal(path):
-    """Thermal block of a SteadyStateOlzmann machine file: {(T, p_torr): row} (7 significant digits)."""
+    """Thermal block of a SteadyStateOlzmann machine file: {(T, p_torr): row} (6 significant digits)."""
     out, inside, header = {}, False, None
     for line in open(path):
         line = line.rstrip("\n")
@@ -434,6 +426,22 @@ def c2h3():
 # ----------------------------------------------------------------------------------------------
 # Output
 # ----------------------------------------------------------------------------------------------
+def identity_exclusions(c):
+    """(row, reason) for identity rows omitted from summary maxima."""
+    out = []
+    for r in c.rows:
+        if r["kind"] != "identity":
+            continue
+        reasons = []
+        if (r["T_K"], r["p_torr"]) in c.below_floor:
+            reasons.append("lambda_1 below double-precision floor; excluded from identity maximum")
+        if not math.isfinite(r["relative_deviation"]):
+            reasons.append("non-finite relative deviation; excluded from identity maximum")
+        if reasons:
+            out.append((r, "; ".join(reasons)))
+    return out
+
+
 def write_csv(d, c):
     path = os.path.join(d, "method_comparison.csv")
     fields = ["system", "check", "kind", "T_K", "p_torr", "quantity", "a", "value_a", "b", "value_b",
@@ -445,6 +453,15 @@ def write_csv(d, c):
         w.writeheader()
         for r in c.rows:
             w.writerow({k: (("%.8g" % r[k]) if isinstance(r[k], float) else r[k]) for k in fields})
+    excluded = identity_exclusions(c)
+    exclusion_path = os.path.join(d, "method_comparison_exclusions.csv")
+    with open(exclusion_path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields + ["exclusion_reason"])
+        w.writeheader()
+        for r, reason in excluded:
+            row = {k: (("%.8g" % r[k]) if isinstance(r[k], float) else r[k]) for k in fields}
+            row["exclusion_reason"] = reason
+            w.writerow(row)
     return path
 
 
@@ -585,4 +602,12 @@ if __name__ == "__main__":
         print(f"\n{c.system}: {path}")
         for check, (n, dev, where) in summary(c).items():
             print(f"  {check:55s} n = {n:4d}  max |dev| = {dev:9.2e}  at {where}")
+        excluded = identity_exclusions(c)
+        if excluded:
+            print(f"  EXCLUDED identity rows: {len(excluded)} (method_comparison_exclusions.csv; not passes)")
+            for check in sorted({r["check"] for r, _ in excluded}):
+                deviations = [abs(r["relative_deviation"]) for r, _ in excluded
+                              if r["check"] == check and math.isfinite(r["relative_deviation"])]
+                if deviations:
+                    print(f"    {check:53s} max |dev| = {max(deviations):9.2e}")
         print("  run times (s):", ", ".join(f"{k}: {v:.0f}" for k, v in sorted(times.items(), key=lambda x: x[1])))

@@ -44,6 +44,7 @@ import csv
 import math
 import os
 import re
+import sys
 
 import matplotlib
 
@@ -52,6 +53,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+from output_tables import read_tables  # noqa: E402
+
 KCAL_PER_CM1 = 2.85914e-3
 KB_CM1 = 0.69503476  # cm-1/K
 TORR_PER_ATM = 760.0
@@ -415,22 +419,6 @@ plt.close(fig)
 # The four methods: association k(P1 -> W1) (bimolecular-to-well) at 0.1 and 10 atm, and the time evolution of
 # a pulse (direct time integration).
 # ----------------------------------------------------------------------------------------------
-def read_tables(path):
-    blocks, title, header = {}, None, None
-    for line in open(path):
-        line = line.rstrip("\n")
-        if line.startswith("# "):
-            title, header = line[2:], None
-            blocks[title] = []
-        elif not line.strip() or title is None:
-            continue
-        elif header is None:
-            header = line.split(",")
-        else:
-            blocks[title].append({h: (float(v) if v else np.nan) for h, v in zip(header, line.split(","))})
-    return blocks
-
-
 olz = read_marxus(os.path.join(HERE, "marxus_output", "c2h3_tight_olzmann.csv"))
 detailed = {(r["T[K]"], round(r["P[Torr]"] / TORR_PER_ATM, 6)): r["k(P1->W1)"] for r in block(olz, "bimolecular rate coefficients of P1 [cm3/s] by detailed balance")}
 cse_tab = read_tables(os.path.join(HERE, "marxus_output", "c2h3_tight_cse_tables.csv"))

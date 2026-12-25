@@ -111,7 +111,11 @@ pub fn evaluate_observables(
     for (w, well) in network.wells.iter().enumerate() {
         for (r, channel) in well.channels.iter().enumerate() {
             // sum_i k_r(E_i) N_i (O02 eq. 10) and its average over the normalized distribution (GO10 eq. 9).
-            let flux: f64 = channel.rate_constant_s_inv.iter().zip(&populations[w]).map(|(k, p)| k * p).sum();
+            let flux: f64 = op.channel_rates_s_inv[w][r]
+                .iter()
+                .zip(&populations[w])
+                .map(|(k, p)| k * p)
+                .sum();
             if matches!(channel.destination, ChannelDestination::Products { .. }) {
                 mass_balance += flux;
             }

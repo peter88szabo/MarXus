@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 pub mod constants;
 pub mod barrierless;
+pub mod deck_cli;
 pub mod inertia;
 pub mod masterequation;
 pub mod molecule;

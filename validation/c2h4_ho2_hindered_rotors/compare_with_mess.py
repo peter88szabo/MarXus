@@ -15,6 +15,7 @@ Run with the science environment: source ~/.venvs/science/bin/activate; python c
 import csv
 import os
 import re
+import sys
 
 import numpy as np
 import matplotlib
@@ -23,6 +24,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+from output_tables import read_tables  # noqa: E402
+
 MESS_OUT = os.path.join(HERE, "reference_mess", "c2h4_ho2.out")
 MESS_LOG = os.path.join(HERE, "reference_mess", "c2h4_ho2.log")
 MX = os.path.join(HERE, "marxus_output")
@@ -93,23 +97,6 @@ def read_marxus_rotors(path):
                            "ground": float(m.group(7)), "levels": int(m.group(8)),
                            "lowest": [float(x) for x in m.group(10).split()]})
     return rotors
-
-
-def read_tables(path):
-    """{title: list of row dicts} of a MarXus tables file; empty fields are NaN."""
-    blocks, title, header = {}, None, None
-    for line in open(path):
-        line = line.rstrip("\n")
-        if line.startswith("# "):
-            title, header = line[2:], None
-            blocks[title] = []
-        elif not line.strip() or title is None:
-            continue
-        elif header is None:
-            header = line.split(",")
-        else:
-            blocks[title].append({h: (float(v) if v else np.nan) for h, v in zip(header, line.split(","))})
-    return blocks
 
 
 def block(blocks, prefix):

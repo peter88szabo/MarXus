@@ -25,11 +25,15 @@ use super::chemical_activation_network::{
     ChannelDestination, ChemicalActivationNetwork, Conditions,
 };
 use super::chemical_activation_observables::ChemicalActivationResult;
-use super::chemically_significant_eigenvalues::{reactant_yields, ReactantRates, ReactantYields};
+use super::chemically_significant_eigenvalues::{
+    reactant_yields, CseDiagnosticStatus, ReactantRates, ReactantYields,
+};
 use super::direct_time_integration::{TimeEvolution, TimePoint};
 use super::prepared_distributions::GrainDistribution;
 use super::cse_time_evolution::CseTimeComparison;
-use super::prepared_time_integration::{effective_coefficient, Preparation, ProjectionNote, TransientPoint, TransientResult};
+use super::prepared_time_integration::{
+    EffectiveCoefficientAccumulator, Preparation, ProjectionNote, TransientPoint, TransientResult,
+};
 use super::mess_input::{MessBarrier, MessBarrierCore, MessDeck, TunnelingSpecification};
 use super::report_tables::{
     sci, write_labelled_table, write_table, write_tables_by_pressure, write_tables_by_temperature,
@@ -1068,6 +1072,37 @@ pub fn cse_groups(
                             Some(x.capture_cm3_s - x.to_bimolecular_cm3_s[ri])
                         }),
                     ),
+                    rate(
+                        "return spectral".into(),
+                        Box::new(|_, x: &ReactantRates| {
+                            let diagnostic = &x.return_diagnostics;
+                            (diagnostic.status != CseDiagnosticStatus::NotEvaluated
+                                && diagnostic.prompt_spectral_cm3_s.is_finite())
+                                .then_some(diagnostic.prompt_spectral_cm3_s)
+                        }),
+                    ),
+                    rate(
+                        "return abs. deviation".into(),
+                        Box::new(|_, x: &ReactantRates| {
+                            let diagnostic = &x.return_diagnostics;
+                            (diagnostic.status != CseDiagnosticStatus::NotEvaluated
+                                && diagnostic.prompt_absolute_deviation_cm3_s.is_finite())
+                                .then_some(diagnostic.prompt_absolute_deviation_cm3_s)
+                        }),
+                    ),
+                    rate(
+                        "eventual return spectral".into(),
+                        Box::new(|_, x: &ReactantRates| {
+                            let diagnostic = &x.return_diagnostics;
+                            (diagnostic.status != CseDiagnosticStatus::NotEvaluated
+                                && diagnostic.eventual_spectral_cm3_s.is_finite())
+                                .then_some(diagnostic.eventual_spectral_cm3_s)
+                        }),
+                    ),
+                    rate(
+                        "return status (0 Accepted, 1 Invalid, 2 NotEval.)".into(),
+                        Box::new(|_, x: &ReactantRates| Some(x.return_diagnostics.status as u8 as f64)),
+                    ),
                 ],
             });
         }
@@ -1088,7 +1123,8 @@ pub fn cse_groups(
         }
         let yield_group = |title: String,
                            names: Vec<String>,
-                           pick: &dyn Fn(&ReactantYields, &PhenomenologicalConditionResult, usize) -> Option<f64>| {
+                           pick: &dyn Fn(&ReactantYields, &PhenomenologicalConditionResult, usize) -> Option<f64>,
+                           scale: f64| {
             QuantityGroup {
                 title,
                 quantities: names
@@ -1101,7 +1137,13 @@ pub fn cse_groups(
                             .map(|&t| {
                                 pressures
                                     .iter()
-                                    .map(|&p| yields.get(&key(t, p)).and_then(|(y, r)| pick(y, r, q)).map(|x| 100.0 * x))
+                                    .map(|&p| {
+                                        yields
+                                            .get(&key(t, p))
+                                            .and_then(|(y, r)| pick(y, r, q))
+                                            .map(|x| scale * x)
+                                            .filter(|x| x.is_finite())
+                                    })
                                     .collect()
                             })
                             .collect(),
@@ -1120,7 +1162,8 @@ pub fn cse_groups(
             groups.push(yield_group(
                 format!("Bimolecular-to-bimolecular yields (chemical activation) (% of the net reaction of {r_name})"),
                 others.iter().map(|x| format!("{r_name}->{x}")).collect(),
-                &|y, r, q| Some(y.prompt_branching[r.rates.wells.len() + q]),
+                &|y, r, q| y.prompt_branching.get(r.rates.wells.len() + q).copied(),
+                100.0,
             ));
         }
         groups.push(yield_group(
@@ -1128,31 +1171,67 @@ pub fn cse_groups(
                 "Bimolecular-to-well yields (stabilization) (% of the net reaction of {r_name})"
             ),
             wells.iter().map(|x| format!("{r_name}->{x}")).collect(),
-            &|y, r, q| Some(y.prompt_branching[at(r, &wells[q])?]),
+            &|y, r, q| y.prompt_branching.get(at(r, &wells[q])?).copied(),
+            100.0,
         ));
         for well in &wells {
             let names = bimolecular.iter().map(|x| format!("{well}->{x}")).collect();
             groups.push(yield_group(
                 format!("Thermal fate of {well} (%)"),
                 names,
-                &|y, r, q| Some(y.well_fates[at(r, well)?][q]),
+                &|y, r, q| y.well_fates.get(at(r, well)?).and_then(|row| row.get(q)).copied(),
+                100.0,
             ));
         }
         let channels: Vec<String> = others.iter().map(|x| format!("{r_name}->{x}")).collect();
         groups.push(yield_group(
             format!("Long-time yields, direct (chemically activated) (% of the eventual net reaction of {r_name})"),
             channels.clone(),
-            &|y, _, q| Some(y.direct[q]),
+            &|y, _, q| y.direct.get(q).copied(),
+            100.0,
         ));
         groups.push(yield_group(
             format!("Long-time yields, through the wells (thermal) (% of the eventual net reaction of {r_name})"),
             channels.clone(),
-            &|y, _, q| Some(y.via_wells[q]),
+            &|y, _, q| y.via_wells.get(q).copied(),
+            100.0,
         ));
         groups.push(yield_group(
             format!("Long-time yields, total (% of the eventual net reaction of {r_name})"),
             channels,
-            &|y, _, q| Some(y.total[q]),
+            &|y, _, q| y.total.get(q).copied(),
+            100.0,
+        ));
+        groups.push(yield_group(
+            format!("Yield chain diagnostics of {r_name} (status: 0 Accepted, 1 InvalidRegime, 2 NotEvaluated)"),
+            vec![
+                "status".into(),
+                "loss balance".into(),
+                "fate mass deviation".into(),
+                "chain inverse condition".into(),
+                "eventual return relative deviation".into(),
+                "capture fate residual (cm^3/s)".into(),
+                "positive-edge absorption reachable (1=yes)".into(),
+            ],
+            &|y, _, q| {
+                if y.diagnostics.status
+                    == crate::masterequation::chemically_significant_eigenvalues::CseDiagnosticStatus::NotEvaluated
+                    && q != 0
+                {
+                    return None;
+                }
+                match q {
+                    0 => Some(y.diagnostics.status as u8 as f64),
+                    1 => Some(y.diagnostics.loss_balance_max_deviation),
+                    2 => Some(y.diagnostics.fate_mass_max_deviation),
+                    3 => y.diagnostics.chain_inverse.map(|diagnostics| diagnostics.condition_inf),
+                    4 => Some(y.diagnostics.eventual_return_relative_deviation),
+                    5 => Some(y.diagnostics.capture_fate_residual_cm3_s),
+                    6 => y.diagnostics.positive_edge_absorption_reachable.map(|reachable| if reachable { 1.0 } else { 0.0 }),
+                    _ => None,
+                }
+            },
+            1.0,
         ));
     }
 
@@ -1246,6 +1325,21 @@ pub fn cse_groups(
             quantity("detailed bal.", temperatures, pressures, &index, |r: &PhenomenologicalConditionResult, _| {
                 Some(r.rates.detailed_balance_max_deviation)
             }),
+            quantity("projection cond.", temperatures, pressures, &index, |r: &PhenomenologicalConditionResult, _| {
+                r.rates.numerical_diagnostics.projection_inverse.map(|diagnostics| diagnostics.condition_inf)
+            }),
+            quantity("eigen rel. residual", temperatures, pressures, &index, |r: &PhenomenologicalConditionResult, _| {
+                Some(r.rates.numerical_diagnostics.max_eigen_relative_residual)
+            }),
+            quantity("orthogonality", temperatures, pressures, &index, |r: &PhenomenologicalConditionResult, _| {
+                Some(r.rates.numerical_diagnostics.max_orthogonality_deviation)
+            }),
+            quantity("cancellation", temperatures, pressures, &index, |r: &PhenomenologicalConditionResult, _| {
+                Some(r.rates.numerical_diagnostics.max_cancellation_ratio)
+            }),
+            quantity("CSE status (0 Accepted, 1 Invalid, 2 NotEval.)", temperatures, pressures, &index, |r: &PhenomenologicalConditionResult, _| {
+                Some(r.rates.numerical_diagnostics.status as u8 as f64)
+            }),
         ],
     });
     Ok(groups)
@@ -1285,6 +1379,14 @@ pub fn write_cse_species_tables<W: Write>(
                 .unwrap_or(f64::NAN)
                 / x.relaxation_eigenvalue_s_inv)
         )?;
+        writeln!(
+            out,
+            "  CSE numerical status: {}; eigen relative residual {}; orthogonality {}; cancellation {}",
+            x.numerical_diagnostics.status.as_str(),
+            sci(x.numerical_diagnostics.max_eigen_relative_residual),
+            sci(x.numerical_diagnostics.max_orthogonality_deviation),
+            sci(x.numerical_diagnostics.max_cancellation_ratio)
+        )?;
         let mut rows: Vec<(String, Vec<Option<f64>>)> = x
             .wells
             .iter()
@@ -1311,6 +1413,15 @@ pub fn write_cse_species_tables<W: Write>(
                     sci(reactant.to_bimolecular_cm3_s[ri]),
                     sci(reactant.capture_cm3_s - reactant.to_bimolecular_cm3_s[ri])
                 )?;
+                writeln!(
+                    out,
+                    "  return diagnostics: {}; prompt spectral {}; closure absolute deviation {}; eventual spectral {}; eventual net {}",
+                    reactant.return_diagnostics.status.as_str(),
+                    sci(reactant.return_diagnostics.prompt_spectral_cm3_s),
+                    sci(reactant.return_diagnostics.prompt_absolute_deviation_cm3_s),
+                    sci(reactant.return_diagnostics.eventual_spectral_cm3_s),
+                    sci(reactant.return_diagnostics.eventual_net_spectral_cm3_s)
+                )?;
             }
             let mut row: Vec<Option<f64>> =
                 reactant.to_well_cm3_s.iter().map(|&k| Some(k)).collect();
@@ -1333,6 +1444,17 @@ pub fn write_cse_species_tables<W: Write>(
         // net reaction, capture - return.
         for product in &x.products {
             let own = x.bimolecular.iter().position(|b| *b == product.name);
+            if own.is_some() {
+                writeln!(
+                    out,
+                    "  {} return diagnostics: {}; prompt spectral {}; closure absolute deviation {}; eventual spectral {}",
+                    product.name,
+                    product.return_diagnostics.status.as_str(),
+                    sci(product.return_diagnostics.prompt_spectral_cm3_s),
+                    sci(product.return_diagnostics.prompt_absolute_deviation_cm3_s),
+                    sci(product.return_diagnostics.eventual_spectral_cm3_s)
+                )?;
+            }
             let mut row: Vec<Option<f64>> = product.to_well_cm3_s.iter().map(|&k| Some(k)).collect();
             row.extend(product.to_bimolecular_cm3_s.iter().enumerate().map(|(nu, &k)| {
                 Some(if Some(nu) == own { product.capture_cm3_s - k } else { k })
@@ -1426,6 +1548,7 @@ pub fn write_preparation_summary<W: Write>(
     for b in &preparation.bath {
         writeln!(out, "    from {} s: T = {} K, p = {} Torr", sci(b.start_s), b.conditions.temperature_kelvin, b.conditions.pressure_torr)?;
     }
+    writeln!(out, "  source distributions are constructed once and projected onto each bath segment; later segments do not rebuild ThermalEntrance at a new temperature (any reservoir-shape replacement is reported below)")?;
     writeln!(out, "  projection onto the states (per bath segment; only parts in a low-energy reservoir or below an absorbing barrier):")?;
     for n in notes {
         for (w, name) in wells.iter().enumerate() {
@@ -1468,12 +1591,10 @@ pub fn write_transient_tables<W: Write>(
     let flux_columns: Vec<String> =
         labels.iter().flatten().map(|l| format!("r({l})")).chain(wells.iter().map(|w| format!("R({w})"))).collect();
     // k^e of every channel: per output time, the channels in the order of the flux columns.
+    // The table rows are requested in time order, so one integral per channel replaces three full
+    // time-by-channel matrices while preserving the public effective-coefficient operation order.
     let times: Vec<f64> = result.points.iter().map(|p| p.time_s).collect();
-    let series: Vec<Vec<f64>> = (0..channel_count)
-        .map(|j| result.points.iter().map(|p| p.flux_coefficients_s_inv.iter().flatten().nth(j).copied().unwrap_or(f64::NAN)).collect())
-        .collect();
-    let per_channel: Vec<Vec<f64>> = series.iter().map(|r| effective_coefficient(&times, r)).collect();
-    let effective: Vec<Vec<f64>> = (0..times.len()).map(|k| per_channel.iter().map(|c| c[k]).collect()).collect();
+    let effective = std::cell::RefCell::new(EffectiveCoefficientAccumulator::new(&times, channel_count));
     let groups: Vec<(&str, Vec<String>, Box<dyn Fn(&TransientPoint) -> Vec<f64>>)> = vec![
         ("Populations C_w and cumulative yields Y_x", wells.iter().cloned().chain(result.exits.iter().cloned()).collect(), Box::new(|p: &TransientPoint| p.well_populations.iter().chain(&p.exit_yields).copied().collect())),
         ("Instantaneous fluxes q_x (1/s)", result.exits.clone(), Box::new(|p: &TransientPoint| p.exit_fluxes.clone())),
@@ -1494,7 +1615,15 @@ pub fn write_transient_tables<W: Write>(
             flux_columns.iter().take(channel_count).map(|c| c.replacen("r(", "k^e(", 1)).collect(),
             Box::new(|p: &TransientPoint| {
                 let k = result.points.iter().position(|q| q.time_s == p.time_s).unwrap();
-                effective[k].clone()
+                effective.borrow_mut().row(k, |point, channel| {
+                    result.points[point]
+                        .flux_coefficients_s_inv
+                        .iter()
+                        .flatten()
+                        .nth(channel)
+                        .copied()
+                        .unwrap_or(f64::NAN)
+                })
             }),
         ),
         (
@@ -1570,22 +1699,36 @@ pub fn write_cse_time_comparison<W: Write>(out: &mut W, c: &CseTimeComparison) -
         c.chemical_eigenvalues_s_inv.iter().map(|x| sci(*x)).collect::<Vec<_>>().join(", "),
         sci(c.relaxation_eigenvalue_s_inv)
     )?;
+    writeln!(
+        out,
+        "  comparison status: {:?}; direct reference: {:?} (relative tolerance {}, absolute tolerance {})",
+        c.status,
+        c.reference_status,
+        sci(c.direct_relative_tolerance),
+        sci(c.direct_absolute_tolerance)
+    )?;
     match c.agreement_time_s {
         Some(t) => writeln!(
             out,
-            "  agreement within {} (rel. deviation) from t* = {} s (every later output time); t* lambda_relax = {}; conversion at t*: {}",
+            "  agreement within rel. {} and abs. {} from t* = {} s (every later output time); t* lambda_relax = {}; conversion at t*: {}",
             sci(c.tolerance),
+            sci(c.absolute_tolerance),
             sci(t),
             sci(t * c.relaxation_eigenvalue_s_inv),
             sci(c.conversion_at_agreement)
         )?,
-        None => writeln!(out, "  no agreement within {} up to the last output time", sci(c.tolerance))?,
+        None => writeln!(
+            out,
+            "  no agreement within rel. {} and abs. {} up to the last output time",
+            sci(c.tolerance),
+            sci(c.absolute_tolerance)
+        )?,
     }
     for note in &c.notes {
         writeln!(out, "  note: {note}")?;
     }
     writeln!(out)?;
-    let mut columns: Vec<String> = vec!["abs. deviation".into(), "rel. deviation".into(), "largest at".into()];
+    let mut columns: Vec<String> = vec!["per-time status".into(), "abs. deviation".into(), "rel. deviation".into(), "largest at".into()];
     for s in &c.species {
         columns.push(format!("X({s}) direct"));
         columns.push(format!("X({s}) CSE"));
@@ -1596,7 +1739,18 @@ pub fn write_cse_time_comparison<W: Write>(out: &mut W, c: &CseTimeComparison) -
     }
     let rows: Vec<(String, Vec<String>)> = (0..c.times_s.len())
         .map(|k| {
-            let mut values = vec![sci(c.deviation[k]), sci(c.relative_deviation[k]), c.largest[k].clone()];
+            let mut values = vec![
+                if !c.evaluated[k] {
+                    "NotEvaluated".to_string()
+                } else if c.accepted[k] {
+                    "CriteriaMet".to_string()
+                } else {
+                    "CriteriaNotMet".to_string()
+                },
+                if c.evaluated[k] { sci(c.deviation[k]) } else { String::new() },
+                if c.evaluated[k] { sci(c.relative_deviation[k]) } else { String::new() },
+                c.largest[k].clone(),
+            ];
             for j in 0..c.species.len() {
                 values.push(sci(c.direct_species[k][j]));
                 values.push(sci(c.cse_species[k][j]));
@@ -1656,6 +1810,25 @@ pub fn write_time_evolution_tables<W: Write>(
     Ok(())
 }
 
+/// The only per-condition data needed by `time_integration_groups`. Streaming callers can discard all
+/// earlier output points and the full final-state population after writing their detailed tables.
+#[derive(Debug, Clone)]
+pub struct TimeIntegrationSummary {
+    pub conditions: Conditions,
+    pub exits: Vec<String>,
+    pub last_point: Option<TimePoint>,
+}
+
+impl TimeIntegrationSummary {
+    pub fn from_evolution(evolution: &TimeEvolution) -> Self {
+        Self {
+            conditions: evolution.conditions,
+            exits: evolution.exits.clone(),
+            last_point: evolution.points.last().cloned(),
+        }
+    }
+}
+
 /// Groups of the time integration at its last output time: the exit yields (% of the formed adducts), the
 /// populations left in the wells (%), with `reactant` the yields without the return to it (% of the net
 /// reaction; equal to the final steady state for a completed pulse), and the conserved total (%).
@@ -1667,14 +1840,27 @@ pub fn time_integration_groups(
     reactant: Option<&str>,
     k_inf: Option<&dyn Fn(f64) -> f64>,
 ) -> Vec<QuantityGroup> {
-    let Some(first) = evolutions.first() else {
+    let summaries: Vec<TimeIntegrationSummary> = evolutions.iter().map(TimeIntegrationSummary::from_evolution).collect();
+    time_integration_summary_groups(network, temperatures, pressures, &summaries, reactant, k_inf)
+}
+
+/// Additive summary-form of `time_integration_groups`, with identical values and ordering.
+pub fn time_integration_summary_groups(
+    network: &ChemicalActivationNetwork,
+    temperatures: &[f64],
+    pressures: &[f64],
+    summaries: &[TimeIntegrationSummary],
+    reactant: Option<&str>,
+    k_inf: Option<&dyn Fn(f64) -> f64>,
+) -> Vec<QuantityGroup> {
+    let Some(first) = summaries.first() else {
         return Vec::new();
     };
-    let index: HashMap<_, _> = evolutions
+    let index: HashMap<_, _> = summaries
         .iter()
         .map(|e| (condition_key(&e.conditions), e))
         .collect();
-    let last = |e: &TimeEvolution| e.points.last().cloned();
+    let last = |e: &TimeIntegrationSummary| e.last_point.clone();
     let mut groups = vec![
         QuantityGroup {
             title: "Yields at the last output time (% of the formed adducts)".into(),
@@ -1688,7 +1874,7 @@ pub fn time_integration_groups(
                         temperatures,
                         pressures,
                         &index,
-                        |e: &TimeEvolution, _| last(e).map(|p| 100.0 * p.exit_yields[x]),
+                        |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * p.exit_yields[x]),
                     )
                 })
                 .collect(),
@@ -1707,7 +1893,7 @@ pub fn time_integration_groups(
                         temperatures,
                         pressures,
                         &index,
-                        |e: &TimeEvolution, _| last(e).map(|p| 100.0 * p.well_populations[w]),
+                        |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * p.well_populations[w]),
                     )
                 })
                 .collect(),
@@ -1738,7 +1924,7 @@ pub fn time_integration_groups(
                     .enumerate()
                     .filter(|(x, _)| !back.contains(x))
                     .map(|(x, name)| {
-                        quantity(name.clone(), temperatures, pressures, &index, |e: &TimeEvolution, _| {
+                        quantity(name.clone(), temperatures, pressures, &index, |e: &TimeIntegrationSummary, _| {
                             last(e).map(|p| 100.0 * p.exit_yields[x] / net(&p))
                         })
                     })
@@ -1775,7 +1961,7 @@ pub fn time_integration_groups(
                     quantities: targets
                         .iter()
                         .map(|(n, m)| {
-                            quantity(n.clone(), temperatures, pressures, &index, |e: &TimeEvolution, t| last(e).map(|p| k_inf(t) * total(&p, m)))
+                            quantity(n.clone(), temperatures, pressures, &index, |e: &TimeIntegrationSummary, t| last(e).map(|p| k_inf(t) * total(&p, m)))
                         })
                         .collect(),
                 });
@@ -1785,7 +1971,7 @@ pub fn time_integration_groups(
                 quantities: targets
                     .iter()
                     .map(|(n, m)| {
-                        quantity(n.clone(), temperatures, pressures, &index, |e: &TimeEvolution, _| last(e).map(|p| 100.0 * total(&p, m) / net(&p)))
+                        quantity(n.clone(), temperatures, pressures, &index, |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * total(&p, m) / net(&p)))
                     })
                     .collect(),
             });
@@ -1798,7 +1984,7 @@ pub fn time_integration_groups(
             temperatures,
             pressures,
             &index,
-            |e: &TimeEvolution, _| {
+            |e: &TimeIntegrationSummary, _| {
                 last(e).map(|p| {
                     100.0
                         * (p.well_populations.iter().sum::<f64>()
@@ -2184,7 +2370,15 @@ mod tests {
         );
         assert_eq!(
             names(group(&groups, "Capture, return and net reaction of R")),
-            ["capture", "return", "net"]
+            [
+                "capture",
+                "return",
+                "net",
+                "return spectral",
+                "return abs. deviation",
+                "eventual return spectral",
+                "return status (0 Accepted, 1 Invalid, 2 NotEval.)",
+            ]
         );
         let yields_bb = group(&groups, "Bimolecular-to-bimolecular yields");
         let yields_bw = group(&groups, "Bimolecular-to-well yields");
@@ -2276,20 +2470,65 @@ mod tests {
         // The merged value is the one of the merged species.
         let k_r_ab = values("Bimolecular-to-well rate coefficients", "R->A+B")[3].unwrap();
         assert!((k_r_ab / last_rates(&results).reactant.as_ref().unwrap().to_well_cm3_s[0] - 1.0).abs() < 1e-12);
-        // The prompt branching and the long-time yields close at every condition.
+        // Accepted conditions close to 100%. NotEvaluated and invalid regimes without a computed
+        // chain have empty normalized cells. A computed InvalidRegime chain retains its values but
+        // is not endorsed and is not required to pass the acceptance closure assertion.
         let sum_present = |title: &str| -> Vec<f64> {
             let g = group(&groups, title);
             (0..TEMPERATURES.len() * PRESSURES.len())
                 .map(|c| g.quantities.iter().filter_map(|q| q.values[c / PRESSURES.len()][c % PRESSURES.len()]).sum())
                 .collect()
         };
-        for (a, b) in sum_present("Bimolecular-to-bimolecular yields").iter().zip(sum_present("Bimolecular-to-well yields")) {
-            assert!((a + b - 100.0).abs() < 1e-6, "{a} + {b}");
+        let prompt_bimolecular = sum_present("Bimolecular-to-bimolecular yields");
+        let prompt_wells = sum_present("Bimolecular-to-well yields");
+        let long_time = sum_present("Long-time yields, total");
+        let thermal_merged = sum_present("Thermal fate of A+B");
+        let reachability_cell = |c: usize| {
+            group(&groups, "Yield chain diagnostics")
+                .quantities
+                .iter()
+                .find(|quantity| quantity.name == "positive-edge absorption reachable (1=yes)")
+                .unwrap()
+                .values[c / PRESSURES.len()][c % PRESSURES.len()]
+        };
+        let mut invalid_conditions = 0;
+        let mut computed_invalid_conditions = 0;
+        for (c, result) in results.iter().enumerate() {
+            let yields = reactant_yields(&result.rates).unwrap().unwrap();
+            if yields.diagnostics.status == CseDiagnosticStatus::Accepted {
+                assert!((prompt_bimolecular[c] + prompt_wells[c] - 100.0).abs() < 1e-6);
+                assert!((long_time[c] - 100.0).abs() < 1e-6, "{long_time:?}", long_time = long_time[c]);
+            } else {
+                invalid_conditions += 1;
+                assert!(!yields.warnings.is_empty());
+                if yields.diagnostics.chain_inverse.is_none() {
+                    assert_eq!(prompt_bimolecular[c] + prompt_wells[c], 0.0);
+                    assert_eq!(long_time[c], 0.0);
+                    assert!(yields.prompt_branching.is_empty() && yields.total.is_empty());
+                    assert_eq!(reachability_cell(c), None);
+                } else {
+                    computed_invalid_conditions += 1;
+                    assert!(!yields.prompt_branching.is_empty() && !yields.well_fates.is_empty());
+                    assert!(reachability_cell(c).is_some());
+                    assert!(
+                        group(&groups, "Bimolecular-to-well yields")
+                            .quantities
+                            .iter()
+                            .any(|quantity| quantity.values[c / PRESSURES.len()][c % PRESSURES.len()].is_some()),
+                        "computed invalid prompt values must remain visible in the report"
+                    );
+                }
+            }
+            if c + 1 == results.len() {
+                if yields.diagnostics.status == CseDiagnosticStatus::Accepted {
+                    assert!((thermal_merged[c] - 100.0).abs() < 1e-6);
+                } else if yields.diagnostics.chain_inverse.is_none() {
+                    assert_eq!(thermal_merged[c], 0.0);
+                }
+            }
         }
-        for s in sum_present("Long-time yields, total") {
-            assert!((s - 100.0).abs() < 1e-6, "{s}");
-        }
-        assert!((sum_present("Thermal fate of A+B")[3] - 100.0).abs() < 1e-6);
+        assert!(invalid_conditions > 0, "the fixture must exercise invalid-regime reporting");
+        assert!(computed_invalid_conditions > 0, "the fixture must distinguish computed invalid values from empty cells");
         // The number of species at every condition.
         let species: Vec<f64> = values("Diagnostics of the CSE solution", "species").into_iter().map(Option::unwrap).collect();
         assert_eq!(species, [2.0, 2.0, 2.0, 1.0]);
@@ -2299,6 +2538,101 @@ mod tests {
         results: &[PhenomenologicalConditionResult],
     ) -> &crate::masterequation::chemically_significant_eigenvalues::PhenomenologicalRates {
         &results.last().unwrap().rates
+    }
+
+    #[test]
+    fn not_evaluated_cse_reports_have_empty_spectral_and_yield_cells() {
+        use crate::masterequation::chemically_significant_eigenvalues::{
+            ChemicalSubspaceCriterion, CseMerging,
+        };
+        let network = network();
+        let capture = |_t: f64| 2.0e-11;
+        let separate = run_phenomenological_rates(
+            &network,
+            &[300.0],
+            &[760.0],
+            MODEL,
+            EigenSolver::FullDecomposition,
+            Some(("R", &capture)),
+            &[],
+            &CseMerging::default(),
+        )
+        .unwrap();
+        let merging = CseMerging {
+            chemical_eigenvalue_max: 0.5 * separate[0].rates.chemical_eigenvalues_s_inv[0]
+                / separate[0].rates.relaxation_eigenvalue_s_inv,
+            criterion: ChemicalSubspaceCriterion::EigenvalueRatio,
+            ..CseMerging::default()
+        };
+        let results = run_phenomenological_rates(
+            &network,
+            &[300.0],
+            &[760.0],
+            MODEL,
+            EigenSolver::FullDecomposition,
+            Some(("R", &capture)),
+            &[],
+            &merging,
+        )
+        .unwrap();
+        assert_eq!(
+            results[0].rates.reactant.as_ref().unwrap().return_diagnostics.status,
+            CseDiagnosticStatus::NotEvaluated
+        );
+        let groups = cse_groups(&[300.0], &[760.0], &results).unwrap();
+        let capture_group = group(&groups, "Capture, return and net reaction");
+        let value = |name: &str| {
+            capture_group
+                .quantities
+                .iter()
+                .find(|quantity| quantity.name == name)
+                .unwrap()
+                .values[0][0]
+        };
+        assert_eq!(value("return status (0 Accepted, 1 Invalid, 2 NotEval.)"), Some(2.0));
+        for name in ["return spectral", "return abs. deviation", "eventual return spectral"] {
+            assert_eq!(value(name), None, "{name}");
+        }
+        let yield_status = group(&groups, "Yield chain diagnostics")
+            .quantities
+            .iter()
+            .find(|quantity| quantity.name == "status")
+            .unwrap()
+            .values[0][0];
+        assert_eq!(yield_status, Some(2.0));
+        let reachability = group(&groups, "Yield chain diagnostics")
+            .quantities
+            .iter()
+            .find(|quantity| quantity.name == "positive-edge absorption reachable (1=yes)")
+            .unwrap()
+            .values[0][0];
+        assert_eq!(reachability, None, "an uncomputed traversal must not be reported as false");
+
+        let mut csv = Vec::new();
+        crate::masterequation::report_tables::write_groups_csv(
+            &mut csv,
+            &[300.0],
+            &[760.0],
+            &groups,
+        )
+        .unwrap();
+        let csv = String::from_utf8(csv).unwrap();
+        let block = csv.split("# Capture, return and net reaction").nth(1).unwrap();
+        let mut lines = block.lines();
+        let header = lines.find(|line| line.starts_with("T[K]")).unwrap();
+        let row = lines.next().unwrap();
+        let headers: Vec<&str> = header.split(',').collect();
+        let fields: Vec<&str> = row.split(',').collect();
+        for name in ["return spectral", "return abs. deviation", "eventual return spectral"] {
+            let column = headers.iter().position(|candidate| *candidate == name).unwrap();
+            assert_eq!(fields[column], "", "{name}: {row}");
+        }
+        assert!(!csv.contains("NaN"), "{csv}");
+
+        // The human-readable species view uses the same empty yield arrays and must not index them.
+        let mut human = Vec::new();
+        write_cse_species_tables(&mut human, &results).unwrap();
+        assert!(!human.is_empty());
     }
 
     #[test]
@@ -2373,6 +2707,11 @@ mod tests {
         }
         let mut out = Vec::new();
         write_time_evolution_tables(&mut out, &network, &evolutions).unwrap();
+        let mut streamed = Vec::new();
+        for evolution in &evolutions {
+            write_time_evolution_tables(&mut streamed, &network, std::slice::from_ref(evolution)).unwrap();
+        }
+        assert_eq!(out, streamed, "per-condition detailed tables must concatenate byte-identically");
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text.lines()
@@ -2393,6 +2732,19 @@ mod tests {
             &evolutions,
             Some("R"),
             Some(&k_inf),
+        );
+        let summaries: Vec<_> = evolutions.iter().map(TimeIntegrationSummary::from_evolution).collect();
+        assert_eq!(
+            groups,
+            time_integration_summary_groups(
+                &network,
+                &TEMPERATURES,
+                &PRESSURES,
+                &summaries,
+                Some("R"),
+                Some(&k_inf),
+            ),
+            "summary-only reports must match full-evolution reports"
         );
         // Reactant: overall bimolecular-to-bimolecular rates and yields (chemical activation + thermal) at the
         // last output time, products summed over their channels.
@@ -2580,6 +2932,8 @@ mod tests {
             projections: vec![],
             statistics: Default::default(),
             factorizations_computed: 0,
+            relative_tolerance: 1.0e-9,
+            absolute_tolerance: 1.0e-18,
             warnings: vec![],
         };
         let mut out = Vec::new();
@@ -2623,7 +2977,14 @@ mod tests {
             deviation: vec![0.1, 1e-9],
             relative_deviation: vec![1.0, 2e-9],
             largest: vec!["A".into(), "P".into()],
+            evaluated: vec![true, true],
+            accepted: vec![false, true],
             tolerance: 1e-2,
+            absolute_tolerance: 1e-8,
+            status: crate::masterequation::chemically_significant_eigenvalues::CseDiagnosticStatus::Accepted,
+            reference_status: crate::masterequation::chemically_significant_eigenvalues::CseDiagnosticStatus::Accepted,
+            direct_relative_tolerance: 1e-9,
+            direct_absolute_tolerance: 1e-18,
             agreement_time_s: Some(1e-6),
             conversion_at_agreement: 0.5,
             relaxation_eigenvalue_s_inv: 1e8,
@@ -2633,12 +2994,14 @@ mod tests {
         let mut out = Vec::new();
         write_cse_time_comparison(&mut out, &c).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("agreement within 1.00000e-02 (rel. deviation) from t* = 1.00000e-06 s"), "{text}");
+        assert!(text.contains("agreement within rel. 1.00000e-02 and abs. 1.00000e-08 from t* = 1.00000e-06 s"), "{text}");
+        assert!(text.contains("comparison status: Accepted; direct reference: Accepted"), "{text}");
         assert!(text.contains("t* lambda_relax = 1.00000e+02"), "{text}");
         assert!(text.contains("conversion at t*: 5.00000e-01"), "{text}");
         assert!(text.contains("a note"), "{text}");
         assert!(text.contains("X(A) direct") && text.contains("X(A) CSE") && text.contains("Y(P) CSE"), "{text}");
         assert!(text.contains("abs. deviation") && text.contains("rel. deviation"), "{text}");
+        assert!(text.contains("CriteriaNotMet") && text.contains("CriteriaMet"), "{text}");
     }
 
     #[test]

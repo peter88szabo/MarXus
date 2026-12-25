@@ -128,6 +128,9 @@ pub struct TransientResult {
     pub projections: Vec<ProjectionNote>,
     pub statistics: IntegrationStatistics,
     pub factorizations_computed: usize,
+    /// Tolerances actually used for this direct reference integration.
+    pub relative_tolerance: f64,
+    pub absolute_tolerance: f64,
     /// Diagnostics that could not be computed (E_f of a segment), with the reason.
     pub warnings: Vec<String>,
 }
@@ -399,6 +402,8 @@ pub fn integrate_preparation(
         projections,
         statistics,
         factorizations_computed: factorizations,
+        relative_tolerance: settings.relative_tolerance,
+        absolute_tolerance: settings.absolute_tolerance,
         warnings,
     })
 }
@@ -511,7 +516,19 @@ fn observe(
         if total > 0.0 {
             let threshold = well.lowest_threshold_grain().unwrap_or(g.len());
             tail.push(g.iter().skip(threshold).sum::<f64>() / total);
-            let r: Vec<f64> = well.channels.iter().map(|c| c.rate_constant_s_inv.iter().zip(g).map(|(k, x)| k * x).sum::<f64>() / total).collect();
+            let r: Vec<f64> = well
+                .channels
+                .iter()
+                .enumerate()
+                .map(|(c, _)| {
+                    segment.op.channel_rates_s_inv[w][c]
+                        .iter()
+                        .zip(g)
+                        .map(|(k, x)| k * x)
+                        .sum::<f64>()
+                        / total
+                })
+                .collect();
             loss_coefficients.push(r.iter().sum::<f64>() + well.bimolecular_sink_s_inv);
             flux_coefficients.push(r);
             let d_total: f64 = grains_rate[w].iter().sum();
@@ -591,6 +608,50 @@ pub fn effective_coefficient(times: &[f64], r: &[f64]) -> Vec<f64> {
         out[k] = integral / (t1 - times[0]);
     }
     out
+}
+
+/// Incremental form of [`effective_coefficient`] for many channels sharing one output-time grid.
+/// Only one integral per channel is retained; `row` uses the same operation order as the public function.
+pub(crate) struct EffectiveCoefficientAccumulator<'a> {
+    times: &'a [f64],
+    integrals: Vec<f64>,
+}
+
+impl<'a> EffectiveCoefficientAccumulator<'a> {
+    pub(crate) fn new(times: &'a [f64], channels: usize) -> Self {
+        Self {
+            times,
+            integrals: vec![0.0; channels],
+        }
+    }
+
+    /// Values at output row `k`; `rate(point, channel)` reads the original flux-coefficient series.
+    pub(crate) fn row(
+        &mut self,
+        k: usize,
+        mut rate: impl FnMut(usize, usize) -> f64,
+    ) -> Vec<f64> {
+        if self.times.is_empty() {
+            return Vec::new();
+        }
+        assert!(k < self.times.len(), "effective-coefficient row is outside the time grid");
+        if k == 0 {
+            return vec![f64::NAN; self.integrals.len()];
+        }
+        let (t0, t1) = (self.times[k - 1], self.times[k]);
+        let du = (t1 / t0).ln();
+        let denominator = t1 - self.times[0];
+        let channels = self.integrals.len();
+        let integrals = &mut self.integrals;
+        (0..channels)
+            .map(|j| {
+                let r0 = rate(k - 1, j);
+                let r1 = rate(k, j);
+                integrals[j] += r0 * (t1 - t0) + (r1 - r0) / du * ((du - 1.0) * t1 + t0);
+                integrals[j] / denominator
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -1167,6 +1228,30 @@ mod tests {
         }
         assert!(errors.windows(2).all(|e| e[1] < 0.4 * e[0]), "second order: {errors:?}");
         assert!(errors[3] < 2e-3, "{errors:?}");
+    }
+
+    #[test]
+    fn incremental_effective_coefficients_match_the_public_calculation_bitwise() {
+        let times = log_spaced_times(1e-9, 1e-3, 2);
+        let mut rates = vec![vec![0.0; times.len()]; 3];
+        for (k, &t) in times.iter().enumerate() {
+            rates[0][k] = 7.5;
+            rates[1][k] = 2.0 + 50.0 * (-1.0e6 * t).exp();
+            rates[2][k] = (k as f64).sin();
+        }
+        rates[1][2] = f64::NAN;
+        let expected: Vec<Vec<f64>> = rates.iter().map(|r| effective_coefficient(&times, r)).collect();
+        let mut accumulator = EffectiveCoefficientAccumulator::new(&times, rates.len());
+        for k in 0..times.len() {
+            let actual = accumulator.row(k, |point, channel| rates[channel][point]);
+            for channel in 0..rates.len() {
+                assert_eq!(
+                    actual[channel].to_bits(),
+                    expected[channel][k].to_bits(),
+                    "row {k}, channel {channel}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -257,10 +257,8 @@ pub fn thermal_rate_coefficients(
     }
     let mut channels = Vec::new();
     for (w, well) in network.wells.iter().enumerate() {
-        // Boltzmann weights of the well relative to their maximum.
-        let log_f: Vec<f64> = (0..well.grain_count())
-            .map(|i| well.density_of_states[i].ln() - network.absolute_energy_cm1(w, i) / kt)
-            .collect();
+        // Canonical Boltzmann weights of the well relative to their maximum.
+        let log_f: Vec<f64> = op.log_grain_boltzmann_weights[w].clone();
         let max = log_f.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         if !max.is_finite() {
             return Err(format!("Eigenvalue analysis: well '{}' has no finite Boltzmann weight.", well.name));
@@ -272,7 +270,7 @@ pub fn thermal_rate_coefficients(
             return Err(format!("Eigenvalue analysis: invalid Boltzmann normalization of well '{}'.", well.name));
         }
         for (c, channel) in well.channels.iter().enumerate() {
-            let k = &channel.rate_constant_s_inv;
+            let k = &op.channel_rates_s_inv[w][c];
             let thermal_rate_s_inv = k.iter().zip(&per_well[w]).map(|(k, p)| k * p).sum::<f64>();
             let high_pressure_rate_s_inv = k.iter().zip(&f).map(|(k, f)| k * f).sum::<f64>() / f_total;
             if !thermal_rate_s_inv.is_finite() || !high_pressure_rate_s_inv.is_finite() {

@@ -2,6 +2,8 @@
 
 **MarXus, 2026-10-05.** Reproduction of the reference MESS run of this multiwell network. The key quantity is the yield of P5 (IEPOX + OH), a few percent of the total. Most of the reaction ends in the escape channel after stabilization of Gamma-4.
 
+**Historical evidence status.** The MarXus commit, dirty-tree state, and toolchain are **unknown**. The stored 2025 MESS log uses `TST level: E`; model-matched comparisons below use `TSTLevel E` and state the tunneling model. Default EJ or exact-Eckart results are different model choices, not universal accuracy bounds. See [validation evidence and provenance](../../docs/validation_status.md).
+
 **Re-run 2026-10-06** with the Neufeld collision integral (the new default); all numbers below are from that run (`../../reports/collision_integral_neufeld.md`).
 
 > **Update (2026-10-05, evening): two solution methods.** MarXus has two solution methods: the steady state (GO10 eqs. 7, 8), in the intermediate and final versions, and the CSE method.
@@ -93,7 +95,7 @@ P5, the escape and P1 agree to the precision of the printed digits. P7 is formed
 **Run.** The master equation integrated in time from a pulse of chemically activated G2: Rodas4 (adapted from KPP), MESS Eckart model, 21 conditions on 4 cores, 111 s (`reports/direct_time_integration.md`).
 
 **Identity.**
-- At t = 100 s the yields of R, P1, P5, P7 and escape equal the final steady state at all 21 conditions, to the 7 printed digits (`time_integration_vs_final_steady_state.csv`). This is the identity $`Y(\infty) = k^T J^{-1} F`$.
+- At t = 100 s the yields of R, P1, P5, P7 and escape equal the final steady state at all 21 conditions, to the 6 printed significant digits (`time_integration_vs_final_steady_state.csv`, written with `%.6g`). This is the identity $`Y(\infty) = k^T J^{-1} F`$.
 - The total population + yields stays 100.0%.
 - With the CSE identity above, all three methods give the same long-time yields.
 
@@ -292,16 +294,20 @@ For deep tunneling it is smaller than the exact Eckart factor (Section 4.1).
   There the MESS values correspond to a cutoff about 60 cm⁻¹ (0.17 kcal/mol) below the smaller well depth. This comes from MESS's ground-state bookkeeping of the barrier, which was not traced further.
 
 **Results with the MESS model** (`high_pressure_comparison.csv`, `net_yields_comparison.csv`, `plots/high_pressure_deviation.png`, right panel, `plots/iepox_oh_yield.png`, triangles):
-- **High-pressure rate coefficients of every channel agree within 1.7%:**
-  - B23 +1.2 … +1.7%, B24 +0.8 … +1.2% (the cutoff residual);
-  - B4P5 +1.1%;
-  - B4P1 +0.6%;
-  - B12 +0.3%, B6P7 +0.7%;
-  - B34 and B36 within ±0.2%.
+- **High-pressure rate coefficients, signed MarXus/MESS − 1 ranges over every direction and temperature:**
+  - B12 **+0.244052 … +0.295389%**;
+  - B23 **+0.664656 … +1.70858%**;
+  - B24 **+0.829721 … +1.58007%** (the cutoff residual);
+  - B34 **−0.128491 … +0.840106%**;
+  - B36 **−0.234662 … +0.158853%**;
+  - B4P1 **+0.541317 … +0.580540%**;
+  - B4P5 **+1.12809 … +1.15252%**;
+  - B6P7 **+0.610633 … +0.702917%**.
+  - The largest absolute deviation is **1.70858% (B23)**, not a strict 1.7% bound.
 - **IEPOX + OH share of the net reaction:** MarXus is **0.34–0.55% below MESS**. With the exact Eckart it is 12–18% above.
 - **Escape share:** within 0.04%. **P1:** −0.46 … −0.57%. **P7:** −0.19 … −0.37%.
 
-**Interpretation.** The tunneling model explains the difference; with the MESS model, B4P5's k∞ agrees within 1.1%. P5 is formed almost entirely by chemically activated G4, before stabilization; thermal G4 forms P5 at 72 s⁻¹ against the escape at 2.5·10⁷ s⁻¹. With the former default collision integral (Troe 1977, eq. 3.3) the share was 5.1–5.9% below MESS; with the Neufeld collision integral, which MESS uses as well, it is 0.34–0.55% below (`../../reports/collision_integral_neufeld.md`).
+**Interpretation.** The tunneling model explains the difference; with the MESS model, B4P5's k∞ is **+1.12809 … +1.15252%**. P5 is formed almost entirely by chemically activated G4, before stabilization; thermal G4 forms P5 at 72 s⁻¹ against the escape at 2.5·10⁷ s⁻¹. With the former default collision integral (Troe 1977, eq. 3.3) the share was 5.1–5.9% below MESS; with the Neufeld collision integral, which MESS uses as well, it is 0.34–0.55% below (`../../reports/collision_integral_neufeld.md`).
 
 ### 4.5 The CSE method: species-to-species rate coefficients like MESS (`--method cse`)
 

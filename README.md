@@ -18,42 +18,45 @@ MarXus is a **microcanonical rate code** and **master-equation solver** for gas-
 - **Input** in the MESS deck format, so existing decks can be used, with MarXus extension blocks for its own settings.
 - **Thermochemistry:** partition functions and U, H, F, G, S, Cv, Cp in the RRHO and quasi-RRHO (Grimme) approximations.
 
-The master-equation, tunneling, ILT and numerical code cites the source of each equation (paper and equation number) in its comments. Design notes, derivations and validation results are in `reports/`; validations against reference calculations are in `validation/`.
+The master-equation, tunneling, ILT and numerical code cites the source of each equation (paper and equation number) in its comments. Design notes are in `docs/`; tracked comparison evidence is in `validation/`. References to `reports/*.md` are historical and untracked (`reports/` is absent and gitignored). See [validation evidence and provenance](docs/validation_status.md) for model matching, exact ranges, exclusions, and the `unknown` provenance of stored outputs.
 
 ---
 
-## Current state (2026-10-07)
+## Implementation and evidence status
+
+“Implemented, tested” refers to the current source tests. External comparisons below are **historical stored evidence**, not current-tree predictive validation, unless new provenance and convergence runs are explicitly recorded.
 
 | area | status |
 |---|---|
 | Thermochemistry (RRHO, Grimme qRRHO) | implemented |
 | Sum and density of states, RRKM k(E), canonical TST | implemented, tested |
 | Tunneling (exact Eckart, microcanonical and canonical) | implemented, tested |
-| Inverse Laplace transform (ILT) for barrierless channels | implemented, tested |
-| Phase space theory (PST) for −C_n/Rⁿ potentials, levels T, E, EJ | implemented, tested, used in the master equation (validated, ZZ-allyl + O₂ Case 2) |
+| Inverse Laplace transform (ILT) for barrierless channels | implemented, tested; checked direct/linear-FFT convolution with direct small-work selection and public scale validation ([numerical note](docs/stage4_fft_convolution.md)) |
+| Phase space theory (PST) for −C_n/Rⁿ potentials, levels T, E, EJ | implemented, tested; historical Case 2 comparison uses `TSTLevel E` (the current-source EJ default is a different model; [evidence](docs/validation_status.md)) |
 | PST with arbitrary 1D potential, SACM | in progress |
 | Multiwell chemical-activation master equation: four methods in three families | |
-| – [SteadyStateOlzmann](docs/methods/steady_state_olzmann.md) (final steady state; thermal eigenpair k_uni, λ₁, λ₂; thermal fates of the wells) | implemented, tested, validated (C₂H₃, 300–2000 K; four-well ZZ-allyl + O₂ Case 2) |
-| – [SteadyStateAbsorbingBarrier](docs/methods/steady_state_absorbing_barrier.md) (intermediate steady state) | implemented, tested, validated (C₂H₃; Case 2) |
-| – [CSE](docs/methods/chemically_significant_eigenvalues.md) (phenomenological rate coefficients, Miller–Klippenstein / Georgievskii et al. 2013) | implemented, tested, validated (four-well MESS run, Case 2; C₂H₃, 300–2000 K) |
-| – [TimeIntegration](docs/methods/direct_time_integration.md) (Rosenbrock Ros2–Rodas4, adapted from KPP) | implemented, tested; reproduces the final steady state on the four-well network; late-time decay = k_uni within 4·10⁻⁶ (C₂H₃) |
+| – [SteadyStateOlzmann](docs/methods/steady_state_olzmann.md) (final steady state; thermal eigenpair k_uni, λ₁, λ₂; thermal fates of the wells) | implemented, tested; historical C₂H₃/Case 2 comparisons with explicit exclusions and unknown stored provenance ([evidence](docs/validation_status.md)) |
+| – [SteadyStateAbsorbingBarrier](docs/methods/steady_state_absorbing_barrier.md) (intermediate steady state) | implemented, tested; historical C₂H₃/Case 2 comparisons, not current-tree predictive validation ([evidence](docs/validation_status.md)) |
+| – [CSE](docs/methods/chemically_significant_eigenvalues.md) (phenomenological rate coefficients, Miller–Klippenstein / Georgievskii et al. 2013) | implemented, tested; historical model-matched MESS comparisons, not a universal accuracy bound ([method](docs/methods/chemically_significant_eigenvalues.md), [evidence](docs/validation_status.md)) |
+| – [TimeIntegration](docs/methods/direct_time_integration.md) (Rosenbrock Ros2–Rodas4, adapted from KPP) | implemented, tested; historical stored identity comparisons (six significant digits for `%.6g`) and resolved-range C₂H₃ decay checks ([evidence](docs/validation_status.md)) |
 | Parallel runs over the conditions (T, p) with rayon; cores from `NCores` (deck) or `--ncore` | implemented, tested |
-| Exponential-down kernel with the low-energy reservoir state (MESMER) where the normalization fails | implemented, tested, validated on both systems; replaces the former reduction rule, whose integer window caused a step of +3% in R → G4 of Case 2 at 304.7 K (`reports/low_energy_reservoir_state.md`) |
-| Lennard-Jones collision integral Ω(2,2)\*: Neufeld, Janzen, Aziz 1972 (default, as MESS and MESMER) or Troe 1977 eq. 3.3 | implemented, tested; with Neufeld, Case 2 agrees with MESS within 1.1% for every reactant rate coefficient (`reports/collision_integral_neufeld.md`) |
+| Exponential-down kernel with the low-energy reservoir state (MESMER) where the normalization fails | implemented, tested; historical model-specific comparisons. Fail-closed reservoir validity and weight conventions are in [the method note](docs/methods/energy_graining_and_reservoirs.md); stored predictive provenance is unknown ([evidence](docs/validation_status.md)) |
+| Lennard-Jones collision integral Ω(2,2)\*: Neufeld, Janzen, Aziz 1972 (default, as MESS and MESMER) or Troe 1977 eq. 3.3 | implemented, tested; historical model-matched Case 2 B4P5 k∞ **+1.12809 … +1.15252%**, not “every reactant rate coefficient” ([evidence](docs/validation_status.md)) |
 | Deck: `RotationalConstants[1/cm]` and `Mass[amu]` in place of a geometry; `Dummy` products (as MESS); ILT barriers without RRHO data | implemented, tested; used to translate MESMER inputs (`reports/deck_rotational_constants_and_dummy_species.md`) |
-| Validation against MESMER (acetyl + O₂, two wells, ILT association, Eckart) | done: partition functions within 0.001%, rate coefficients −2.1 … +1.4% of MESMER's double-double run (`validation/acetyl_o2_mesmer/`) |
-| Low-energy reservoir validity: warning below 3 k_BT between the reservoir top and the lowest threshold | implemented, tested (`reports/low_energy_reservoir_state.md`) |
+| Historical MESMER comparison (acetyl + O₂) | QA double-double: 20 resolved entries **−2.14645 … −0.201336%**; Int1 loss **−29.3615% excluded**. MESMER `qtot` versus closed forms: max **0.0006433121%**; MarXus cell-counted Q versus exact: **−0.3795952 … +0.002656707%**. Stored references mix MESMER **6.0/6.1/7.1** ([README](validation/acetyl_o2_mesmer/README.md), [status](docs/validation_status.md)) |
+| Low-energy reservoir validity: fail-closed reactive/one-grain checks, including implicit reverse fragment association; warning below 3 k_BT between the reservoir top and the lowest threshold | implemented, tested (`docs/methods/energy_graining_and_reservoirs.md`) |
 | Higher precision (double-double, arbitrary-precision reference) | planned (`reports/higher_precision_decision.md`) |
-| Excited electronic levels: partition functions and thermochemistry (`electronic_contributions`), and state counts ρ(E), W(E) of the master equation (all `ElectronicLevels` lines of the deck) | implemented, tested, validated against MESS (`validation/c2h4_ho2_hindered_rotors/`, variant with test levels: the change of every rate coefficient equal in both codes; `reports/electronic_levels_partition_functions.md`) |
-| Hindered and free internal rotors (1D), MESS `Rotor Hindered` / `Rotor Free` syntax: quantum levels in a σ-periodic Fourier basis, Kilpatrick–Pitzer reduced moment (default) or bond-axis option (`RotorReducedMoment`, `--rotor-reduced-moment`) | implemented, tested, validated against MESS (`validation/c2h4_ho2_hindered_rotors/`, 7 rotors): rotor levels equal to every printed digit; with the MESS Eckart model, k∞ within 0.07–0.39% and the net reaction within +0.10 … +0.54% at all 30 conditions (`reports/hindered_rotors.md`, `reports/hindered_rotors_validation_mess.md`) |
+| Excited electronic levels: partition functions, thermochemistry, and state counts ρ(E), W(E) | implemented, tested; historical **nonphysical test-level** variant: maximum net-rate-change difference **0.50169 percentage point**, maximum equilibrium-change difference **0.001400579 percentage point**; changes are close, not identical ([evidence](docs/validation_status.md)) |
+| Hindered and free internal rotors (1D), MESS `Rotor Hindered` / `Rotor Free` syntax | implemented, tested; historical MESS comparison: lowest-nine-level max abs(Δ) = **5×10⁻⁶ kcal/mol**; with the MESS Eckart model, absolute k∞ deviation **0.017182–0.388658%** and net reaction **+0.10 … +0.54%**, with poor-separation CSE exclusions ([README](validation/c2h4_ho2_hindered_rotors/README.md), [status](docs/validation_status.md)) |
 | Dissociative photoionization: PEPICO breakdown curves by statistical, collision-free modelling (Sztáray, Bodi, Baer, J. Mass Spectrom. 45, 1233 (2010)), `src/photoion` | implemented, tested: thermal and ion energy distributions, fast and RRKM channels with kinetic shift, parallel channels, sequential fast dissociations with statistical product energy partitioning; PST and simplified SACM not available yet (`reports/photoion_statistical_modelling.md`) |
-| Equilibrium constants: from the thermochemistry (K_p, K_c from ΔG°) and from the deck species (partition functions on the cells; real equilibrium constants as MESS) | implemented, tested; the two routes agree up to the 1 cm⁻¹ cell counting; against MESS (`validation/c2h4_ho2_hindered_rotors/`) K(W2/P1) is 0.9963–0.9995 of MESS, a difference fully explained by that counting, and the effect of electronic levels is identical (`reports/equilibrium_constants.md`) |
-| CSE: rows of the bimolecular products (G13 eqs. 28, 21, 22) and the isomer–bimolecular equilibrium coefficients κ (eq. 34) | implemented, tested, validated against MESS: Case 2 product rows within −0.3 … +0.9% (P7 → G4 −1.4%), κ of the rotor deck within 0.006 (`reports/cse_kappa_and_product_rates.md`) |
-| CSE species merging at poor time-scale separation (Georgievskii et al. 2013, Sec. IV; well partition as MESS) | implemented, tested (`reports/cse_species_merging.md`). Chemical eigenvectors by the relaxational projection 1 − F_ne ≤ `ChemicalEigenvalueMax`, as MESS's direct method (default), or by the eigenvalue ratio (`ChemicalSubspaceCriterion EigenvalueRatio`, `--chemical-subspace-criterion`); in `validation/c2h4_ho2_hindered_rotors/` both codes merge at the same 15 of 30 conditions |
+| Equilibrium constants: thermochemistry and deck-species partition functions | implemented, tested; historical K(W2/P1) ratio **0.99625 … 0.99948**, consistent with the documented cell counting. Electronic-level change maximum difference **0.001400579 percentage point**, not exact identity ([evidence](docs/validation_status.md)) |
+| CSE: rows of the bimolecular products (G13 eqs. 28, 21, 22) and isomer–bimolecular equilibrium coefficients κ (eq. 34) | implemented, tested; historical model-matched Case 2 product rows within **−0.3 … +0.9%** (P7 → G4 **−1.4%**) and rotor-deck κ within **0.006**; stored provenance unknown ([evidence](docs/validation_status.md)) |
+| CSE species merging at poor time-scale separation (Georgievskii et al. 2013, Sec. IV; well partition as MESS) | implemented, tested ([method](docs/methods/chemically_significant_eigenvalues.md)). Chemical eigenvectors use relaxational projection 1 − F_ne ≤ `ChemicalEigenvalueMax` (default), or `ChemicalSubspaceCriterion EigenvalueRatio`; the historical C₂H₄ comparison merges at the same 15 of 30 conditions ([evidence](docs/validation_status.md)) |
+| CSE numerical/physical validity diagnostics: independent spectral return, resolution/unit checks, absorbing-chain diagnostics, explicit `Accepted`/`InvalidRegime`/`NotEvaluated` statuses, and reference-scaled time comparisons | implemented, tested ([fix report](docs/cse_validity_fixes.md), [method](docs/methods/chemically_significant_eigenvalues.md), [time validity](docs/features/cse_validity_in_time.md)) |
 | [Prepared experiments](docs/features/prepared_experiments.md) (`Preparation` block of the deck): non-thermal initial populations, time-profiled source channels and piecewise-constant bath histories | implemented, tested. TimeIntegration integrates all of it, with impulses as exact jumps and bath changes as events; the steady-state methods take the shape of the sources; CSE projects every source onto prompt products and post-relaxation species populations (Georgievskii et al. 2013, eqs. 13, 14, 24, 37–41). Diagnostics: flux coefficients r(t) and k^e (Barker, Frenklach, Golden 2015), incubation and vibrational relaxation times (Barker, King 1995), and the CSE description propagated in time against the time integration (`CompareWithCse`). C₂H₃ shock heating: τ_inc = 12.47 ns, converged to 0.09% in the grain width (`validation/c2h3_mess_example/`, Section 4.9) |
 | [Fragment wells and lumped reactant states](docs/features/fragment_wells_and_lumped_reactants.md): a dissociation into a fragment well with a partner in excess and an energy-partitioning kernel (prior, modified prior, two-piece Gaussian; Green, Robertson 2014; Shannon et al. 2024); the bimolecular reactant as one thermal state (Miller et al. 2016, SI-VI) | implemented, tested: detailed balance for any kernel, equilibrium [C]/[B] = K_c[A] reached in time, the lumped state's initial loss rate equal to k∞(T)[X] within 7.5·10⁻⁴; OH + glyoxal validation in preparation |
 
-The source contains 390 library unit tests (`cargo test`).
+The latest constrained all-target runs passed **572 tests** with default/OpenBLAS features (488 library and 84 legacy-demo) and **568 tests** with `--no-default-features` (486 library and 82 legacy-demo), with no failures and one explicitly enabled ignored performance benchmark in each library leg. Counts differ because some tests are feature-gated. See the [Stage-4A solver/CLI/output record](docs/stage4_solver_cli_output_fixes.md) and [Stage-4B FFT record](docs/stage4_fft_convolution.md); earlier totals are historical baselines in their own reports. The subsequent [Stage-4C memory checkpoint](docs/stage4_condition_memory_checkpoint.md) adds focused default/no-default evidence and real byte comparisons, but deliberately does not claim new full-suite totals.
 
 ---
 
@@ -95,15 +98,16 @@ The source contains 390 library unit tests (`cargo test`).
 The energy-grained master equation is $`dN/dt = R\,F - 𝐉 N`$ with $`𝐉 = \omega(𝐈 - 𝐏) + 𝐊 + k_c[\mathrm D]\,𝐈`$ (Pfeifle, Olzmann, Int. J. Chem. Kinet. 46, 231 (2014), eq. 2); its steady state is $`𝐉 N = R\,F`$. See "Master-equation solvers" below for the questions each solver answers.
 
 **Network**
-- Any number of wells on a common absolute energy grid, connected by isomerization (exact detailed balance, k = W‡/(hρ) in both directions).
+- Any number of wells on a common absolute energy grid, connected by isomerization with exact detailed balance.
+- **Fine-cell grain weights (default):** grain Boltzmann weights and temperature-dependent effective reaction rates are summed over the same absolute cells, preserving collisional and reactive detailed balance. `MessNetworkSettings::grain_weight_model` also provides `GrainCenter` for legacy A/B comparisons.
 - Product channels, and pseudo-first-order bimolecular sinks k_c[D].
 
 **Collisions**
 - **Exponential down** (default), exactly normalized (Robertson (ed.), Comprehensive Chemical Kinetics 43 (2019), eq. 4.16).
-  - **Low-energy reservoir.** Where the normalization fails at the sparse bottom of a well (Robertson 2019, p. 294), the grains from the failing one down form one thermalized reservoir state: the reservoir state of MESMER (manual, Sec. 14.2.1).
-  - **What it keeps.** It keeps their full Boltzmann weight. Collisions bring molecules into it with the normalized downward probabilities, and activation out of it follows by detailed balance. Partition functions and thermal rate coefficients therefore stay complete.
-  - **When it applies.** It forms only where the normalization requires it, and RUN SETTINGS lists it per temperature.
-  - **Documentation:** `reports/low_energy_reservoir_state.md` (physical meaning, equations, differences from MESMER's reservoir state, alternatives, validity). How the rule was reached (the temperature step of the former reduction rule, and the population that truncation removes): `reports/low_energy_reduction_temperature_step.md`.
+  - **Low-energy reservoir.** Where normalization fails at the sparse bottom of a well (Robertson 2019, p. 294), the failing grain and those below it are candidates for one thermalized reservoir state (MESMER manual, Sec. 14.2.1).
+  - **Validity is fail-closed.** Automatic lumping requires at least two grains, no open reaction or tunneling channel in any included grain, no included grain at or above the classical reaction threshold, and no implicit reverse fragment association into those grains. One-grain and reactive reservoirs are errors with grid-refinement guidance, not silent approximations. A margin below 3 kT remains a warning.
+  - **What it keeps.** A valid reservoir keeps its full canonical Boltzmann weight. Collisions bring molecules into it with normalized downward probabilities, and activation out follows by detailed balance.
+  - **When it applies.** RUN SETTINGS lists every accepted reservoir per temperature. See `docs/methods/energy_graining_and_reservoirs.md` for the weight/rate equations, validity rules, and convergence tests.
 - Olzmann **stepladder** (Olzmann, Gebhardt, Scherzer, Int. J. Chem. Kinet. 23, 825 (1991)).
 - Both obey detailed balance exactly; Lennard-Jones collision frequencies (Troe 1977).
 
@@ -160,20 +164,20 @@ MarXus has **four solution methods in three families**: [SteadyStateOlzmann](doc
 - A `MarXus ... End` block in the deck header selects the solution method and its settings (see Usage).
 - Exact Eckart tunneling and 1 cm⁻¹ state counting are built from the deck.
 
-**Validation**
+**Historical validation evidence** (stored MarXus revision/dirty/toolchain provenance is `unknown`; see [model matching, exact ranges, and exclusions](docs/validation_status.md)):
 - `validation/c2h3_mess_example/` compares H + C₂H₂ ⇌ C₂H₃ at 300–2000 K and 0.1–10 atm with the stored MESS results. It covers all four methods and the three eigen-solvers, in one directory.
 - The thermal rate coefficients (k_uni) agree with MESS within −1.4 … +1.8% from 750 to 2000 K. At 300–500 K the offsets of +2.5 … +4.6% are the known exact vs semiclassical Eckart difference.
 - At 300–1000 K the associations of all four methods agree (absorbing barrier vs k_uni·K within 0.02%). Above 1000 K the absorbing barrier loses its plateau.
 - `validation/acetyl_o2_mesmer/` reproduces the MESMER example AcetylO2 (acetyl + O₂: two wells, ILT association, Eckart tunneling, two sinks). The decks are written from MESMER's XML by `make_deck.py`.
-  - MarXus reproduces MESMER's partition functions within 0.001%.
-  - The Bartis–Widom rate coefficients agree within −2.1 … +1.4% wherever both codes resolve them.
-  - The systematic −1 … −2% is MESMER's 100 cm⁻¹ grains: its canonical rate constants are +1.6 … +2.0% above their exact values, MarXus's +0.01 … +0.24%.
+  - MESMER `qtot` versus closed forms has maximum absolute deviation **0.0006433121%**; MarXus cell-counted partition functions versus exact values span **−0.3795952 … +0.002656707%**. These are different comparisons.
+  - QA double-double Bartis–Widom entries other than unresolved Int1 loss span **−2.14645 … −0.201336%** (20 entries). Int1 loss (**−29.3615%**) is excluded; the separate double-precision example's +1.42235% entry and −68.8187% Int1 loss are not mixed into that range.
+  - The reported systematic −1 … −2% is consistent with MESMER's 100 cm⁻¹ grains: its canonical rate constants are +1.6 … +2.0% above exact values, MarXus's +0.01 … +0.24% for the tabulated channels.
 - `validation/ZZAllyl+O2_Gamma_Case2/` reproduces a four-well MESS run: ZZ-allyl + O₂ with two PST channels, Eckart tunneling and an escape sink.
-  - The capture rate agrees within 0.5%.
-  - Every channel's k∞ agrees within 0.3–0.7% once the tunneling factor is accounted for. MarXus's exact Eckart κ is 2–23% larger than MESS's.
-  - The IEPOX + OH share is 1.5–8.0% in MarXus and 1.3–7.2% in MESS.
-  - The escape share agrees within 0.93%.
-- All validity checks of the master equation (sum rules, detailed balance, limits, solver agreement) are described in `reports/master_equation_validity_checks.md`.
+  - The capture rate agrees within 0.5% only in the model-matched `TSTLevel E` comparison; the documented default-EJ capture is 10.6% below that E-level reference.
+  - In the stored comparison, every channel's k∞ agrees within 0.3–0.7% after the tunneling factor is accounted for. MarXus's exact Eckart κ is 2–23% larger than MESS's semiclassical factor, a model difference.
+  - The exact-Eckart IEPOX + OH shares are 12–18% above MESS; with `TSTLevel E`, Neufeld, and the MESS Eckart model, the best documented share agreement is 0.34–0.55% below.
+  - Escape-share agreement is model-specific (0.93% exact Eckart; 0.04% with the MESS model in the stored comparison).
+- Current numerical validity checks are described in `docs/`; historical `reports/master_equation_validity_checks.md` is untracked. See [validation status](docs/validation_status.md) and [CSE numerical fixes](docs/cse_validity_fixes.md).
 
 ### Dissociative photoionization (`src/photoion/`)
 - Breakdown curves of threshold photoelectron photoion coincidence (PEPICO) experiments without collisions, after Sztáray, Bodi, Baer, J. Mass Spectrom. 45, 1233 (2010):
@@ -344,7 +348,7 @@ Y_r(\infty) = \int_0^\infty k_r^T\, e^{-𝐉 t} F \, dt = k_r^T\, 𝐉^{-1} F ,
 
 since all eigenvalues of $`𝐉`$ are positive. This is exactly the yield of the final steady state per formed adduct with the same $`F`$ (GO10 eqs. 8, 9). A pulsed experiment and a continuously fed experiment therefore share their integrated yields, while their time traces differ. Vereecken et al. found the two "identical for all practical purposes" (J. Chem. Phys. 106, 6564 (1997), Table I).
 
-**Measured for identity 1.** The direct time integration of a pulse (TimeIntegration) on the four-well ZZ-allyl + O₂ network reaches, at t = 100 s, the final-steady-state yields of every exit at all 21 conditions, to the 7 printed digits (`validation/ZZAllyl+O2_Gamma_Case2/time_integration_vs_final_steady_state.csv`, `plots/time_evolution_300K_760torr.png`).
+**Measured for identity 1.** The direct time integration of a pulse (TimeIntegration) on the four-well ZZ-allyl + O₂ network reaches, at t = 100 s, the final-steady-state yields of every exit at all 21 conditions, to the 6 printed significant digits (`%.6g`) (`validation/ZZAllyl+O2_Gamma_Case2/time_integration_vs_final_steady_state.csv`, `plots/time_evolution_300K_760torr.png`).
 
 **Exact identity 2: the CSE rate coefficients reproduce the final steady state.**
 - **The reconstruction.** Take the long-time yields from the CSE rate coefficients: R forms the wells and the direct products, and each well then ends in a product, the escape or back in R (the absorbing chain of the CSE well rate coefficients, `chemically_significant_eigenvalues::reactant_yields`). These yields equal those of the final steady state, as fractions of the net reaction.
@@ -378,7 +382,7 @@ since all eigenvalues of $`𝐉`$ are positive. This is exactly the yield of the
     - dissociation (CSE = k_uni): +4.4 … +4.6% at 300 K (tunneling model), +0.1 … +1.1% at 1000 K, +0.3 … +0.4% at 2000 K;
     - CSE association: −0.9 … +0.5% at 1250–2000 K.
 - **ZZ-allyl + O₂, four wells** (`validation/ZZAllyl+O2_Gamma_Case2/`):
-  - CSE reproduces the MESS species tables within 1.3% (entries above the rounding level).
+  - In the historical model-matched Case 2 comparison (`TSTLevel E`, MESS Eckart model), CSE entries above the rounding level are within 1.3% of the MESS species tables; this is not a universal accuracy bound.
   - The long-time IEPOX + OH share of SteadyStateOlzmann differs from MESS's long-time fate by +12.0 … +17.8% with the exact Eckart tunneling, and by −0.34 … −0.55% with the MESS tunneling model. The escape share agrees within 0.93%.
   - CSE against MESS (MESS tunneling model): R → G4 +0.43 … +0.60%, R → G3 +0.39 … +0.57%, R → G2 +0.90 … +1.13%, R → P5 +0.28 … +0.50%.
   - The prompt $`k(\mathrm R\to \mathrm{IEPOX+OH})`$ of SteadyStateAbsorbingBarrier depends on the tunneling model:
@@ -392,9 +396,11 @@ since all eigenvalues of $`𝐉`$ are positive. This is exactly the yield of the
 ## Usage example: master equation from a deck
 
 ```
-cargo run --release --example chemical_activation_from_deck -- deck.inp REACTANT \
+cargo run --release -- deck.inp REACTANT \
     --method steady-state-olzmann --ncore 4 --csv out.csv > out.report
 ```
+
+The existing example entry point remains equivalent: `cargo run --release --example chemical_activation_from_deck -- ...`. The former hard-coded RRKM/water demonstration is still available explicitly as `cargo run --release --bin marxus-legacy-demo`.
 
 The method and its settings can be given in the deck header, in a `MarXus ... End` block (a MarXus extension of the MESS format). `Method` is required (in the deck or on the command line); the other keywords are optional. The command-line option in the second column overrides the deck:
 
@@ -419,20 +425,34 @@ End
 |---|---|---|
 | `Method` | `--method steady-state-olzmann\|steady-state-absorbing-barrier\|cse\|time-integration` | the method of the run (required, no default; see the method documents) |
 | `AbsorbingBarrierBelowThreshold[kT]` | `--barrier-kt X` | absorbing barrier of the intermediate steady state, in k_BT below the lowest threshold (10) |
-| `EigenSolver` | `--eigen-solver inverse\|full\|lapack` | thermal eigenpair of the final steady state (inverse iteration); CSE needs all eigenpairs (LAPACK; `full` also possible, inverse iteration refused) |
+| `EigenSolver` | `--eigen-solver inverse\|full\|lapack` | thermal eigenpair of the final steady state (inverse iteration); CSE and `CompareWithCse` need all eigenpairs (LAPACK by default; `full` also possible, inverse iteration refused) |
 | `SumRuleTolerance` | `--sum-rule-tolerance X` | warning threshold of \|λ₁ − k_uni\|/k_uni (1.5e-2) |
 | – | `--csv FILE` | also write the machine-readable tables (CSV with titled blocks) to FILE, and every table of the report to FILE_tables.csv |
 | `Integrator`, `InitialState`, `TimeRange[s]`, `TimesPerDecade`, `IntegrationTolerance` | `--integrator`, `--initial`, `--time-range T1 T2`, `--times-per-decade`, `--integration-tolerance` | time integration: Rosenbrock method (Rodas4), pulse or continuous formation (pulse), output times (1e-12 to 1e2 s, 4 per decade), relative tolerance (1e-6) |
 | `CompareWithCse` | `--compare-with-cse X` | time integration of a `Preparation` in a constant bath: also propagate the CSE description of the same preparation and report where it agrees with the master equation; X is the tolerance of the relative deviation (no comparison without it) |
 | `NCores` | `--ncore N` | number of cores of the run, for every method; `--ncore` overrides `NCores` of the deck, and either may be given alone. The conditions (T, p) are independent and are computed in batches of up to N at a time; LAPACK calls get the cores left over (N / conditions at a time). Default: RAYON_NUM_THREADS, otherwise all logical cores. RUN SETTINGS shows the number and where it came from |
+| – | `--condition-result-mib N` | maximum estimated in-flight result bytes per streamed prepared/direct transient batch (default 256 MiB). This is result-only accounting, **not** a total process-memory limit; worker/producer count separately bounds solver workspaces. Large outcomes are formatted to temporary spools and replayed in grid order. Remaining retaining paths and limitations are listed in the [Stage-4C checkpoint](docs/stage4_condition_memory_checkpoint.md) |
 | `ChemicalEigenvalueMax`, `WellProjectionThreshold` (global section of the deck, MESS's keywords) | – | CSE species merging: the chemical eigenvalues are those ≤ ChemicalEigenvalueMax × the lowest relaxation eigenvalue (0 < value < 1; 0.2, where MESS has no default); wells with a projection on the chemical subspace ≥ WellProjectionThreshold are primary wells of the partition (0.2, as MESS) |
 | `CollisionIntegral` | `--collision-integral neufeld\|troe` | reduced collision integral Ω(2,2)\* of the Lennard-Jones collision frequency: Neufeld, Janzen, Aziz, J. Chem. Phys. 57, 1100 (1972) (default; also used by MESS and MESMER), or Troe, J. Chem. Phys. 66, 4758 (1977), eq. 3.3 (±7%). With Neufeld the remaining few-percent differences from MESS of the validations disappear (`reports/collision_integral_neufeld.md`) |
 | – | `--tunneling exact-eckart\|mess-eckart` | Eckart transmission model: exact Eckart (default); `mess-eckart` only for comparison with MESS (see Tunneling model below) |
 
-A setting that the chosen method does not use is reported as a note in the output, not refused. `SteadyState` / `--steady-state` and `both` no longer exist: the two steady-state methods are chosen by `Method`, one per run. `eigenvalue` is not a method: the thermal eigenpair belongs to SteadyStateOlzmann.
+A setting that the chosen method does not use is reported as a note in the output, not refused. `CompareWithCse` is rejected when time integration has no `Preparation` block; the requested comparison is never silently skipped. `SteadyState` / `--steady-state` and `both` no longer exist: the two steady-state methods are chosen by `Method`, one per run. `eigenvalue` is not a method: the thermal eigenpair belongs to SteadyStateOlzmann.
 
-The output tables begin with comment lines that explain the quantities, with their references. The source file `examples/chemical_activation_from_deck.rs` documents all columns.
+The output tables begin with comment lines that explain the quantities, with their references. The shared driver `src/deck_cli.rs` documents all columns; `examples/chemical_activation_from_deck.rs` is a thin compatibility wrapper.
 
+### Output finalization and partial failures
+
+With `--csv FILE`, the driver writes `FILE` and `FILE_tables.csv` through unique temporary files in the destination directory. A fatal calculation error or a write, flush, or file-assembly error returns a nonzero status and leaves existing destination files untouched. Finalization explicitly attempts to remove every remaining temporary file and includes any removal failure in the returned error; `Drop` is only a best-effort fallback for panics or a retry. Quantity groups are streamed to the tables temporary file instead of being retained solely for a final in-memory buffer.
+
+If individual conditions fail but the run can still produce useful results, successful rows are retained and the report and both CSV files receive a `PARTIAL OUTPUT` marker. After successful finalization, the process still returns a nonzero status listing the collected failures; callers must not treat those partial files as a fully successful run. Condition diagnostics are recorded as they occur, so a later fatal error returns both the fatal and previously collected diagnostics instead of discarding the latter; that fatal path still does not commit the CSV destinations.
+
+Final commitment renames the tables file first and the main CSV second. **Two independent renames are not an atomic pair replacement.** If the second rename fails, the tables file may already be new while the main CSV is still old; the error says so explicitly and no successful pair is claimed. Use a fresh output directory or discard both files after any finalization error when pair consistency is required.
+
+### Output provenance
+
+The shared deck driver (the default `MarXus` binary and the `chemical_activation_from_deck` example) writes one versioned `# marxus-provenance: 1` comment header to each of stdout, `--csv FILE`, and `FILE_tables.csv`. The explicit `marxus-legacy-demo` binary retains the former RRKM/water demonstration and writes the same schema to stdout and `microcanonical_rates_new.dat`. The header records the package version, source revision and dirty state, execution toolchain, effective method, model, grid, solver, condition, and thread settings, and best-effort SHA-256 hashes of the deck and every external prepared distribution/profile file. Each hash covers the same bytes that are parsed, including files nested in mixtures and profile trains. Metadata-command failure does not reject a calculation; unavailable fields are explicitly `unknown`.
+
+The capture mode is **`runtime-execution-tree-and-toolchain`**. These fields describe the source tree and `rustc` visible when the program executes; they do not prove which tree or compiler produced an older binary. A clean checkout built and tested by the pinned CI workflow provides the stronger build/execution match. Historical outputs without the schema marker retain `unknown` revision, dirty-tree, and toolchain provenance; dates and the current checkout must not be used to backfill them. Independent raw-CSV examples, such as `photoionization_from_deck`, are unchanged: metadata comment rows must not be inserted silently into a format whose consumers do not allow comments.
 
 ### Prepared experiments: the `Preparation` block
 
@@ -516,7 +536,7 @@ S(E) = \frac{4\pi}{d_0^{-1/2} + d_1^{-1/2}} \sum_{w=0,1} \Big[\sqrt{\max(E/\omeg
 It also uses MESS's clamps ($`|S| > 100`$), its cutoff at the smaller well depth, and its canonical weight on 0.01 kT steps up to 10 kT.
 
 **What changes with this option.** For deep tunneling it gives smaller factors than the exact Eckart. For the barriers of `validation/ZZAllyl+O2_Gamma_Case2/` at 270–330 K, the exact Eckart κ is 2–23% larger than the MESS model's, most for the H-transfer barriers.
-- **Agreement with MESS.** With the option, every high-pressure rate coefficient of that network agrees with MESS within 1.7%.
+- **Agreement with MESS.** With the option, the largest absolute high-pressure deviation in that network is **1.70858% (B23)**; the signed per-channel ranges are recorded in `validation/ZZAllyl+O2_Gamma_Case2/README.md`, so a strict “within 1.7%” bound would be incorrect.
 - **Remaining difference.** The IEPOX + OH share is then 0.34–0.55% below MESS (Neufeld collision integral, the default). With the exact Eckart it is 12–18% above MESS.
 
 **Use the default (exact Eckart) for results.** Use `mess-eckart` only to separate the tunneling difference from other differences when comparing with a MESS run.
@@ -525,9 +545,9 @@ It also uses MESS's clamps ($`|S| > 100`$), its cutoff at the smaller well depth
 
 ## Installation and dependencies
 
-MarXus needs **one system library (OpenBLAS)** besides the Rust toolchain. All other dependencies are Rust crates that `cargo` downloads and compiles by itself; nothing else has to be installed or maintained by hand.
+The default build needs **one system library (OpenBLAS)** besides the Rust toolchain. A `--no-default-features` build uses the in-house eigensolvers instead, subject to the CSE restrictions below. Rust dependencies are resolved from `Cargo.lock`, which must be included in commits.
 
-### 1. Rust toolchain (required)
+### 1. Rust toolchain and lockfile (required)
 
 Install Rust with rustup (https://rustup.rs):
 
@@ -535,7 +555,7 @@ Install Rust with rustup (https://rustup.rs):
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-Tested with rustc/cargo 1.98.
+`rust-toolchain.toml` pins **rustc/cargo 1.98.0 exactly**; rustup selects it inside this repository. `Cargo.lock` must be tracked for this executable project and included in commits; CI checks that index membership. Use `--locked` for reproducible dependency resolution in builds, tests, and CI; this does not by itself make numerical results bitwise reproducible across different system libraries or compilers.
 
 ### 2. OpenBLAS: BLAS and LAPACK (system library, needed by the default build)
 
@@ -556,25 +576,34 @@ Tested with rustc/cargo 1.98.
 ldconfig -p | grep libopenblas        # Linux: should list libopenblas.so
 ```
 
-**Without OpenBLAS.** If the library is not available, build without it:
+**Without OpenBLAS.** If the library is not available, build without the default feature:
 
 ```
-cargo build --release --no-default-features
+cargo build --release --locked --no-default-features
 ```
 
-Everything works except `--eigen-solver lapack`, which then stops with an error naming the missing feature. The default solver (inverse iteration) and the in-house full decomposition (`--eigen-solver full`) need no external library.
+The inverse-iteration thermal solver and the in-house full decomposition need no external library. The restrictions are explicit:
 
-**Threads.** OpenBLAS uses all cores by default. To limit it, e.g. to 4 cores:
+- `--eigen-solver lapack` stops with an error naming the missing OpenBLAS feature.
+- **CSE defaults to LAPACK**, so a no-default-features CSE run must select `EigenSolver FullDecomposition` in the deck or `--eigen-solver full` on the command line. Omitting that selection is an error, not a silent solver substitution.
+- `CompareWithCse` also defaults to LAPACK. A no-default-features comparison must select `EigenSolver FullDecomposition` or `--eigen-solver full`; that explicit choice is used for the comparison and recorded in its provenance, with no silent solver substitution.
+
+A local `--no-default-features` test on a host that still has OpenBLAS installed is a feature-disabled test, not proof that a clean machine without the library works; CI has a separate clean-image leg for that distinction.
+
+**Threads.** OpenBLAS and the condition pool must be limited together. For a 4-core run, for example:
 
 ```
-export OPENBLAS_NUM_THREADS=4
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=4
 ```
+
+The deck example divides the requested cores between concurrent conditions and BLAS calls; setting only one of these variables does not enforce a whole-process memory or CPU limit.
 
 ### 3. Rust crates (automatic)
 
 - `rayon` (pure Rust): the conditions (T, p) of a master-equation run are computed in parallel (`NCores` in the deck, `--ncore N`).
+- `rustfft` (pure Rust): zero-padded linear FFT convolution for larger ILT grids; small workloads retain the direct path ([details and measured benchmark](docs/stage4_fft_convolution.md)).
 
-`cargo build` downloads and compiles it by itself; it needs no system library.
+`cargo build` downloads and compiles them by itself; they need no additional system library.
 
 The planned higher-precision eigenvalue analysis (`reports/higher_precision_decision.md`) will use pure-Rust crates only:
 - `qd`: double-double;
@@ -594,11 +623,24 @@ python3 -m venv ~/.venvs/science && source ~/.venvs/science/bin/activate && pip 
 ### Build and test
 
 ```
-cargo build --release -j 4
-cargo test -j 4 -- --test-threads=4
+cargo build --release --locked -j 4
+python3 validation/check_validation_evidence.py
+cargo test --release --locked --all-targets -j 4 -- --test-threads=4
+cargo test --release --locked --no-default-features --all-targets -j 4 -- --test-threads=4
 ```
 
-`-j 4` and `--test-threads=4` limit compilation and tests to 4 cores.
+The evidence checker recomputes selected cited values from stored CSV files and tests the stamped-table reader; it does not check every historical number, run MESS/MESMER/MarXus, or create a new predictive validation. The two Rust legs test the default/OpenBLAS and feature-disabled configurations. Use a clean image without OpenBLAS for the latter when testing installation on such a machine.
+
+For the project’s constrained verification envelope, use **at most 4 CPU cores and 8 GiB RAM for every build, test, or simulation**. Cargo’s `-j 4` and `--test-threads=4` limit job counts, not memory, so also enforce a cgroup or container limit. One Linux example is:
+
+```
+systemd-run --user --scope -p MemoryMax=8G -p CPUQuota=400% \
+  env CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 \
+      OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=4 \
+  cargo test --release --locked --all-targets -j 4 -- --test-threads=4
+```
+
+Replace the final command with the no-default-features test or a simulation as needed. CI applies the same 4-CPU/8-GiB envelope to both legs.
 
 ---
 

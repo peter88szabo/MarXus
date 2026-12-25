@@ -75,6 +75,7 @@ End
 - **Optional parts:** all three are optional, but something must be injected.
 - **Amounts:** `Amount` of the initial population defaults to 1. Amounts are relative numbers, and yields are in the same units.
 - **Reactant:** with a `Preparation` block the deck needs no `Reactant` with an entrance barrier, unless `ThermalEntrance` is used.
+- **Source construction temperature:** `ThermalEntrance` is built once at the first bath segment's temperature. Later segments project that fixed distribution onto their own operators; they do not rebuild it at a new temperature. The report states the construction temperature. Steady-state and CSE instead ignore the history and build both operator and temperature-dependent sources at the deck's constant conditions.
 
 ## 4. What each method does with it
 

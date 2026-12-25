@@ -33,7 +33,7 @@ use super::chemical_activation_eigen::{full_decomposition, require_symmetry, Eig
 use super::chemical_activation_network::{ChannelDestination, ChemicalActivationNetwork};
 use super::chemical_activation_operator::ChemicalActivationOperator;
 use super::chemical_activation_steady_state::symmetrize;
-use crate::numeric::dense_inverse::invert_dense;
+use crate::numeric::dense_inverse::{invert_dense_with_diagnostics, DenseInverseDiagnostics};
 use crate::numeric::norm::ensure_finite;
 
 /// Ratio Lambda_N / Lambda_(N+1) above which a warning says that the chemical eigenvalues are not well
@@ -333,6 +333,56 @@ pub(crate) fn projection_warnings(name: &str, species: &[f64], prompt: &[f64], t
     warnings
 }
 
+/// Evaluation policy for a computed CSE diagnostic. Numerical failures return `Err` instead of
+/// receiving a status; an invalid regime is computed but not endorsed, and `NotEvaluated` marks
+/// missing information such as unassigned free-well population or a partial spectrum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CseDiagnosticStatus {
+    Accepted = 0,
+    InvalidRegime = 1,
+    NotEvaluated = 2,
+}
+
+impl CseDiagnosticStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "Accepted",
+            Self::InvalidRegime => "InvalidRegime",
+            Self::NotEvaluated => "NotEvaluated",
+        }
+    }
+}
+
+/// Absolute and relative tolerances for the independent prompt-return comparison. The absolute
+/// tolerance is relative to the capture coefficient of the row being checked.
+pub const CSE_RETURN_RELATIVE_TOLERANCE: f64 = 1.0e-6;
+pub const CSE_RETURN_ABSOLUTE_TOLERANCE_OF_CAPTURE: f64 = 1.0e-12;
+
+/// Independent checks of the own-row return of a bimolecular species. The closure value is the
+/// existing eq. 22 assignment; the spectral values are evaluated independently from eq. 21 and
+/// from the complete-spectrum eventual-return sum.
+#[derive(Debug, Clone)]
+pub struct ReturnDiagnostics {
+    pub status: CseDiagnosticStatus,
+    /// Independently evaluated prompt return, summing every nonchemical mode.
+    pub prompt_spectral_cm3_s: f64,
+    /// Own-row value assigned by capture closure (eq. 22), not an independent check.
+    pub prompt_closure_cm3_s: f64,
+    pub prompt_absolute_deviation_cm3_s: f64,
+    pub prompt_relative_deviation: f64,
+    /// Eventual return evaluated over the complete spectrum.
+    pub eventual_spectral_cm3_s: f64,
+    /// Net prompt reaction from the stored non-return rates.
+    pub prompt_net_cm3_s: f64,
+    /// Capture minus the independent eventual return.
+    pub eventual_net_spectral_cm3_s: f64,
+    /// Capture minus all stored outgoing rates, including the closure own-row value.
+    pub capture_balance_residual_cm3_s: f64,
+    /// Sum of absolute closure terms divided by the magnitude of their small remainder.
+    pub closure_cancellation_ratio: f64,
+}
+
 /// Rate coefficients from a bimolecular species, the reactant or a product (cm3 s-1).
 #[derive(Debug, Clone)]
 pub struct ReactantRates {
@@ -342,8 +392,429 @@ pub struct ReactantRates {
     /// k_(R->i) for every species (G13 eq. 28).
     pub to_well_cm3_s: Vec<f64>,
     /// k_(R->nu) for every bimolecular channel (G13 eq. 21); the entry of the species itself is the return
-    /// k_(R->R) from the capture balance (eq. 22).
+    /// k_(R->R) from the capture balance (eq. 22). Use `return_diagnostics` for its independent check.
     pub to_bimolecular_cm3_s: Vec<f64>,
+    pub return_diagnostics: ReturnDiagnostics,
+}
+
+/// Evaluate `capture / denominator * sum_modes p_l^2 / Lambda_l` without forming `p_l^2`.
+/// Exact zero couplings contribute zero; a positive result that underflows is a numerical error.
+fn spectral_return_sum(
+    capture: f64,
+    denominator: f64,
+    p: &[f64],
+    values: &[f64],
+    modes: std::ops::Range<usize>,
+) -> Result<f64, String> {
+    if !capture.is_finite() || capture <= 0.0 || !denominator.is_finite() || denominator <= 0.0 {
+        return Err("Spectral return: capture and association flux must be positive and finite.".into());
+    }
+    if p.len() != values.len() || modes.start > modes.end || modes.end > values.len() {
+        return Err("Spectral return: inconsistent mode dimensions.".into());
+    }
+    let mut max_log = f64::NEG_INFINITY;
+    let mut scaled_sum = 0.0;
+    let mut nonzero = false;
+    for l in modes {
+        let lambda = values[l];
+        if !lambda.is_finite() || lambda <= 0.0 || !p[l].is_finite() {
+            return Err(format!("Spectral return: invalid mode {l}."));
+        }
+        if p[l] == 0.0 {
+            continue;
+        }
+        nonzero = true;
+        let log_term = 2.0 * p[l].abs().ln() - lambda.ln();
+        if !log_term.is_finite() {
+            return Err(format!("Spectral return: non-finite logarithmic term at mode {l}."));
+        }
+        if log_term > max_log {
+            scaled_sum = if max_log == f64::NEG_INFINITY {
+                1.0
+            } else {
+                scaled_sum * (max_log - log_term).exp() + 1.0
+            };
+            max_log = log_term;
+        } else {
+            scaled_sum += (log_term - max_log).exp();
+        }
+    }
+    if !nonzero {
+        return Ok(0.0);
+    }
+    let log_rate = capture.ln() - denominator.ln() + max_log + scaled_sum.ln();
+    if !log_rate.is_finite() {
+        return Err("Spectral return: non-finite logarithmic rate.".into());
+    }
+    let rate = log_rate.exp();
+    if rate == 0.0 {
+        return Err(format!(
+            "Spectral return: a positive return rate underflows to zero (log rate {log_rate})."
+        ));
+    }
+    if !rate.is_finite() {
+        return Err(format!("Spectral return: return rate overflows (log rate {log_rate})."));
+    }
+    Ok(rate)
+}
+
+/// Evaluate `capture / denominator * sum_modes p_mu,l p_r,l / Lambda_l` with signed
+/// log-sum-exp scaling. Forming either the capture ratio or a product of two couplings first can
+/// overflow or underflow even when the final rate is representable.
+fn spectral_cross_sum(
+    capture: f64,
+    denominator: f64,
+    p_mu: &[f64],
+    p_r: &[f64],
+    values: &[f64],
+    modes: std::ops::Range<usize>,
+) -> Result<f64, String> {
+    if !capture.is_finite() || capture <= 0.0 || !denominator.is_finite() || denominator <= 0.0 {
+        return Err("Spectral cross rate: capture and association flux must be positive and finite.".into());
+    }
+    if p_mu.len() != values.len()
+        || p_r.len() != values.len()
+        || modes.start > modes.end
+        || modes.end > values.len()
+    {
+        return Err("Spectral cross rate: inconsistent mode dimensions.".into());
+    }
+    let mut terms = Vec::new();
+    for l in modes {
+        let lambda = values[l];
+        if !lambda.is_finite() || lambda <= 0.0 || !p_mu[l].is_finite() || !p_r[l].is_finite() {
+            return Err(format!("Spectral cross rate: invalid mode {l}."));
+        }
+        if p_mu[l] == 0.0 || p_r[l] == 0.0 {
+            continue;
+        }
+        let log_magnitude = p_mu[l].abs().ln() + p_r[l].abs().ln() - lambda.ln();
+        if !log_magnitude.is_finite() {
+            return Err(format!("Spectral cross rate: non-finite logarithmic term at mode {l}."));
+        }
+        let sign = if (p_mu[l] < 0.0) ^ (p_r[l] < 0.0) { -1.0 } else { 1.0 };
+        terms.push((sign, log_magnitude));
+    }
+    if terms.is_empty() {
+        return Ok(0.0);
+    }
+    let max_log = terms.iter().map(|term| term.1).fold(f64::NEG_INFINITY, f64::max);
+    // Neumaier compensation reduces avoidable loss when positive and negative modes cancel.
+    let mut sum = 0.0_f64;
+    let mut compensation = 0.0_f64;
+    let mut absolute_sum = 0.0_f64;
+    for &(sign, log_magnitude) in &terms {
+        let term = sign * (log_magnitude - max_log).exp();
+        let next = sum + term;
+        compensation += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        sum = next;
+        absolute_sum += term.abs();
+    }
+    let scaled_sum = sum + compensation;
+    if scaled_sum == 0.0 {
+        // Exact pairwise cancellation of the represented logarithmic terms is a true zero. Any
+        // other zero at working precision is unresolved and must not silently become a rate.
+        let mut positive: Vec<f64> = terms.iter().filter(|term| term.0 > 0.0).map(|term| term.1).collect();
+        let mut negative: Vec<f64> = terms.iter().filter(|term| term.0 < 0.0).map(|term| term.1).collect();
+        positive.sort_by(f64::total_cmp);
+        negative.sort_by(f64::total_cmp);
+        if positive.len() == negative.len()
+            && positive.iter().zip(&negative).all(|(a, b)| a.to_bits() == b.to_bits())
+        {
+            return Ok(0.0);
+        }
+        return Err(format!(
+            "Spectral cross rate: cancellation leaves an unresolved zero (scaled absolute sum {absolute_sum:.3e})."
+        ));
+    }
+    let cancellation_ratio = absolute_sum / scaled_sum.abs();
+    if !cancellation_ratio.is_finite() || cancellation_ratio > CSE_CANCELLATION_WARNING {
+        return Err(format!(
+            "Spectral cross rate: unresolved cancellation (sum of scaled absolute terms / result = {cancellation_ratio:.3e}, limit {:e}); the residual was not returned as a physical rate",
+            CSE_CANCELLATION_WARNING
+        ));
+    }
+    let log_rate = capture.ln() - denominator.ln() + max_log + scaled_sum.abs().ln();
+    if !log_rate.is_finite() {
+        return Err("Spectral cross rate: non-finite logarithmic rate.".into());
+    }
+    let magnitude = log_rate.exp();
+    if magnitude == 0.0 {
+        return Err(format!(
+            "Spectral cross rate: a nonzero rate underflows to zero (log magnitude {log_rate})."
+        ));
+    }
+    if !magnitude.is_finite() {
+        return Err(format!("Spectral cross rate: rate overflows (log magnitude {log_rate})."));
+    }
+    Ok(if scaled_sum < 0.0 { -magnitude } else { magnitude })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_return_diagnostics(
+    name: &str,
+    capture: f64,
+    denominator: f64,
+    own_index: usize,
+    first_relaxation: usize,
+    values: &[f64],
+    own_p: &[f64],
+    to_well: &[f64],
+    to_bimolecular: &[f64],
+    not_evaluated_reason: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<ReturnDiagnostics, String> {
+    if own_index >= to_bimolecular.len() {
+        return Err(format!("Return diagnostics for '{name}': invalid own-channel index."));
+    }
+    let prompt_closure = to_bimolecular[own_index];
+    let prompt_net: f64 = to_well.iter().sum::<f64>()
+        + to_bimolecular
+            .iter()
+            .enumerate()
+            .filter(|(nu, _)| *nu != own_index)
+            .map(|(_, rate)| rate)
+            .sum::<f64>();
+    let capture_residual = capture - prompt_net - prompt_closure;
+    let closure_scale: f64 = capture.abs()
+        + to_well.iter().map(|x| x.abs()).sum::<f64>()
+        + to_bimolecular
+            .iter()
+            .enumerate()
+            .filter(|(nu, _)| *nu != own_index)
+            .map(|(_, rate)| rate.abs())
+            .sum::<f64>();
+    let closure_cancellation_ratio = if prompt_closure == 0.0 {
+        if closure_scale == 0.0 { 0.0 } else { f64::INFINITY }
+    } else {
+        closure_scale / prompt_closure.abs()
+    };
+    if !prompt_net.is_finite() || !capture_residual.is_finite() || closure_scale.is_finite() == false {
+        return Err(format!("Return diagnostics for '{name}': non-finite closure arithmetic."));
+    }
+    if let Some(reason) = not_evaluated_reason {
+        warnings.push(format!(
+            "CSE return diagnostics for '{name}' are NotEvaluated: {reason}. The own-row value remains a closure assignment, not an independently validated return rate."
+        ));
+        return Ok(ReturnDiagnostics {
+            status: CseDiagnosticStatus::NotEvaluated,
+            prompt_spectral_cm3_s: f64::NAN,
+            prompt_closure_cm3_s: prompt_closure,
+            prompt_absolute_deviation_cm3_s: f64::NAN,
+            prompt_relative_deviation: f64::NAN,
+            eventual_spectral_cm3_s: f64::NAN,
+            prompt_net_cm3_s: prompt_net,
+            eventual_net_spectral_cm3_s: f64::NAN,
+            capture_balance_residual_cm3_s: capture_residual,
+            closure_cancellation_ratio,
+        });
+    }
+
+    let prompt_spectral = spectral_return_sum(
+        capture,
+        denominator,
+        own_p,
+        values,
+        first_relaxation..values.len(),
+    )?;
+    let eventual_spectral =
+        spectral_return_sum(capture, denominator, own_p, values, 0..values.len())?;
+    let eventual_net = capture - eventual_spectral;
+    let absolute_deviation = (prompt_spectral - prompt_closure).abs();
+    let deviation_scale = prompt_spectral.abs().max(prompt_closure.abs());
+    let relative_deviation = if deviation_scale > 0.0 {
+        absolute_deviation / deviation_scale
+    } else {
+        0.0
+    };
+    if !eventual_net.is_finite()
+        || !absolute_deviation.is_finite()
+        || !relative_deviation.is_finite()
+    {
+        return Err(format!("Return diagnostics for '{name}': non-finite spectral comparison."));
+    }
+
+    let tolerance = CSE_RETURN_ABSOLUTE_TOLERANCE_OF_CAPTURE * capture
+        + CSE_RETURN_RELATIVE_TOLERANCE * deviation_scale;
+    let mut invalid = Vec::new();
+    if absolute_deviation > tolerance {
+        invalid.push(format!(
+            "independent prompt return {prompt_spectral:.9e} cm3 s-1 differs from the closure value {prompt_closure:.9e} cm3 s-1 by {absolute_deviation:.3e} cm3 s-1 (relative {relative_deviation:.3e}, allowed {tolerance:.3e})"
+        ));
+    }
+    let net_tolerance = (CSE_RETURN_ABSOLUTE_TOLERANCE_OF_CAPTURE + CSE_RETURN_RELATIVE_TOLERANCE) * capture;
+    if prompt_net <= net_tolerance {
+        let resolution = if prompt_net < -net_tolerance {
+            "a significant negative sign"
+        } else if prompt_net < 0.0 {
+            "an unresolved negative sign at the capture-scaled tolerance"
+        } else {
+            "an unresolved positive magnitude at the capture-scaled tolerance"
+        };
+        invalid.push(format!(
+            "the net prompt reaction is not resolved as positive ({prompt_net:.9e} cm3 s-1, tolerance {net_tolerance:.3e}): {resolution}; it was not clamped"
+        ));
+    }
+    if eventual_net <= net_tolerance {
+        let resolution = if eventual_net < -net_tolerance {
+            "a significant negative sign"
+        } else if eventual_net < 0.0 {
+            "an unresolved negative sign at the capture-scaled tolerance"
+        } else {
+            "an unresolved positive magnitude at the capture-scaled tolerance"
+        };
+        invalid.push(format!(
+            "capture minus the complete-spectrum eventual return is not resolved as positive ({eventual_net:.9e} cm3 s-1, tolerance {net_tolerance:.3e}): {resolution}; it was not clamped"
+        ));
+    }
+    if capture_residual.abs() > net_tolerance {
+        invalid.push(format!(
+            "the capture-balance residual is {capture_residual:.3e} cm3 s-1, above {net_tolerance:.3e}"
+        ));
+    }
+    if closure_cancellation_ratio > 1.0e12 {
+        invalid.push(format!(
+            "the own-row closure has cancellation ratio {closure_cancellation_ratio:.3e}"
+        ));
+    }
+    for (index, &rate) in to_well.iter().chain(to_bimolecular.iter()).enumerate() {
+        if rate < 0.0 {
+            let message = format!("stored rate at flat index {index} is negative ({rate:.9e} cm3 s-1)");
+            if rate < -CSE_RETURN_ABSOLUTE_TOLERANCE_OF_CAPTURE * capture {
+                invalid.push(message);
+            } else {
+                warnings.push(format!(
+                    "CSE return diagnostics for '{name}': {message}; its sign is unresolved at the capture-scaled tolerance and was not clamped."
+                ));
+            }
+        }
+    }
+    let status = if invalid.is_empty() {
+        CseDiagnosticStatus::Accepted
+    } else {
+        for reason in &invalid {
+            warnings.push(format!(
+                "CSE return diagnostics for '{name}' are InvalidRegime: {reason}. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration."
+            ));
+        }
+        CseDiagnosticStatus::InvalidRegime
+    };
+    Ok(ReturnDiagnostics {
+        status,
+        prompt_spectral_cm3_s: prompt_spectral,
+        prompt_closure_cm3_s: prompt_closure,
+        prompt_absolute_deviation_cm3_s: absolute_deviation,
+        prompt_relative_deviation: relative_deviation,
+        eventual_spectral_cm3_s: eventual_spectral,
+        prompt_net_cm3_s: prompt_net,
+        eventual_net_spectral_cm3_s: eventual_net,
+        capture_balance_residual_cm3_s: capture_residual,
+        closure_cancellation_ratio,
+    })
+}
+
+/// Numerical resolution of the full spectrum and of the chemical projection used by CSE.
+#[derive(Debug, Clone)]
+pub struct CseNumericalDiagnostics {
+    pub status: CseDiagnosticStatus,
+    /// Condition and left/right residuals of the chemical projection inverse; None with no kinetic species.
+    pub projection_inverse: Option<DenseInverseDiagnostics>,
+    /// Maximum absolute component of `S u_l - Lambda_l u_l` over every denominator mode.
+    pub max_eigen_residual_inf: f64,
+    /// Maximum residual divided by `(||S||_inf + |Lambda_l|) ||u_l||_inf`.
+    pub max_eigen_relative_residual: f64,
+    /// Maximum of `|u_l.u_l - 1|` and `|u_l.u_m|` for `l != m`.
+    pub max_orthogonality_deviation: f64,
+    /// Modes within a factor 100 of the eigenvalue precision floor.
+    pub unresolved_denominator_modes: Vec<usize>,
+    /// Largest sum-of-absolute-terms/result ratio in the chemical rate matrices.
+    pub max_cancellation_ratio: f64,
+}
+
+pub const CSE_EIGEN_RESIDUAL_TOLERANCE: f64 = 1.0e-8;
+pub const CSE_ORTHOGONALITY_TOLERANCE: f64 = 1.0e-8;
+pub const CSE_INVERSE_RESIDUAL_TOLERANCE: f64 = 1.0e-8;
+/// Sign-resolution tolerance for an outgoing well rate, relative to that row's diagonal loss in s^-1.
+pub const CSE_WELL_RATE_RELATIVE_TOLERANCE: f64 = 1.0e-10;
+pub const CSE_CANCELLATION_WARNING: f64 = 1.0e12;
+
+/// Independent residuals of every returned eigenpair, evaluated with the sparse rows of S.
+fn spectrum_diagnostics(
+    rows: &[Vec<(usize, f64)>],
+    values: &[f64],
+    vectors: &[Vec<f64>],
+    precision_floor_s_inv: f64,
+) -> Result<(f64, f64, f64, Vec<usize>), String> {
+    let n = values.len();
+    if rows.len() != n || vectors.len() != n || vectors.iter().any(|u| u.len() != n) {
+        return Err("CSE spectrum diagnostics: inconsistent matrix/eigenpair dimensions.".into());
+    }
+    if values.iter().any(|value| !value.is_finite())
+        || vectors.iter().flatten().any(|value| !value.is_finite())
+        || rows.iter().flatten().any(|&(column, value)| column >= n || !value.is_finite())
+    {
+        return Err("CSE spectrum diagnostics: non-finite matrix/eigenpair data or invalid column.".into());
+    }
+    let norm_s = rows
+        .iter()
+        .map(|row| row.iter().map(|(_, value)| value.abs()).sum::<f64>())
+        .fold(0.0_f64, f64::max);
+    let mut max_residual: f64 = 0.0;
+    let mut max_relative: f64 = 0.0;
+    for (l, u) in vectors.iter().enumerate() {
+        let lambda = values[l];
+        let norm_u = u.iter().fold(0.0_f64, |norm, x| norm.max(x.abs()));
+        for (i, row) in rows.iter().enumerate() {
+            let su: f64 = row.iter().map(|&(j, value)| value * u[j]).sum();
+            let residual = (su - lambda * u[i]).abs();
+            if !residual.is_finite() {
+                return Err(format!("CSE spectrum diagnostics: non-finite residual at mode {l}, row {i}."));
+            }
+            max_residual = max_residual.max(residual);
+            let scale = (norm_s + lambda.abs()) * norm_u;
+            let relative = if scale > 0.0 { residual / scale } else { residual };
+            max_relative = max_relative.max(relative);
+        }
+    }
+    let mut max_orthogonality: f64 = 0.0;
+    for l in 0..n {
+        for m in 0..=l {
+            let dot: f64 = vectors[l].iter().zip(&vectors[m]).map(|(a, b)| a * b).sum();
+            if !dot.is_finite() {
+                return Err(format!("CSE spectrum diagnostics: non-finite eigenvector dot product {l},{m}."));
+            }
+            let deviation = if l == m { (dot - 1.0).abs() } else { dot.abs() };
+            max_orthogonality = max_orthogonality.max(deviation);
+        }
+    }
+    let unresolved = values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| **value < 100.0 * precision_floor_s_inv)
+        .map(|(l, _)| l)
+        .collect();
+    if !max_relative.is_finite() || !max_orthogonality.is_finite() {
+        return Err("CSE spectrum diagnostics: non-finite relative residual or orthogonality.".into());
+    }
+    Ok((max_residual, max_relative, max_orthogonality, unresolved))
+}
+
+fn cancellation_ratio(terms: impl IntoIterator<Item = f64>, result: f64) -> f64 {
+    let sum_abs: f64 = terms.into_iter().map(|term| term.abs()).sum();
+    if !sum_abs.is_finite() || !result.is_finite() {
+        return f64::INFINITY;
+    }
+    if sum_abs == 0.0 {
+        0.0
+    } else if result == 0.0 {
+        f64::INFINITY
+    } else {
+        sum_abs / result.abs()
+    }
 }
 
 /// Phenomenological rate coefficients of a network at one temperature and pressure.
@@ -396,6 +867,7 @@ pub struct PhenomenologicalRates {
     pub loss_balance_max_deviation: f64,
     /// max over well pairs of |k_(i->j) Q_i - k_(j->i) Q_j| / max(k_(i->j) Q_i, k_(j->i) Q_j).
     pub detailed_balance_max_deviation: f64,
+    pub numerical_diagnostics: CseNumericalDiagnostics,
     pub warnings: Vec<String>,
 }
 
@@ -481,11 +953,11 @@ pub fn phenomenological_rate_coefficients_with_sources(
     let mut k_into = vec![vec![0.0; n_states]; bimolecular.len()];
     for (k, &(w, _)) in op.states.iter().enumerate() {
         let well = &network.wells[w];
-        for channel in &well.channels {
+        for (c, channel) in well.channels.iter().enumerate() {
             if let ChannelDestination::Products { name } = &channel.destination {
                 let nu = bimolecular.iter().position(|b| b == name).unwrap();
                 // A low-energy reservoir reacts with the Boltzmann average over its grains.
-                k_into[nu][k] += op.state_rate(k, &channel.rate_constant_s_inv);
+                k_into[nu][k] += op.state_rate(k, &op.channel_rates_s_inv[w][c]);
             }
         }
         if well.bimolecular_sink_s_inv > 0.0 {
@@ -540,14 +1012,26 @@ pub fn phenomenological_rate_coefficients_with_sources(
     let q = q_species;
 
     // Its inverse and K = M Lambda M^-1.
-    let m_inv = if n > 0 {
-        invert_dense(&m).map_err(|e| format!("CSE analysis: the projection matrix M is singular ({e})."))?
+    let (m_inv, projection_inverse) = if n > 0 {
+        let (inverse, diagnostics) = invert_dense_with_diagnostics(&m)
+            .map_err(|e| format!("CSE analysis: the projection matrix M is singular ({e})."))?;
+        (inverse, Some(diagnostics))
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     let k_matrix: Vec<Vec<f64>> = (0..n)
         .map(|i| (0..n).map(|j| (0..n).map(|l| m[i][l] * values[l] * m_inv[l][j]).sum()).collect())
         .collect();
+    let mut max_cancellation_ratio: f64 = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            let ratio = cancellation_ratio(
+                (0..n).map(|l| m[i][l] * values[l] * m_inv[l][j]),
+                k_matrix[i][j],
+            );
+            max_cancellation_ratio = max_cancellation_ratio.max(ratio);
+        }
+    }
     // well_to_well[i][j] = k_(i->j) = -sqrt(Q_j/Q_i) K_(j,i); diagonal k_i = K_(i,i) (eqs. 27, 29).
     let well_to_well: Vec<Vec<f64>> = (0..n)
         .map(|i| (0..n).map(|j| if i == j { k_matrix[i][i] } else { -(q[j] / q[i]).sqrt() * k_matrix[j][i] }).collect())
@@ -587,6 +1071,15 @@ pub fn phenomenological_rate_coefficients_with_sources(
         .collect();
     if well_to_well.iter().flatten().chain(well_to_bimolecular.iter().flatten()).any(|&x| !x.is_finite()) {
         return Err("CSE analysis: non-finite phenomenological well rate.".into());
+    }
+    for i in 0..n {
+        for nu in 0..bimolecular.len() {
+            let ratio = cancellation_ratio(
+                (0..n).map(|l| m_inv[l][i] * p[nu][l] / q[i].sqrt()),
+                well_to_bimolecular[i][nu],
+            );
+            max_cancellation_ratio = max_cancellation_ratio.max(ratio);
+        }
     }
 
     // Diagnostics. Negative physical rates are flagged separately from numerical failure: zero and
@@ -689,9 +1182,94 @@ pub fn phenomenological_rate_coefficients_with_sources(
         }
     }
 
+    let (max_eigen_residual_inf, max_eigen_relative_residual, max_orthogonality_deviation, unresolved_denominator_modes) =
+        spectrum_diagnostics(&symmetrized.rows, &values, &vectors, precision_floor)?;
+    for &l in unresolved_denominator_modes.iter().filter(|&&l| l >= n) {
+        warnings.push(format!(
+            "denominator eigenvalue {l} = {:e} s-1 is within a factor 100 of the double-precision floor {:e} s-1; every formula using this mode is unresolved.",
+            values[l], precision_floor
+        ));
+    }
+    let mut numerical_invalid = Vec::new();
+    if n > 0 && values[n - 1] / relaxation_eigenvalue > CSE_SEPARATION_WARNING {
+        numerical_invalid.push(format!(
+            "chemical/relaxation separation is {:.3e}, above {:e}",
+            values[n - 1] / relaxation_eigenvalue,
+            CSE_SEPARATION_WARNING
+        ));
+    }
+    if loss_balance_max_deviation > 1.0e-8 {
+        numerical_invalid.push(format!("loss-balance deviation is {loss_balance_max_deviation:.3e}"));
+    }
+    if detailed_balance_max_deviation > 1.0e-8 {
+        numerical_invalid.push(format!("detailed-balance deviation is {detailed_balance_max_deviation:.3e}"));
+    }
+    if kappa_sum_rule_max_deviation > 1.0e-8 {
+        numerical_invalid.push(format!("kappa sum-rule deviation is {kappa_sum_rule_max_deviation:.3e}"));
+    }
+    for i in 0..n {
+        let scale = well_to_well[i][i].abs();
+        if well_to_well[i][i] < 0.0 {
+            numerical_invalid.push(format!("well {i} has a negative diagonal loss"));
+        }
+        if (0..n).filter(|&j| j != i).any(|j| well_to_well[i][j] < -CSE_WELL_RATE_RELATIVE_TOLERANCE * scale)
+            || well_to_bimolecular[i].iter().any(|&rate| rate < -CSE_WELL_RATE_RELATIVE_TOLERANCE * scale)
+        {
+            numerical_invalid.push(format!("well {i} has a significantly negative outgoing rate"));
+        }
+    }
+    if let Some(diagnostics) = projection_inverse {
+        if diagnostics.left_residual_inf > CSE_INVERSE_RESIDUAL_TOLERANCE
+            || diagnostics.right_residual_inf > CSE_INVERSE_RESIDUAL_TOLERANCE
+        {
+            numerical_invalid.push(format!(
+                "projection inverse residuals are left {:.3e}, right {:.3e}",
+                diagnostics.left_residual_inf, diagnostics.right_residual_inf
+            ));
+        }
+        if diagnostics.roundoff_forward_error_indicator > 1.0e-6 {
+            numerical_invalid.push(format!(
+                "projection roundoff indicator is {:.3e}",
+                diagnostics.roundoff_forward_error_indicator
+            ));
+        }
+    }
+    if max_eigen_relative_residual > CSE_EIGEN_RESIDUAL_TOLERANCE {
+        numerical_invalid.push(format!("maximum relative eigen residual is {max_eigen_relative_residual:.3e}"));
+    }
+    if max_orthogonality_deviation > CSE_ORTHOGONALITY_TOLERANCE {
+        numerical_invalid.push(format!("maximum orthogonality deviation is {max_orthogonality_deviation:.3e}"));
+    }
+    if !unresolved_denominator_modes.is_empty() {
+        numerical_invalid.push(format!("unresolved denominator modes are {unresolved_denominator_modes:?}"));
+    }
+    if max_cancellation_ratio > CSE_CANCELLATION_WARNING {
+        numerical_invalid.push(format!("maximum cancellation ratio is {max_cancellation_ratio:.3e}"));
+    }
+    let numerical_status = if n == 0 {
+        CseDiagnosticStatus::NotEvaluated
+    } else if numerical_invalid.is_empty() {
+        CseDiagnosticStatus::Accepted
+    } else {
+        warnings.push(format!(
+            "CSE numerical diagnostics are InvalidRegime: {}. Computed rates are not endorsed without better resolution.",
+            numerical_invalid.join("; ")
+        ));
+        CseDiagnosticStatus::InvalidRegime
+    };
+    let numerical_diagnostics = CseNumericalDiagnostics {
+        status: numerical_status,
+        projection_inverse,
+        max_eigen_residual_inf,
+        max_eigen_relative_residual,
+        max_orthogonality_deviation,
+        unresolved_denominator_modes,
+        max_cancellation_ratio,
+    };
+
     // Rows of a bimolecular species with capture rate coefficient k^(c) (eqs. 28, 21, 22); 1/Q_nu = k^(c)/sum k_(->nu) f0 (eq. 23).
     // Eq. 21 runs over every eigenstate that is not chemical.
-    let source_rates = |name: &str, capture: f64, role: &str| -> Result<ReactantRates, String> {
+    let mut source_rates = |name: &str, capture: f64, role: &str| -> Result<ReactantRates, String> {
         if !capture.is_finite() || capture <= 0.0 {
             return Err(format!("CSE analysis: the {role} '{name}' has an invalid capture rate {capture}."));
         }
@@ -708,17 +1286,41 @@ pub fn phenomenological_rate_coefficients_with_sources(
         let mut to_bimolecular: Vec<f64> = (0..bimolecular.len())
             .map(|mu| {
                 if mu == r {
-                    0.0
+                    Ok(0.0)
                 } else {
-                    capture * (n..values.len()).map(|l| p[mu][l] * p[r][l] / values[l]).sum::<f64>() / denominator
+                    spectral_cross_sum(capture, denominator, &p[mu], &p[r], &values, n..values.len())
                 }
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         to_bimolecular[r] = capture - to_well.iter().sum::<f64>() - to_bimolecular.iter().sum::<f64>();
         if to_well.iter().chain(&to_bimolecular).any(|&x| !x.is_finite()) {
             return Err(format!("CSE analysis: non-finite rate in the {role} '{name}' row."));
         }
-        Ok(ReactantRates { name: name.to_string(), capture_cm3_s: capture, to_well_cm3_s: to_well, to_bimolecular_cm3_s: to_bimolecular })
+        let not_evaluated_reason = if partition.bimolecular_group.is_empty() {
+            None
+        } else {
+            Some("wells in the bimolecular group leave chemical-mode population unassigned")
+        };
+        let return_diagnostics = evaluate_return_diagnostics(
+            name,
+            capture,
+            denominator,
+            r,
+            n,
+            &values,
+            &p[r],
+            &to_well,
+            &to_bimolecular,
+            not_evaluated_reason,
+            &mut warnings,
+        )?;
+        Ok(ReactantRates {
+            name: name.to_string(),
+            capture_cm3_s: capture,
+            to_well_cm3_s: to_well,
+            to_bimolecular_cm3_s: to_bimolecular,
+            return_diagnostics,
+        })
     };
     let reactant = reactant.map(|(name, capture)| source_rates(name, capture, "reactant")).transpose()?;
     let products = products
@@ -791,8 +1393,77 @@ pub fn phenomenological_rate_coefficients_with_sources(
         precision_floor_s_inv: precision_floor,
         loss_balance_max_deviation,
         detailed_balance_max_deviation,
+        numerical_diagnostics,
         warnings,
     })
+}
+
+/// Numerical and physical diagnostics of the absorbing-chain and eventual-return calculation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct YieldDiagnostics {
+    pub status: CseDiagnosticStatus,
+    /// Condition and left/right residuals of `(I - Q)^-1`; None when not evaluated.
+    pub chain_inverse: Option<crate::numeric::dense_inverse::DenseInverseDiagnostics>,
+    /// Maximum relative mismatch between the stored diagonal loss and the outgoing-rate sum.
+    pub loss_balance_max_deviation: f64,
+    /// Maximum over wells of |sum_nu fate_(i,nu) - 1|.
+    pub fate_mass_max_deviation: f64,
+    pub minimum_fundamental_entry: f64,
+    pub minimum_fate: f64,
+    /// Whether every well has a positive-rate directed path to a positive-rate absorption edge.
+    /// None when the traversal was not evaluated.
+    pub positive_edge_absorption_reachable: Option<bool>,
+    pub chain_eventual_return_cm3_s: f64,
+    pub spectral_eventual_return_cm3_s: f64,
+    pub eventual_return_absolute_deviation_cm3_s: f64,
+    pub eventual_return_relative_deviation: f64,
+    pub chain_eventual_net_cm3_s: f64,
+    pub spectral_eventual_net_cm3_s: f64,
+    pub eventual_net_absolute_deviation_cm3_s: f64,
+    /// Capture minus chain net and chain return, before normalization.
+    pub capture_fate_residual_cm3_s: f64,
+}
+
+impl YieldDiagnostics {
+    fn not_evaluated() -> Self {
+        Self {
+            status: CseDiagnosticStatus::NotEvaluated,
+            chain_inverse: None,
+            loss_balance_max_deviation: f64::NAN,
+            fate_mass_max_deviation: f64::NAN,
+            minimum_fundamental_entry: f64::NAN,
+            minimum_fate: f64::NAN,
+            positive_edge_absorption_reachable: None,
+            chain_eventual_return_cm3_s: f64::NAN,
+            spectral_eventual_return_cm3_s: f64::NAN,
+            eventual_return_absolute_deviation_cm3_s: f64::NAN,
+            eventual_return_relative_deviation: f64::NAN,
+            chain_eventual_net_cm3_s: f64::NAN,
+            spectral_eventual_net_cm3_s: f64::NAN,
+            eventual_net_absolute_deviation_cm3_s: f64::NAN,
+            capture_fate_residual_cm3_s: f64::NAN,
+        }
+    }
+
+    fn invalid_not_computed(loss_balance_max_deviation: f64) -> Self {
+        Self {
+            status: CseDiagnosticStatus::InvalidRegime,
+            chain_inverse: None,
+            loss_balance_max_deviation,
+            fate_mass_max_deviation: f64::NAN,
+            minimum_fundamental_entry: f64::NAN,
+            minimum_fate: f64::NAN,
+            positive_edge_absorption_reachable: None,
+            chain_eventual_return_cm3_s: f64::NAN,
+            spectral_eventual_return_cm3_s: f64::NAN,
+            eventual_return_absolute_deviation_cm3_s: f64::NAN,
+            eventual_return_relative_deviation: f64::NAN,
+            chain_eventual_net_cm3_s: f64::NAN,
+            spectral_eventual_net_cm3_s: f64::NAN,
+            eventual_net_absolute_deviation_cm3_s: f64::NAN,
+            capture_fate_residual_cm3_s: f64::NAN,
+        }
+    }
 }
 
 /// Yields that follow from the phenomenological rate coefficients of the reactant and of the wells.
@@ -814,10 +1485,35 @@ pub struct ReactantYields {
     pub total: Vec<f64>,
     /// Names of the columns of `direct`, `via_wells` and `total` (the bimolecular channels without the reactant).
     pub channels: Vec<String>,
+    pub diagnostics: YieldDiagnostics,
+    /// Chain-specific warnings. Significant invalid signs are not clamped; tiny unresolved signs are identified.
+    pub warnings: Vec<String>,
+}
+
+impl ReactantYields {
+    /// Invalid physical regime: preserve the diagnostic and its reason, but do not normalize or
+    /// endorse branching fractions that the stored rates cannot resolve.
+    fn invalid_not_computed(
+        channels: Vec<String>,
+        loss_balance_max_deviation: f64,
+        warnings: Vec<String>,
+    ) -> Self {
+        Self {
+            prompt_branching: Vec::new(),
+            well_fates: Vec::new(),
+            direct: Vec::new(),
+            via_wells: Vec::new(),
+            total: Vec::new(),
+            channels,
+            diagnostics: YieldDiagnostics::invalid_not_computed(loss_balance_max_deviation),
+            warnings,
+        }
+    }
 }
 
 /// Yields of the reactant and thermal fates of the wells from the phenomenological rate coefficients.
-/// None without a reactant.
+/// None without a reactant. A free-well/partial-spectrum `NotEvaluated` return gives empty yield arrays
+/// and an explicit status rather than applying the no-free-well closure identity.
 pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantYields, String>> {
     let reactant = rates.reactant.as_ref()?;
     Some((|| {
@@ -825,15 +1521,9 @@ pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantY
             .bimolecular
             .iter()
             .position(|b| *b == reactant.name)
-            .ok_or_else(|| {
-                format!(
-                    "Reactant yields: '{}' is not a bimolecular channel.",
-                    reactant.name
-                )
-            })?;
-        let others: Vec<usize> = (0..rates.bimolecular.len())
-            .filter(|&nu| nu != r_index)
-            .collect();
+            .ok_or_else(|| format!("Reactant yields: '{}' is not a bimolecular channel.", reactant.name))?;
+        let others: Vec<usize> = (0..rates.bimolecular.len()).filter(|&nu| nu != r_index).collect();
+        let channels: Vec<String> = others.iter().map(|&nu| rates.bimolecular[nu].clone()).collect();
         let n = rates.wells.len();
         if rates.well_to_well_s_inv.len() != n
             || rates.well_to_well_s_inv.iter().any(|row| row.len() != n)
@@ -844,41 +1534,208 @@ pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantY
         {
             return Err("Reactant yields: inconsistent rate-table dimensions.".into());
         }
+        // Numerical failures take precedence over an early InvalidRegime/NotEvaluated return:
+        // no non-finite input may be hidden by an unavailable chain or spectral diagnostic.
+        if rates
+            .well_to_well_s_inv
+            .iter()
+            .flatten()
+            .chain(rates.well_to_bimolecular_s_inv.iter().flatten())
+            .chain(reactant.to_well_cm3_s.iter())
+            .chain(reactant.to_bimolecular_cm3_s.iter())
+            .any(|&rate| !rate.is_finite())
+        {
+            return Err("Reactant yields: a stored rate is not finite.".into());
+        }
+        let capture = reactant.capture_cm3_s;
+        if !capture.is_finite() || capture <= 0.0 {
+            return Err(format!("Reactant yields: invalid capture coefficient {capture}."));
+        }
+        if n == 0 || reactant.return_diagnostics.status == CseDiagnosticStatus::NotEvaluated {
+            return Ok(ReactantYields {
+                prompt_branching: Vec::new(),
+                well_fates: Vec::new(),
+                direct: Vec::new(),
+                via_wells: Vec::new(),
+                total: Vec::new(),
+                channels,
+                diagnostics: YieldDiagnostics::not_evaluated(),
+                warnings: vec![
+                    "Reactant yields are NotEvaluated: no closed kinetic chain is available (free wells or unassigned chemical-mode population).".into(),
+                ],
+            });
+        }
 
-        // Prompt branching of the net reaction of the reactant (wells, then the other bimolecular channels).
+        // A nonpositive stored diagonal is an invalid physical regime, not a license to change
+        // its sign or substitute a loss recomputed from the same outgoing rates. Keep the raw CSE
+        // rates available, but leave all normalized yield arrays empty and mark them InvalidRegime.
+        for i in 0..n {
+            let diagonal = rates.well_to_well_s_inv[i][i];
+            if !diagonal.is_finite() {
+                return Err(format!("Reactant yields: well {i} has a non-finite stored diagonal loss ({diagonal})."));
+            }
+            if diagonal <= 0.0 {
+                let mut warnings = vec![format!(
+                    "Reactant yields are InvalidRegime: well {i} has a nonpositive stored diagonal loss ({diagonal:.9e} s-1); no absorbing-chain yields were computed, normalized, or clamped."
+                )];
+                if reactant.return_diagnostics.status == CseDiagnosticStatus::InvalidRegime {
+                    warnings.push("Reactant yields are InvalidRegime: the independent reactant-return diagnostic is also InvalidRegime.".into());
+                }
+                return Ok(ReactantYields::invalid_not_computed(
+                    channels,
+                    rates.loss_balance_max_deviation,
+                    warnings,
+                ));
+            }
+        }
+        let net_tolerance = (CSE_RETURN_ABSOLUTE_TOLERANCE_OF_CAPTURE + CSE_RETURN_RELATIVE_TOLERANCE) * capture;
+        let mut warnings = Vec::new();
+        let mut invalid = Vec::new();
+        if reactant.return_diagnostics.status == CseDiagnosticStatus::InvalidRegime {
+            invalid.push("the independent reactant-return diagnostic is already InvalidRegime".to_string());
+        }
+
+        // Prompt branching of the net reaction. Negative entries are retained: significant ones
+        // invalidate the regime, while tiny ones are reported as unresolved signs.
         let mut prompt_branching = reactant.to_well_cm3_s.clone();
         prompt_branching.extend(others.iter().map(|&nu| reactant.to_bimolecular_cm3_s[nu]));
-        if let Some((index, &value)) = prompt_branching
-            .iter()
-            .enumerate()
-            .find(|(_, x)| !x.is_finite())
-        {
-            return Err(format!(
-                "Reactant yields: prompt rate at index {index} is not finite (value {value})."
+        if let Some((index, &value)) = prompt_branching.iter().enumerate().find(|(_, x)| !x.is_finite()) {
+            return Err(format!("Reactant yields: prompt rate at index {index} is not finite (value {value})."));
+        }
+        for (index, &rate) in prompt_branching.iter().enumerate() {
+            if rate < -net_tolerance {
+                invalid.push(format!("prompt rate {index} has a significant negative sign ({rate:.9e})"));
+            } else if rate < 0.0 {
+                warnings.push(format!(
+                    "Reactant yields: prompt rate {index} is negative ({rate:.9e}) but unresolved at the capture-scaled tolerance; it was not clamped."
+                ));
+            }
+        }
+        let prompt_net: f64 = prompt_branching.iter().sum();
+        if !prompt_net.is_finite() {
+            return Err(format!("Reactant yields: non-finite net prompt reaction ({prompt_net})."));
+        }
+        if prompt_net <= net_tolerance {
+            let resolution = if prompt_net < -net_tolerance {
+                "significant negative"
+            } else if prompt_net < 0.0 {
+                "unresolved negative"
+            } else {
+                "unresolved positive"
+            };
+            invalid.push(format!(
+                "the net prompt reaction must be positive and above the capture-scaled resolution, got {prompt_net:.9e} cm3 s-1 ({resolution}, tolerance {net_tolerance:.3e})"
+            ));
+            for reason in &invalid {
+                warnings.push(format!("Reactant yields are InvalidRegime: {reason}; no prompt branching was normalized or endorsed."));
+            }
+            return Ok(ReactantYields::invalid_not_computed(
+                channels,
+                rates.loss_balance_max_deviation,
+                warnings,
             ));
         }
-        let net: f64 = prompt_branching.iter().sum();
-        if !net.is_finite() || net == 0.0 {
-            return Err(format!("Reactant yields: the net reaction is zero or non-finite ({net})."));
-        }
-        prompt_branching.iter_mut().for_each(|x| *x /= net);
+        prompt_branching.iter_mut().for_each(|x| *x /= prompt_net);
 
-        // Thermal fates of the wells: absorbing chain B = (I - Q)^-1 A, with Q_ij = k_(i->j)/k_i between the
-        // wells, A_i,nu = k_(i->nu)/k_i into the bimolecular channels, k_i the sum of all rates out of well i.
-        let loss: Vec<f64> = (0..n)
-            .map(|i| {
-                let value = (0..n)
-                    .filter(|&j| j != i)
-                    .map(|j| rates.well_to_well_s_inv[i][j])
-                    .sum::<f64>()
-                    + rates.well_to_bimolecular_s_inv[i].iter().sum::<f64>();
-                if value.is_finite() && value != 0.0 {
-                    Ok(value)
-                } else {
-                    Err(format!("Reactant yields: well {i} has a zero or non-finite loss rate ({value})."))
+        // The diagonal is the independently stored total loss k_i. Do not recompute it from the
+        // same outgoing rates used to construct Q and A; their mismatch is a diagnostic instead.
+        let mut loss = Vec::with_capacity(n);
+        let mut loss_balance_max_deviation = 0.0_f64;
+        for i in 0..n {
+            let diagonal = rates.well_to_well_s_inv[i][i];
+            if !diagonal.is_finite() || diagonal <= 0.0 {
+                return Err(format!(
+                    "Reactant yields: well {i} has a nonpositive or non-finite stored diagonal loss ({diagonal})."
+                ));
+            }
+            let outgoing: f64 = (0..n)
+                .filter(|&j| j != i)
+                .map(|j| rates.well_to_well_s_inv[i][j])
+                .sum::<f64>()
+                + rates.well_to_bimolecular_s_inv[i].iter().sum::<f64>();
+            if !outgoing.is_finite() {
+                return Err(format!("Reactant yields: non-finite outgoing-rate sum for well {i}."));
+            }
+            let deviation = (diagonal - outgoing).abs() / diagonal.abs().max(outgoing.abs());
+            if !deviation.is_finite() {
+                return Err(format!("Reactant yields: non-finite loss-balance deviation for well {i}."));
+            }
+            loss_balance_max_deviation = loss_balance_max_deviation.max(deviation);
+            loss.push(diagonal);
+            // These rates are in s^-1. Their sign resolution must scale with the stored diagonal
+            // loss in the same row, never with the unrelated bimolecular capture in cm3/s.
+            let well_rate_tolerance = CSE_WELL_RATE_RELATIVE_TOLERANCE * diagonal.abs();
+            for j in 0..n {
+                if i == j {
+                    continue;
                 }
-            })
-            .collect::<Result<_, String>>()?;
+                let rate = rates.well_to_well_s_inv[i][j];
+                if !rate.is_finite() {
+                    return Err(format!("Reactant yields: non-finite well rate {i}->{j} ({rate})."));
+                }
+                if rate < -well_rate_tolerance {
+                    invalid.push(format!(
+                        "well rate {i}->{j} has a significant negative sign ({rate:.9e} s-1, tolerance {well_rate_tolerance:.3e})"
+                    ));
+                } else if rate < 0.0 {
+                    warnings.push(format!(
+                        "Reactant yields: well rate {i}->{j} is negative ({rate:.9e} s-1) but unresolved at the diagonal-loss-scaled tolerance {well_rate_tolerance:.3e}; it was not clamped."
+                    ));
+                }
+            }
+            for (nu, &rate) in rates.well_to_bimolecular_s_inv[i].iter().enumerate() {
+                if !rate.is_finite() {
+                    return Err(format!("Reactant yields: non-finite absorption rate for well {i}, channel {nu} ({rate})."));
+                }
+                if rate < -well_rate_tolerance {
+                    invalid.push(format!(
+                        "well {i} absorption rate to channel {nu} has a significant negative sign ({rate:.9e} s-1, tolerance {well_rate_tolerance:.3e})"
+                    ));
+                } else if rate < 0.0 {
+                    warnings.push(format!(
+                        "Reactant yields: well {i} absorption rate to channel {nu} is negative ({rate:.9e} s-1) but unresolved at the diagonal-loss-scaled tolerance {well_rate_tolerance:.3e}; it was not clamped."
+                    ));
+                }
+            }
+        }
+        if loss_balance_max_deviation > 1.0e-8 {
+            invalid.push(format!(
+                "stored diagonal losses differ from outgoing sums by up to {loss_balance_max_deviation:.3e}"
+            ));
+        }
+
+        // Positive-edge absorption reachability, traversed backwards from direct absorption.
+        let mut reverse_edges = vec![Vec::new(); n];
+        let mut reachable = vec![false; n];
+        let mut stack = Vec::new();
+        for i in 0..n {
+            if rates.well_to_bimolecular_s_inv[i].iter().any(|&rate| rate > 0.0) {
+                reachable[i] = true;
+                stack.push(i);
+            }
+            for j in 0..n {
+                if i != j && rates.well_to_well_s_inv[i][j] > 0.0 {
+                    reverse_edges[j].push(i);
+                }
+            }
+        }
+        while let Some(target) = stack.pop() {
+            for &source in &reverse_edges[target] {
+                if !reachable[source] {
+                    reachable[source] = true;
+                    stack.push(source);
+                }
+            }
+        }
+        let positive_edge_absorption_reachable = reachable.iter().all(|&x| x);
+        if !positive_edge_absorption_reachable {
+            invalid.push(format!(
+                "positive-edge absorption is unreachable from wells {:?}",
+                reachable.iter().enumerate().filter(|(_, x)| !**x).map(|(i, _)| i).collect::<Vec<_>>()
+            ));
+        }
+
+        // Row-source absorbing chain Q_ij = k_(i->j)/k_i and A_i,nu = k_(i->nu)/k_i.
         let i_minus_q: Vec<Vec<f64>> = (0..n)
             .map(|i| {
                 (0..n)
@@ -895,53 +1752,168 @@ pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantY
         if i_minus_q.iter().flatten().any(|&x| !x.is_finite()) {
             return Err("Reactant yields: non-finite absorbing-chain matrix.".into());
         }
-        let fundamental =
-            invert_dense(&i_minus_q).map_err(|e| format!("Reactant yields, well chain: {e}"))?;
+        let (fundamental, chain_inverse) = crate::numeric::dense_inverse::invert_dense_with_diagnostics(&i_minus_q)
+            .map_err(|e| format!("Reactant yields, well chain: {e}"))?;
+        if chain_inverse.left_residual_inf > 1.0e-8 || chain_inverse.right_residual_inf > 1.0e-8 {
+            invalid.push(format!(
+                "fundamental-matrix inverse residuals are left {:.3e}, right {:.3e}",
+                chain_inverse.left_residual_inf, chain_inverse.right_residual_inf
+            ));
+        }
+        if chain_inverse.roundoff_forward_error_indicator > 1.0e-6 {
+            invalid.push(format!(
+                "fundamental-matrix roundoff indicator is {:.3e}",
+                chain_inverse.roundoff_forward_error_indicator
+            ));
+        }
         let well_fates: Vec<Vec<f64>> = (0..n)
             .map(|i| {
                 (0..rates.bimolecular.len())
                     .map(|nu| {
                         (0..n)
-                            .map(|j| {
-                                fundamental[i][j] * rates.well_to_bimolecular_s_inv[j][nu] / loss[j]
-                            })
+                            .map(|j| fundamental[i][j] * rates.well_to_bimolecular_s_inv[j][nu] / loss[j])
                             .sum()
                     })
                     .collect()
             })
             .collect();
         if fundamental.iter().flatten().chain(well_fates.iter().flatten()).any(|&x| !x.is_finite()) {
-            return Err("Reactant yields: non-finite thermal well fate.".into());
+            return Err("Reactant yields: non-finite fundamental matrix or thermal well fate.".into());
+        }
+        let minimum_fundamental_entry = fundamental.iter().flatten().fold(f64::INFINITY, |a, &b| a.min(b));
+        let minimum_fate = well_fates.iter().flatten().fold(f64::INFINITY, |a, &b| a.min(b));
+        if minimum_fundamental_entry < -1.0e-10 || minimum_fate < -1.0e-10 {
+            invalid.push(format!(
+                "negative chain entries are significant (minimum fundamental {minimum_fundamental_entry:.3e}, minimum fate {minimum_fate:.3e})"
+            ));
+        } else if minimum_fundamental_entry < 0.0 || minimum_fate < 0.0 {
+            warnings.push(format!(
+                "Reactant yields: tiny negative chain entries remain unclamped (minimum fundamental {minimum_fundamental_entry:.3e}, minimum fate {minimum_fate:.3e})."
+            ));
+        }
+        let mut fate_mass_max_deviation = 0.0_f64;
+        for (i, row) in well_fates.iter().enumerate() {
+            let deviation = (row.iter().sum::<f64>() - 1.0).abs();
+            if !deviation.is_finite() {
+                return Err(format!("Reactant yields: non-finite fate mass for well {i}."));
+            }
+            fate_mass_max_deviation = fate_mass_max_deviation.max(deviation);
+        }
+        if fate_mass_max_deviation > 1.0e-8 {
+            invalid.push(format!("thermal fate masses deviate from one by up to {fate_mass_max_deviation:.3e}"));
         }
 
-        // Long-time yields: direct formation plus formation through the wells, normalized to the eventual net
-        // reaction (the final return to the reactant excluded).
-        let direct_raw: Vec<f64> = others
-            .iter()
-            .map(|&nu| reactant.to_bimolecular_cm3_s[nu])
-            .collect();
+        // Raw direct, well-mediated, and return fluxes. The chain return is compared with the
+        // independent complete-spectrum return stored in ReactantRates.
+        let direct_raw: Vec<f64> = others.iter().map(|&nu| reactant.to_bimolecular_cm3_s[nu]).collect();
         let via_raw: Vec<f64> = others
             .iter()
-            .map(|&nu| {
-                (0..n)
-                    .map(|i| reactant.to_well_cm3_s[i] * well_fates[i][nu])
-                    .sum()
-            })
+            .map(|&nu| (0..n).map(|i| reactant.to_well_cm3_s[i] * well_fates[i][nu]).sum())
             .collect();
-        let eventual: f64 = direct_raw.iter().chain(&via_raw).sum();
-        if !eventual.is_finite() || eventual == 0.0 {
-            return Err(format!("Reactant yields: the eventual net reaction is zero or non-finite ({eventual})."));
+        let chain_eventual_net: f64 = direct_raw.iter().chain(&via_raw).sum();
+        if !chain_eventual_net.is_finite() {
+            return Err(format!("Reactant yields: non-finite eventual net reaction ({chain_eventual_net})."));
         }
-        let direct: Vec<f64> = direct_raw.iter().map(|x| x / eventual).collect();
-        let via_wells: Vec<f64> = via_raw.iter().map(|x| x / eventual).collect();
+        let chain_eventual_return = reactant.to_bimolecular_cm3_s[r_index]
+            + (0..n).map(|i| reactant.to_well_cm3_s[i] * well_fates[i][r_index]).sum::<f64>();
+        let spectral_eventual_return = reactant.return_diagnostics.eventual_spectral_cm3_s;
+        let spectral_eventual_net = reactant.return_diagnostics.eventual_net_spectral_cm3_s;
+        let eventual_return_absolute_deviation = (chain_eventual_return - spectral_eventual_return).abs();
+        let return_scale = chain_eventual_return.abs().max(spectral_eventual_return.abs());
+        let eventual_return_relative_deviation = if return_scale > 0.0 {
+            eventual_return_absolute_deviation / return_scale
+        } else {
+            0.0
+        };
+        let eventual_net_absolute_deviation = (chain_eventual_net - spectral_eventual_net).abs();
+        let capture_fate_residual = capture - chain_eventual_net - chain_eventual_return;
+        if !chain_eventual_return.is_finite()
+            || !eventual_return_absolute_deviation.is_finite()
+            || !eventual_return_relative_deviation.is_finite()
+            || !eventual_net_absolute_deviation.is_finite()
+            || !capture_fate_residual.is_finite()
+        {
+            return Err("Reactant yields: non-finite eventual-return diagnostic.".into());
+        }
+        let return_tolerance = CSE_RETURN_ABSOLUTE_TOLERANCE_OF_CAPTURE * capture
+            + CSE_RETURN_RELATIVE_TOLERANCE * return_scale;
+        if eventual_return_absolute_deviation > return_tolerance {
+            invalid.push(format!(
+                "chain eventual return {chain_eventual_return:.9e} differs from spectral return {spectral_eventual_return:.9e} by {eventual_return_absolute_deviation:.3e}"
+            ));
+        }
+        if eventual_net_absolute_deviation > net_tolerance {
+            invalid.push(format!(
+                "chain eventual net {chain_eventual_net:.9e} differs from spectral net {spectral_eventual_net:.9e} by {eventual_net_absolute_deviation:.3e}"
+            ));
+        }
+        if capture_fate_residual.abs() > net_tolerance {
+            invalid.push(format!("capture minus chain net and return is {capture_fate_residual:.3e}"));
+        }
+
+        // Everything above has actually been evaluated. Keep it even when the final net
+        // normalization is unresolved; only direct/via/total fractions must be suppressed.
+        let mut diagnostics = YieldDiagnostics {
+            status: CseDiagnosticStatus::Accepted,
+            chain_inverse: Some(chain_inverse),
+            loss_balance_max_deviation,
+            fate_mass_max_deviation,
+            minimum_fundamental_entry,
+            minimum_fate,
+            positive_edge_absorption_reachable: Some(positive_edge_absorption_reachable),
+            chain_eventual_return_cm3_s: chain_eventual_return,
+            spectral_eventual_return_cm3_s: spectral_eventual_return,
+            eventual_return_absolute_deviation_cm3_s: eventual_return_absolute_deviation,
+            eventual_return_relative_deviation,
+            chain_eventual_net_cm3_s: chain_eventual_net,
+            spectral_eventual_net_cm3_s: spectral_eventual_net,
+            eventual_net_absolute_deviation_cm3_s: eventual_net_absolute_deviation,
+            capture_fate_residual_cm3_s: capture_fate_residual,
+        };
+        if chain_eventual_net <= net_tolerance {
+            let resolution = if chain_eventual_net < -net_tolerance {
+                "significant negative"
+            } else if chain_eventual_net < 0.0 {
+                "unresolved negative"
+            } else {
+                "unresolved positive"
+            };
+            invalid.push(format!(
+                "the eventual net reaction must be positive and above the capture-scaled resolution, got {chain_eventual_net:.9e} cm3 s-1 ({resolution}, tolerance {net_tolerance:.3e})"
+            ));
+            for reason in &invalid {
+                warnings.push(format!(
+                    "Reactant yields are InvalidRegime: {reason}; computed chain values are retained for diagnosis, but no eventual yields were normalized or endorsed."
+                ));
+            }
+            diagnostics.status = CseDiagnosticStatus::InvalidRegime;
+            return Ok(ReactantYields {
+                prompt_branching,
+                well_fates,
+                direct: Vec::new(),
+                via_wells: Vec::new(),
+                total: Vec::new(),
+                channels,
+                diagnostics,
+                warnings,
+            });
+        }
+
+        let direct: Vec<f64> = direct_raw.iter().map(|x| x / chain_eventual_net).collect();
+        let via_wells: Vec<f64> = via_raw.iter().map(|x| x / chain_eventual_net).collect();
         let total: Vec<f64> = direct.iter().zip(&via_wells).map(|(a, b)| a + b).collect();
-        if direct.iter().chain(&via_wells).chain(&total).any(|&x| !x.is_finite()) {
-            return Err("Reactant yields: non-finite long-time yield.".into());
+        if prompt_branching.iter().chain(&direct).chain(&via_wells).chain(&total).any(|&x| !x.is_finite()) {
+            return Err("Reactant yields: non-finite normalized yield.".into());
         }
-        let channels = others
-            .iter()
-            .map(|&nu| rates.bimolecular[nu].clone())
-            .collect();
+        let status = if invalid.is_empty() {
+            CseDiagnosticStatus::Accepted
+        } else {
+            for reason in &invalid {
+                warnings.push(format!("Reactant yields are InvalidRegime: {reason}; the computed values are not endorsed."));
+            }
+            CseDiagnosticStatus::InvalidRegime
+        };
+        diagnostics.status = status;
         Ok(ReactantYields {
             prompt_branching,
             well_fates,
@@ -949,6 +1921,8 @@ pub fn reactant_yields(rates: &PhenomenologicalRates) -> Option<Result<ReactantY
             via_wells,
             total,
             channels,
+            diagnostics,
+            warnings,
         })
     })())
 }
@@ -1222,6 +2196,219 @@ pub(crate) mod tests {
     }
 
 
+    #[test]
+    fn spectrum_diagnostics_detect_corrupted_eigenpairs() {
+        let rows = vec![vec![(0, 2.0)], vec![(1, 3.0)]];
+        let vectors = vec![vec![1.0, 0.0], vec![0.0, 1.0]];
+        let (absolute, relative, orthogonality, unresolved) =
+            spectrum_diagnostics(&rows, &[2.0, 3.0], &vectors, 0.0).unwrap();
+        assert_eq!((absolute, relative, orthogonality), (0.0, 0.0, 0.0));
+        assert!(unresolved.is_empty());
+
+        let (_, relative, _, _) = spectrum_diagnostics(&rows, &[2.1, 3.0], &vectors, 0.0).unwrap();
+        assert!(relative > 1.0e-3, "{relative}");
+        let bad_vectors = vec![vec![1.0, 1.0], vec![0.0, 1.0]];
+        let (absolute, _, orthogonality, _) =
+            spectrum_diagnostics(&rows, &[2.0, 3.0], &bad_vectors, 0.0).unwrap();
+        assert!(absolute > 0.0 && orthogonality >= 1.0, "{absolute} {orthogonality}");
+        let (_, _, _, unresolved) = spectrum_diagnostics(&rows, &[2.0, 3.0], &vectors, 0.025).unwrap();
+        assert_eq!(unresolved, vec![0]);
+        assert!(spectrum_diagnostics(&rows, &[2.0], &vectors, 0.0).is_err());
+    }
+
+    #[test]
+    fn spectral_return_matches_a_closed_form_and_rejects_underflow() {
+        let p = [3.0, 4.0];
+        let values = [2.0, 8.0];
+        let all = spectral_return_sum(2.0, 4.0, &p, &values, 0..2).unwrap();
+        let prompt = spectral_return_sum(2.0, 4.0, &p, &values, 1..2).unwrap();
+        assert!((all - 3.25).abs() < 1.0e-14, "{all}");
+        assert!((prompt - 1.0).abs() < 1.0e-14, "{prompt}");
+        assert_eq!(spectral_return_sum(2.0, 4.0, &[0.0, 0.0], &values, 0..2).unwrap(), 0.0);
+        let error = spectral_return_sum(1.0, 1.0, &[1.0e-300], &[1.0], 0..1).unwrap_err();
+        assert!(error.contains("underflows"), "{error}");
+    }
+
+    #[test]
+    fn spectral_cross_rates_scale_before_multiplication_and_preserve_signed_cancellation() {
+        let values = [1.0e200];
+        let p = [1.0e200];
+        let overflow_safe = spectral_cross_sum(1.0e-200, 1.0e200, &p, &p, &values, 0..1).unwrap();
+        assert!((overflow_safe / 1.0e-200 - 1.0).abs() < 1.0e-12, "{overflow_safe:e}");
+
+        let values = [1.0e-200];
+        let p = [1.0e-200];
+        let underflow_safe = spectral_cross_sum(1.0e-200, 1.0e-200, &p, &p, &values, 0..1).unwrap();
+        assert!((underflow_safe / 1.0e-200 - 1.0).abs() < 1.0e-12, "{underflow_safe:e}");
+
+        let exact_zero = spectral_cross_sum(
+            1.0,
+            1.0,
+            &[1.0, -1.0],
+            &[1.0, 1.0],
+            &[2.0, 2.0],
+            0..2,
+        )
+        .unwrap();
+        assert_eq!(exact_zero, 0.0);
+        let negative = spectral_cross_sum(1.0, 1.0, &[-2.0], &[3.0], &[4.0], 0..1).unwrap();
+        assert!((negative + 1.5).abs() < 1.0e-15, "{negative}");
+
+        // Three approximately one-third terms and one negative unit term can leave a
+        // one-ulp nonzero compensated residual. It is unresolved cancellation, not a rate.
+        let third = (-3.0_f64.ln()).exp();
+        let error = spectral_cross_sum(
+            1.0,
+            1.0,
+            &[third, third, third, -1.0],
+            &[1.0, 1.0, 1.0, 1.0],
+            &[1.0, 1.0, 1.0, 1.0],
+            0..4,
+        )
+        .unwrap_err();
+        assert!(error.contains("cancellation"), "{error}");
+    }
+
+    #[test]
+    fn return_diagnostics_change_when_only_the_closure_value_is_corrupted() {
+        let values = [1.0, 2.0, 4.0];
+        let own_p = [0.1, 0.2, 0.3];
+        let capture = 10.0;
+        let denominator = 2.0;
+        let spectral = spectral_return_sum(capture, denominator, &own_p, &values, 1..3).unwrap();
+        let to_well = vec![1.0];
+        let to_bimolecular = vec![spectral, 9.0 - spectral];
+        let mut warnings = Vec::new();
+        let accepted = evaluate_return_diagnostics(
+            "R",
+            capture,
+            denominator,
+            0,
+            1,
+            &values,
+            &own_p,
+            &to_well,
+            &to_bimolecular,
+            None,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(accepted.status, CseDiagnosticStatus::Accepted, "{:?}", accepted);
+
+        let mut corrupted = to_bimolecular.clone();
+        corrupted[0] += 0.1;
+        let invalid = evaluate_return_diagnostics(
+            "R",
+            capture,
+            denominator,
+            0,
+            1,
+            &values,
+            &own_p,
+            &to_well,
+            &corrupted,
+            None,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(invalid.status, CseDiagnosticStatus::InvalidRegime);
+        assert_eq!(invalid.prompt_spectral_cm3_s, accepted.prompt_spectral_cm3_s);
+        assert!(invalid.prompt_absolute_deviation_cm3_s > 0.09);
+
+        let unevaluated = evaluate_return_diagnostics(
+            "R",
+            capture,
+            denominator,
+            0,
+            1,
+            &values,
+            &own_p,
+            &to_well,
+            &to_bimolecular,
+            Some("synthetic unassigned population"),
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(unevaluated.status, CseDiagnosticStatus::NotEvaluated);
+        assert!(unevaluated.prompt_spectral_cm3_s.is_nan());
+    }
+
+    #[test]
+    fn both_signs_of_an_unresolved_eventual_net_are_invalid() {
+        let values = [1.0, 2.0, 4.0];
+        let base_p = [0.1, 0.2, 0.3];
+        let to_well = [1.904761904761907];
+        let to_bimolecular = [8.095238095238093, 0.0];
+        for (scale, expected_warning) in [
+            (1.0, "unresolved positive magnitude"),
+            (1.0 + 1.0e-10, "unresolved negative sign"),
+        ] {
+            let own_p: Vec<f64> = base_p.iter().map(|p| 6.172133998483675 * scale * p).collect();
+            let mut warnings = Vec::new();
+            let diagnostics = evaluate_return_diagnostics(
+                "R",
+                10.0,
+                2.0,
+                0,
+                1,
+                &values,
+                &own_p,
+                &to_well,
+                &to_bimolecular,
+                None,
+                &mut warnings,
+            )
+            .unwrap();
+            let tolerance = (CSE_RETURN_ABSOLUTE_TOLERANCE_OF_CAPTURE + CSE_RETURN_RELATIVE_TOLERANCE) * 10.0;
+            assert_eq!(diagnostics.status, CseDiagnosticStatus::InvalidRegime, "{diagnostics:?}");
+            assert!(diagnostics.eventual_net_spectral_cm3_s.abs() < tolerance, "{diagnostics:?}");
+            assert!(
+                warnings.iter().any(|warning| warning.contains(expected_warning)),
+                "expected {expected_warning:?}: {warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_one_well_return_check_resolves_prompt_but_flags_the_eventual_sign() {
+        let mut network = two_well_network();
+        network.wells.truncate(1);
+        network.wells[0].channels.retain(|c| matches!(c.destination, ChannelDestination::Products { .. }));
+        network.wells[0].channels[0].destination = ChannelDestination::Products { name: "R".into() };
+        let op = assemble_operator(&network, &conditions(), &final_options()).unwrap();
+        let rates = phenomenological_rate_coefficients(
+            &network,
+            &op,
+            Some(("R", 3.0e-11)),
+            &[],
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+        )
+        .unwrap();
+        let reactant = rates.reactant.as_ref().unwrap();
+        let diagnostics = &reactant.return_diagnostics;
+        let r = rates.bimolecular.iter().position(|name| name == "R").unwrap();
+        assert_eq!(diagnostics.prompt_closure_cm3_s, reactant.to_bimolecular_cm3_s[r]);
+        assert!(diagnostics.prompt_relative_deviation < 1.0e-10, "{:?}", diagnostics);
+        assert_eq!(diagnostics.status, CseDiagnosticStatus::InvalidRegime, "{:?}", diagnostics);
+        assert!(diagnostics.eventual_net_spectral_cm3_s <= 0.0);
+        assert!(
+            diagnostics.eventual_net_spectral_cm3_s.abs()
+                < (CSE_RETURN_ABSOLUTE_TOLERANCE_OF_CAPTURE + CSE_RETURN_RELATIVE_TOLERANCE)
+                    * reactant.capture_cm3_s
+        );
+        assert!(
+            rates.warnings.iter().any(|warning| warning.contains("unresolved negative sign")),
+            "{:?}",
+            rates.warnings
+        );
+        let numerical = &rates.numerical_diagnostics;
+        assert!(numerical.projection_inverse.is_some());
+        assert!(numerical.max_eigen_relative_residual < CSE_EIGEN_RESIDUAL_TOLERANCE, "{:?}", numerical);
+        assert!(numerical.max_orthogonality_deviation < CSE_ORTHOGONALITY_TOLERANCE, "{:?}", numerical);
+    }
+
+
     // ---- Product rows (G13 eqs. 28, 21, 22 for every bimolecular species) and kappa (eqs. 33-34) ----
 
     /// The two-well network with A's products relabelled as the reactant R; B's products P are then formed from B only.
@@ -1320,6 +2507,218 @@ pub(crate) mod tests {
     }
 
 
+    #[test]
+    fn yield_chain_uses_the_stored_diagonal_loss_and_checks_its_balance() {
+        let network = reactant_and_product_network();
+        let op = assemble_operator(&network, &conditions(), &final_options()).unwrap();
+        let rates = phenomenological_rate_coefficients(
+            &network,
+            &op,
+            Some(("R", 3.0e-11)),
+            &[],
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+        )
+        .unwrap();
+        let baseline = reactant_yields(&rates).unwrap().unwrap();
+        let mut altered = rates.clone();
+        altered.well_to_well_s_inv[0][0] *= 1.25;
+        let changed = reactant_yields(&altered).unwrap().unwrap();
+        assert!(changed.diagnostics.loss_balance_max_deviation > 0.05);
+        assert_eq!(changed.diagnostics.status, CseDiagnosticStatus::InvalidRegime);
+        assert_ne!(changed.well_fates, baseline.well_fates);
+        assert!(!changed.prompt_branching.is_empty() && !changed.well_fates.is_empty() && !changed.total.is_empty());
+        assert!(changed.diagnostics.chain_inverse.is_some());
+        assert!(changed.diagnostics.positive_edge_absorption_reachable.is_some());
+        assert!(changed.diagnostics.eventual_return_relative_deviation.is_finite());
+
+        let mut negative_loss = rates.clone();
+        negative_loss.well_to_well_s_inv[1][1] = -negative_loss.well_to_well_s_inv[1][1].abs();
+        let invalid = reactant_yields(&negative_loss).unwrap().unwrap();
+        assert_eq!(invalid.diagnostics.status, CseDiagnosticStatus::InvalidRegime);
+        assert!(invalid.diagnostics.chain_inverse.is_none());
+        assert_eq!(invalid.diagnostics.positive_edge_absorption_reachable, None);
+        assert!(invalid.prompt_branching.is_empty() && invalid.well_fates.is_empty() && invalid.total.is_empty());
+        assert!(invalid.warnings.iter().any(|warning| warning.contains("nonpositive stored diagonal loss")));
+
+        let mut nonfinite = negative_loss.clone();
+        nonfinite.reactant.as_mut().unwrap().to_well_cm3_s[0] = f64::NAN;
+        assert!(reactant_yields(&nonfinite).unwrap().is_err(), "a numerical failure must not be hidden by the invalid diagonal");
+    }
+
+    #[test]
+    fn well_rate_sign_resolution_uses_the_diagonal_loss_not_the_capture_units() {
+        let network = reactant_and_product_network();
+        let op = assemble_operator(&network, &conditions(), &final_options()).unwrap();
+        let rates = phenomenological_rate_coefficients(
+            &network,
+            &op,
+            Some(("R", 3.0e-11)),
+            &[],
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+        )
+        .unwrap();
+        let diagonal = rates.well_to_well_s_inv[0][0];
+        let tiny = 1.0e-12 * diagonal.abs();
+        let mut candidate = rates.clone();
+        candidate.well_to_well_s_inv[0][1] = -tiny;
+        candidate.well_to_bimolecular_s_inv[0][0] = -tiny;
+        let mut classifications = Vec::new();
+        for capture_scale in [1.0, 1.0e-6] {
+            let mut scaled_capture = candidate.clone();
+            scaled_capture.reactant.as_mut().unwrap().capture_cm3_s *= capture_scale;
+            let yields = reactant_yields(&scaled_capture).unwrap().unwrap();
+            let unresolved_well = yields.warnings.iter().any(|warning| {
+                warning.contains("well rate 0->1 is negative") && warning.contains("diagonal-loss-scaled tolerance")
+            });
+            let unresolved_absorption = yields.warnings.iter().any(|warning| {
+                warning.contains("well 0 absorption rate to channel 0 is negative")
+                    && warning.contains("diagonal-loss-scaled tolerance")
+            });
+            let significant_well = yields.warnings.iter().any(|warning| {
+                warning.contains("well rate 0->1 has a significant negative sign")
+            });
+            classifications.push((unresolved_well, unresolved_absorption, significant_well));
+            assert_eq!(scaled_capture.well_to_well_s_inv[0][1], -tiny, "the sign was clamped");
+            assert_eq!(scaled_capture.well_to_bimolecular_s_inv[0][0], -tiny, "the sign was clamped");
+        }
+        assert_eq!(classifications, vec![(true, true, false), (true, true, false)]);
+    }
+
+    #[test]
+    fn yield_normalization_rejects_unresolved_net_reactions_of_either_sign() {
+        let network = reactant_and_product_network();
+        let op = assemble_operator(&network, &conditions(), &final_options()).unwrap();
+        let rates = phenomenological_rate_coefficients(
+            &network,
+            &op,
+            Some(("R", 3.0e-11)),
+            &[],
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+        )
+        .unwrap();
+        let assert_invalid = |candidate: &PhenomenologicalRates, message: &str, chain_computed: bool| {
+            let yields = reactant_yields(candidate).unwrap().unwrap();
+            assert_eq!(yields.diagnostics.status, CseDiagnosticStatus::InvalidRegime);
+            assert!(yields.direct.is_empty() && yields.via_wells.is_empty() && yields.total.is_empty());
+            if chain_computed {
+                assert!(yields.diagnostics.chain_inverse.is_some());
+                assert!(yields.diagnostics.positive_edge_absorption_reachable.is_some());
+                assert!(!yields.prompt_branching.is_empty() && !yields.well_fates.is_empty());
+            } else {
+                assert!(yields.diagnostics.chain_inverse.is_none());
+                assert_eq!(yields.diagnostics.positive_edge_absorption_reachable, None);
+                assert!(yields.prompt_branching.is_empty() && yields.well_fates.is_empty());
+            }
+            assert!(yields.warnings.iter().any(|warning| warning.contains(message)), "{yields:?}");
+        };
+
+        let mut negative_prompt = rates.clone();
+        let reactant = negative_prompt.reactant.as_mut().unwrap();
+        reactant.to_well_cm3_s.fill(0.0);
+        for (nu, rate) in reactant.to_bimolecular_cm3_s.iter_mut().enumerate() {
+            *rate = if rates.bimolecular[nu] == "R" { 0.0 } else { -1.0 };
+        }
+        assert_invalid(&negative_prompt, "net prompt reaction", false);
+
+        let mut negative_eventual = rates.clone();
+        let reactant = negative_eventual.reactant.as_mut().unwrap();
+        reactant.to_well_cm3_s.fill(0.0);
+        reactant.to_well_cm3_s[0] = 1.0;
+        reactant.to_bimolecular_cm3_s.fill(0.0);
+        for row in &mut negative_eventual.well_to_bimolecular_s_inv {
+            row.fill(-1.0);
+        }
+        assert_invalid(&negative_eventual, "eventual net reaction", true);
+
+        // A positive remainder below the declared capture-scaled resolution is just as
+        // unresolved as a negative one; normalizing it would manufacture branching fractions.
+        let mut tiny_positive_prompt = rates.clone();
+        let capture = tiny_positive_prompt.reactant.as_ref().unwrap().capture_cm3_s;
+        let tiny = 1.0e-8 * capture;
+        let own = rates.bimolecular.iter().position(|name| name == "R").unwrap();
+        let other = (0..rates.bimolecular.len()).find(|&nu| nu != own).unwrap();
+        let reactant = tiny_positive_prompt.reactant.as_mut().unwrap();
+        reactant.to_well_cm3_s.fill(0.0);
+        reactant.to_bimolecular_cm3_s.fill(0.0);
+        reactant.to_bimolecular_cm3_s[own] = capture - tiny;
+        reactant.to_bimolecular_cm3_s[other] = tiny;
+        assert_invalid(&tiny_positive_prompt, "unresolved positive", false);
+    }
+
+    #[test]
+    fn free_well_groups_make_reactant_yields_not_evaluated() {
+        let network = reactant_and_product_network();
+        let op = assemble_operator(&network, &conditions(), &final_options()).unwrap();
+        let separate = phenomenological_rate_coefficients(
+            &network,
+            &op,
+            None,
+            &[],
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+        )
+        .unwrap();
+        let none = CseMerging {
+            chemical_eigenvalue_max: 0.5 * separate.chemical_eigenvalues_s_inv[0]
+                / separate.relaxation_eigenvalue_s_inv,
+            criterion: ChemicalSubspaceCriterion::EigenvalueRatio,
+            ..CseMerging::default()
+        };
+        let rates = phenomenological_rate_coefficients(
+            &network,
+            &op,
+            Some(("R", 3.0e-11)),
+            &[],
+            EigenSolver::FullDecomposition,
+            &none,
+        )
+        .unwrap();
+        assert_eq!(rates.reactant.as_ref().unwrap().return_diagnostics.status, CseDiagnosticStatus::NotEvaluated);
+        let yields = reactant_yields(&rates).unwrap().unwrap();
+        assert_eq!(yields.diagnostics.status, CseDiagnosticStatus::NotEvaluated);
+        assert!(yields.prompt_branching.is_empty() && yields.well_fates.is_empty());
+        assert!(yields.direct.is_empty() && yields.via_wells.is_empty() && yields.total.is_empty());
+    }
+
+
+    #[test]
+    fn nonfinite_capture_precedes_not_evaluated_and_zero_well_returns() {
+        let network = reactant_and_product_network();
+        let op = assemble_operator(&network, &conditions(), &final_options()).unwrap();
+        let rates = phenomenological_rate_coefficients(
+            &network,
+            &op,
+            Some(("R", 3.0e-11)),
+            &[],
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+        )
+        .unwrap();
+
+        let mut not_evaluated = rates.clone();
+        {
+            let reactant = not_evaluated.reactant.as_mut().unwrap();
+            reactant.return_diagnostics.status = CseDiagnosticStatus::NotEvaluated;
+            reactant.capture_cm3_s = f64::NAN;
+        }
+        assert!(reactant_yields(&not_evaluated).unwrap().is_err());
+
+        let mut no_wells = rates.clone();
+        no_wells.wells.clear();
+        no_wells.well_to_well_s_inv.clear();
+        no_wells.well_to_bimolecular_s_inv.clear();
+        {
+            let reactant = no_wells.reactant.as_mut().unwrap();
+            reactant.to_well_cm3_s.clear();
+            reactant.return_diagnostics.status = CseDiagnosticStatus::Accepted;
+            reactant.capture_cm3_s = f64::INFINITY;
+        }
+        assert!(reactant_yields(&no_wells).unwrap().is_err());
+    }
+
     // ---- Projection of a prepared distribution (G13 eqs. 13, 14, 24, 37-41) ----
 
     #[test]
@@ -1384,11 +2783,16 @@ pub(crate) mod tests {
         let reactant = zero_net.reactant.as_mut().unwrap();
         reactant.to_well_cm3_s.iter_mut().for_each(|x| *x = 0.0);
         reactant.to_bimolecular_cm3_s.iter_mut().for_each(|x| *x = 0.0);
-        assert!(reactant_yields(&zero_net).unwrap().is_err());
         let mut zero_loss = rates.clone();
         zero_loss.well_to_well_s_inv.iter_mut().flatten().for_each(|x| *x = 0.0);
         zero_loss.well_to_bimolecular_s_inv.iter_mut().flatten().for_each(|x| *x = 0.0);
-        assert!(reactant_yields(&zero_loss).unwrap().is_err());
+        for candidate in [&zero_net, &zero_loss] {
+            let yields = reactant_yields(candidate).unwrap().unwrap();
+            assert_eq!(yields.diagnostics.status, CseDiagnosticStatus::InvalidRegime);
+            assert!(yields.diagnostics.chain_inverse.is_none());
+            assert!(yields.prompt_branching.is_empty() && yields.well_fates.is_empty() && yields.total.is_empty());
+            assert!(!yields.warnings.is_empty());
+        }
 
         let run = ChemicalActivationRun {
             temperatures_kelvin: vec![conditions().temperature_kelvin],

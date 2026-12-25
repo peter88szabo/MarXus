@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: openblas
+            features: ""
+          - name: no-openblas-clean
+            features: "--no-default-features"
+    container:
+      image: ubuntu:24.04
+      # Hard resource envelope: 4 CPUs and 8 GiB RAM, with no additional swap.
+      options: --cpus=4 --memory=8g --memory-swap=8g
+    env:
+      CARGO_BUILD_JOBS: 4
+      CARGO_INCREMENTAL: 0
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+      RAYON_NUM_THREADS: 4
+    steps:
+      - name: Install the pinned toolchain and system packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates curl git pkg-config python3
+          if [[ "${{ matrix.name }}" == "openblas" ]]; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libopenblas-dev
+            dpkg-query -W -f='${Package} ${Version}\n' libopenblas-dev libopenblas0
+          else
+            # This leg must be a clean image, not merely a feature-disabled host build.
+            if ldconfig -p | grep -q libopenblas; then
+              echo "OpenBLAS is present in the no-openblas-clean image" >&2
+              exit 1
+            fi
+          fi
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+            sh -s -- -y --profile minimal --default-toolchain 1.98.0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" -vV
+          "$HOME/.cargo/bin/cargo" -V
+
+      # Git is installed above because the minimal Ubuntu image does not provide it to checkout.
+      - uses: actions/checkout@v4
+
+      - name: Check stored validation evidence
+        shell: bash
+        run: python3 validation/check_validation_evidence.py
+
+      - name: Test all targets with the lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch Cargo.lock
+          cargo test --release --locked ${{ matrix.features }} --all-targets -j 4 -- --test-threads=4
+          git diff --exit-code -- Cargo.lock

@@ -18,7 +18,9 @@ use super::chemical_activation_network::{
     ChannelDestination, ChemicalActivationNetwork, ChemicalActivationOptions, CollisionModel, SteadyState,
 };
 use super::chemical_activation_operator::assemble_operator;
-use super::chemically_significant_eigenvalues::{phenomenological_rate_coefficients_with_sources, CseMerging};
+use super::chemically_significant_eigenvalues::{
+    phenomenological_rate_coefficients_with_sources, CseDiagnosticStatus, CseMerging,
+};
 use super::direct_time_integration::TimeIntegrationSettings;
 use super::prepared_time_integration::{project, Preparation, TransientResult};
 use super::source_profiles::TimeProfile;
@@ -27,6 +29,56 @@ use crate::numeric::integrators::rosenbrock::{integrate, RosenbrockOptions, Stif
 
 /// Default bound on the relative deviation |CSE - direct| / max(|CSE|, |direct|) for the agreement time.
 pub const DEFAULT_CSE_AGREEMENT_TOLERANCE: f64 = 1e-2;
+/// Default bound on max |CSE - direct| / N_in for the agreement time.
+pub const DEFAULT_CSE_ABSOLUTE_AGREEMENT_TOLERANCE: f64 = 1e-8;
+
+fn acceptance_criteria_met(absolute: f64, relative: f64, absolute_tolerance: f64, relative_tolerance: f64) -> bool {
+    absolute <= absolute_tolerance && relative <= relative_tolerance
+}
+
+fn reference_convergence_status(
+    direct_relative: f64,
+    direct_absolute: f64,
+    relative_tolerance: f64,
+    absolute_tolerance: f64,
+    injected_amounts: &[f64],
+) -> CseDiagnosticStatus {
+    // The integrator's absolute tolerance applies to raw state components, whereas the CSE
+    // acceptance criterion is normalized by N_in(t). Compare like with like at every output time.
+    // A zero-injection output has no normalized reference and makes the comparison NotEvaluated.
+    if injected_amounts.is_empty()
+        || injected_amounts.iter().any(|&amount| !amount.is_finite() || amount <= 0.0)
+        || !direct_relative.is_finite()
+        || !direct_absolute.is_finite()
+        || direct_relative <= 0.0
+        || direct_absolute <= 0.0
+    {
+        return CseDiagnosticStatus::NotEvaluated;
+    }
+    if direct_relative < relative_tolerance
+        && injected_amounts
+            .iter()
+            .all(|&amount| direct_absolute / amount < absolute_tolerance)
+    {
+        CseDiagnosticStatus::Accepted
+    } else {
+        CseDiagnosticStatus::NotEvaluated
+    }
+}
+
+fn comparison_status(
+    reference: CseDiagnosticStatus,
+    regime: CseDiagnosticStatus,
+    has_agreement: bool,
+) -> CseDiagnosticStatus {
+    if reference == CseDiagnosticStatus::NotEvaluated || regime == CseDiagnosticStatus::NotEvaluated {
+        CseDiagnosticStatus::NotEvaluated
+    } else if !has_agreement || regime == CseDiagnosticStatus::InvalidRegime {
+        CseDiagnosticStatus::InvalidRegime
+    } else {
+        CseDiagnosticStatus::Accepted
+    }
+}
 
 /// The CSE description of a preparation against the direct time integration, at the output times of the latter.
 #[derive(Debug, Clone)]
@@ -49,8 +101,18 @@ pub struct CseTimeComparison {
     pub relative_deviation: Vec<f64>,
     /// The species or channel with the largest relative deviation.
     pub largest: Vec<String>,
+    /// Whether a normalized comparison exists at each output time (the injected amount is positive).
+    pub evaluated: Vec<bool>,
+    /// Whether both absolute and relative acceptance criteria pass at each evaluated output time.
+    pub accepted: Vec<bool>,
     pub tolerance: f64,
-    /// The first output time from which on every relative deviation is <= `tolerance`; None if there is none.
+    pub absolute_tolerance: f64,
+    /// Overall endorsement of the comparison and of the direct reference convergence.
+    pub status: CseDiagnosticStatus,
+    pub reference_status: CseDiagnosticStatus,
+    pub direct_relative_tolerance: f64,
+    pub direct_absolute_tolerance: f64,
+    /// The first output time from which on every absolute and relative deviation passes; None if there is none.
     pub agreement_time_s: Option<f64>,
     /// sum of the direct yields / N_in at the agreement time (NaN without one).
     pub conversion_at_agreement: f64,
@@ -104,9 +166,8 @@ impl StiffSystem for SpeciesSystem {
     }
 }
 
-/// Propagates the CSE description of `preparation` (one bath segment, final variant) to the output times of `settings`
-/// and compares it with `direct`, the result of `integrate_preparation` for the same preparation, settings and
-/// collision model with `SteadyState::Final`. `solver`: a full decomposition (all eigenpairs).
+/// Propagates the CSE description with the default absolute agreement tolerance. Use
+/// [`compare_cse_with_time_integration_with_tolerances`] to set both acceptance criteria explicitly.
 #[allow(clippy::too_many_arguments)]
 pub fn compare_cse_with_time_integration(
     network: &ChemicalActivationNetwork,
@@ -118,13 +179,134 @@ pub fn compare_cse_with_time_integration(
     direct: &TransientResult,
     tolerance: f64,
 ) -> Result<CseTimeComparison, String> {
+    compare_cse_with_time_integration_with_tolerances(
+        network,
+        collision_model,
+        preparation,
+        settings,
+        solver,
+        merging,
+        direct,
+        tolerance,
+        DEFAULT_CSE_ABSOLUTE_AGREEMENT_TOLERANCE,
+    )
+}
+
+/// Compare CSE and direct time integration with independent relative and normalized-absolute
+/// acceptance criteria. The direct result must have been produced with `settings`; a reference
+/// whose relative tolerance is not tighter, whose raw absolute tolerance divided by any positive
+/// injected amount is not tighter than the normalized absolute criterion, or which has a
+/// zero-injection output is marked `NotEvaluated`, even when the plotted curves agree.
+#[allow(clippy::too_many_arguments)]
+pub fn compare_cse_with_time_integration_with_tolerances(
+    network: &ChemicalActivationNetwork,
+    collision_model: CollisionModel,
+    preparation: &Preparation,
+    settings: &TimeIntegrationSettings,
+    solver: EigenSolver,
+    merging: &CseMerging,
+    direct: &TransientResult,
+    tolerance: f64,
+    absolute_tolerance: f64,
+) -> Result<CseTimeComparison, String> {
+    if !tolerance.is_finite() || tolerance <= 0.0 || !absolute_tolerance.is_finite() || absolute_tolerance <= 0.0 {
+        return Err("CSE comparison in time: relative and absolute acceptance tolerances must be positive and finite.".into());
+    }
+    let times = &settings.times_s;
+    if times.is_empty()
+        || times.iter().any(|&t| !t.is_finite() || t <= 0.0)
+        || times.windows(2).any(|window| window[1] <= window[0])
+    {
+        return Err("CSE comparison in time: the output times must be nonempty, positive, finite, and increasing.".into());
+    }
+    if direct.channels.len() != preparation.channels.len()
+        || direct
+            .channels
+            .iter()
+            .zip(&preparation.channels)
+            .any(|(direct_name, channel)| direct_name != &channel.name)
+    {
+        return Err("CSE comparison in time: the direct result channel names/order do not match the preparation.".into());
+    }
+    let initial_amount = preparation.initial.as_ref().map_or(0.0, |initial| initial.amount);
+    if !initial_amount.is_finite() || initial_amount < 0.0 {
+        return Err(format!("CSE comparison in time: invalid initial amount {initial_amount}."));
+    }
+    for (k, point) in direct.points.iter().enumerate() {
+        if point.well_populations.len() != network.wells.len() {
+            return Err(format!(
+                "CSE comparison in time: direct point {k} has {} well populations, expected {}.",
+                point.well_populations.len(),
+                network.wells.len()
+            ));
+        }
+        if point.exit_yields.len() != direct.exits.len() {
+            return Err(format!(
+                "CSE comparison in time: direct point {k} has {} exit yields, expected {}.",
+                point.exit_yields.len(),
+                direct.exits.len()
+            ));
+        }
+        if point.well_populations.iter().chain(&point.exit_yields).any(|&value| !value.is_finite()) {
+            return Err(format!("CSE comparison in time: direct point {k} has a non-finite population or exit yield."));
+        }
+        if point.injected.len() != preparation.channels.len() {
+            return Err(format!(
+                "CSE comparison in time: direct point {k} has {} injected amounts, expected {}.",
+                point.injected.len(),
+                preparation.channels.len()
+            ));
+        }
+        if point.injected.iter().any(|&amount| !amount.is_finite() || amount < 0.0) {
+            return Err(format!("CSE comparison in time: direct point {k} has an invalid channel injected amount."));
+        }
+        for (channel_index, (&actual, channel)) in point.injected.iter().zip(&preparation.channels).enumerate() {
+            let expected = channel.profile.injected_until(point.time_s);
+            // `observe` computes this metadata with the same pure profile function. Exact equality
+            // rejects a mismatched reference instead of allowing its N_in divisor to be tuned.
+            if actual != expected {
+                return Err(format!(
+                    "CSE comparison in time: direct point {k}, channel {channel_index} has injected amount {actual:.17e}, but the preparation profile gives {expected:.17e} at t = {:.17e} s; use the direct result of the same preparation",
+                    point.time_s
+                ));
+            }
+        }
+    }
+    let injected_amounts: Vec<f64> = direct
+        .points
+        .iter()
+        .enumerate()
+        .map(|(k, point)| {
+            let injected = initial_amount + point.injected.iter().sum::<f64>();
+            if !injected.is_finite() || injected < 0.0 {
+                Err(format!("CSE comparison in time: invalid injected amount {injected} at direct point {k}."))
+            } else {
+                Ok(injected)
+            }
+        })
+        .collect::<Result<_, String>>()?;
+    if direct.relative_tolerance != settings.relative_tolerance
+        || direct.absolute_tolerance != settings.absolute_tolerance
+    {
+        return Err(
+            "CSE comparison in time: the direct result tolerances do not match the supplied integration settings."
+                .into(),
+        );
+    }
     if preparation.bath.len() != 1 {
         return Err("CSE comparison in time: only for a constant bath (one bath segment); the rate coefficients change with T and p.".into());
+    }
+    let expected_bath = &preparation.bath[0];
+    if direct.segments.len() != 1
+        || direct.segments[0].0 != expected_bath.start_s
+        || direct.segments[0].1.temperature_kelvin != expected_bath.conditions.temperature_kelvin
+        || direct.segments[0].1.pressure_torr != expected_bath.conditions.pressure_torr
+    {
+        return Err("CSE comparison in time: the direct result bath segment does not match the preparation.".into());
     }
     if direct.exits.iter().any(|e| e.starts_with("stab(")) {
         return Err("CSE comparison in time: the direct integration must use the final variant (no absorbing barrier).".into());
     }
-    let times = &settings.times_s;
     if direct.points.len() != times.len() || direct.points.iter().zip(times).any(|(p, t)| p.time_s != *t) {
         return Err("CSE comparison in time: the direct result is not at the output times of the settings.".into());
     }
@@ -203,6 +385,13 @@ pub fn compare_cse_with_time_integration(
             cse.push(y.clone());
         }
     }
+    if cse.len() != times.len() {
+        return Err(format!(
+            "CSE comparison in time: internal output mismatch ({} CSE points for {} requested times).",
+            cse.len(),
+            times.len()
+        ));
+    }
 
     // The direct populations per species and yields per bimolecular channel.
     let mut notes: Vec<String> = rates.warnings.iter().map(|w| format!("CSE: {w}")).collect();
@@ -250,7 +439,14 @@ pub fn compare_cse_with_time_integration(
         deviation: Vec::new(),
         relative_deviation: Vec::new(),
         largest: Vec::new(),
+        evaluated: Vec::new(),
+        accepted: Vec::new(),
         tolerance,
+        absolute_tolerance,
+        status: CseDiagnosticStatus::NotEvaluated,
+        reference_status: CseDiagnosticStatus::NotEvaluated,
+        direct_relative_tolerance: direct.relative_tolerance,
+        direct_absolute_tolerance: direct.absolute_tolerance,
         agreement_time_s: None,
         conversion_at_agreement: f64::NAN,
         relaxation_eigenvalue_s_inv: rates.relaxation_eigenvalue_s_inv,
@@ -258,27 +454,47 @@ pub fn compare_cse_with_time_integration(
         notes,
     };
     let mut conversions = Vec::new();
-    for (p, y) in direct.points.iter().zip(&cse) {
+    for ((p, y), &scale) in direct.points.iter().zip(&cse).zip(&injected_amounts) {
         let species: Vec<f64> = groups.iter().map(|g| g.iter().map(|&w| p.well_populations[w]).sum()).collect();
         let mut yields = vec![0.0; m];
         for (x, &nu) in exit_to_channel.iter().enumerate() {
             yields[nu] += p.exit_yields[x];
         }
-        let injected = preparation.initial.as_ref().map_or(0.0, |i| i.amount) + p.injected.iter().sum::<f64>();
-        let scale = if injected > 0.0 { injected } else { f64::NAN };
-        let (mut worst, mut worst_relative, mut name) = (0.0_f64, 0.0, String::new());
-        let pairs = y[..n].iter().zip(&species).zip(&comparison.species).chain(y[n..].iter().zip(&yields).zip(&comparison.bimolecular));
-        for ((c, d), label) in pairs {
-            worst = worst.max((c - d).abs() / scale);
-            let size = c.abs().max(d.abs());
-            if size > 1e-10 * scale {
-                let relative = (c - d).abs() / size;
-                if relative > worst_relative || name.is_empty() {
-                    (worst_relative, name) = (relative, label.clone());
+        let (worst, worst_relative, name, evaluated, accepted, conversion) = if scale == 0.0 {
+            (
+                f64::NAN,
+                f64::NAN,
+                "NotEvaluated: zero injected amount".to_string(),
+                false,
+                false,
+                f64::NAN,
+            )
+        } else {
+            if y.iter().chain(&species).chain(&yields).any(|&value| !value.is_finite()) {
+                return Err("CSE comparison in time: non-finite CSE or direct population/yield.".into());
+            }
+            let (mut worst, mut worst_relative, mut name) = (0.0_f64, 0.0, String::new());
+            let pairs = y[..n].iter().zip(&species).zip(&comparison.species).chain(y[n..].iter().zip(&yields).zip(&comparison.bimolecular));
+            for ((c, d), label) in pairs {
+                worst = worst.max((c - d).abs() / scale);
+                let size = c.abs().max(d.abs());
+                if size > 1e-10 * scale {
+                    let relative = (c - d).abs() / size;
+                    if relative > worst_relative || name.is_empty() {
+                        (worst_relative, name) = (relative, label.clone());
+                    }
                 }
             }
-        }
-        conversions.push(yields.iter().sum::<f64>() / scale);
+            if !worst.is_finite() || !worst_relative.is_finite() {
+                return Err("CSE comparison in time: non-finite deviation.".into());
+            }
+            let accepted = acceptance_criteria_met(worst, worst_relative, absolute_tolerance, tolerance);
+            let conversion = yields.iter().sum::<f64>() / scale;
+            (worst, worst_relative, name, true, accepted, conversion)
+        };
+        comparison.evaluated.push(evaluated);
+        comparison.accepted.push(accepted);
+        conversions.push(conversion);
         comparison.cse_species.push(y[..n].to_vec());
         comparison.cse_yields.push(y[n..].to_vec());
         comparison.direct_species.push(species);
@@ -287,11 +503,59 @@ pub fn compare_cse_with_time_integration(
         comparison.relative_deviation.push(worst_relative);
         comparison.largest.push(name);
     }
-    let first_good = (0..times.len()).rev().take_while(|&k| comparison.relative_deviation[k] <= tolerance).last();
+    let first_good = (0..times.len())
+        .rev()
+        .take_while(|&k| comparison.evaluated[k] && comparison.accepted[k])
+        .last();
     if let Some(k) = first_good {
         comparison.agreement_time_s = Some(times[k]);
         comparison.conversion_at_agreement = conversions[k];
     }
+    comparison.reference_status = reference_convergence_status(
+        direct.relative_tolerance,
+        direct.absolute_tolerance,
+        tolerance,
+        absolute_tolerance,
+        &injected_amounts,
+    );
+    if injected_amounts.iter().any(|&amount| amount == 0.0) {
+        comparison.notes.push(
+            "one or more output times have zero injected amount: their normalized deviations are NotEvaluated, not zero-error agreements".into(),
+        );
+    }
+    if comparison.reference_status == CseDiagnosticStatus::NotEvaluated {
+        if let Some(minimum_injected) = injected_amounts.iter().copied().filter(|&amount| amount > 0.0).reduce(f64::min) {
+            let normalized_direct_absolute = direct.absolute_tolerance / minimum_injected;
+            if direct.relative_tolerance >= tolerance || normalized_direct_absolute >= absolute_tolerance {
+                comparison.notes.push(format!(
+                    "the direct reference is not tighter than the CSE criteria after population scaling: direct relative {:.3e} vs {:.3e}; at the smallest positive injected amount {:.3e}, direct absolute {:.3e} becomes normalized absolute {:.3e}, which must be below {:.3e} (raw direct absolute below {:.3e})",
+                    direct.relative_tolerance,
+                    tolerance,
+                    minimum_injected,
+                    direct.absolute_tolerance,
+                    normalized_direct_absolute,
+                    absolute_tolerance,
+                    absolute_tolerance * minimum_injected
+                ));
+            }
+        } else {
+            comparison.notes.push("no output has a positive injected amount, so no normalized direct reference exists".into());
+        }
+    }
+    let regime_status = rates.numerical_diagnostics.status;
+    if comparison.agreement_time_s.is_none() {
+        comparison.notes.push(
+            "no output time satisfies both the absolute and relative CSE acceptance criteria".into(),
+        );
+    }
+    if regime_status == CseDiagnosticStatus::InvalidRegime {
+        comparison.notes.push("the CSE numerical diagnostics are InvalidRegime".into());
+    }
+    comparison.status = comparison_status(
+        comparison.reference_status,
+        regime_status,
+        comparison.agreement_time_s.is_some(),
+    );
     Ok(comparison)
 }
 
@@ -314,6 +578,201 @@ mod tests {
         let s = settings(times);
         let direct = integrate_preparation(network, MODEL, SteadyState::Final, prep, &s).unwrap();
         compare_cse_with_time_integration(network, MODEL, prep, &s, EigenSolver::FullDecomposition, &CseMerging::default(), &direct, DEFAULT_CSE_AGREEMENT_TOLERANCE).unwrap()
+    }
+
+    #[test]
+    fn acceptance_requires_both_criteria_and_a_tighter_direct_reference() {
+        assert!(acceptance_criteria_met(1.0e-9, 1.0e-3, 1.0e-8, 1.0e-2));
+        assert!(!acceptance_criteria_met(1.0e-7, 1.0e-3, 1.0e-8, 1.0e-2));
+        assert!(!acceptance_criteria_met(1.0e-9, 2.0e-2, 1.0e-8, 1.0e-2));
+        assert_eq!(
+            reference_convergence_status(1.0e-9, 1.0e-18, 1.0e-2, 1.0e-8, &[1.0]),
+            CseDiagnosticStatus::Accepted
+        );
+        assert_eq!(
+            reference_convergence_status(1.0e-2, 1.0e-18, 1.0e-2, 1.0e-8, &[1.0]),
+            CseDiagnosticStatus::NotEvaluated
+        );
+        assert_eq!(
+            reference_convergence_status(1.0e-9, 1.0e-8, 1.0e-2, 1.0e-8, &[1.0]),
+            CseDiagnosticStatus::NotEvaluated
+        );
+        // Raw absolute 1e-9 is not tight for N_in = 1e-6: normalized it is 1e-3.
+        assert_eq!(
+            reference_convergence_status(1.0e-9, 1.0e-9, 1.0e-2, 1.0e-8, &[1.0e-6]),
+            CseDiagnosticStatus::NotEvaluated
+        );
+        assert_eq!(
+            reference_convergence_status(1.0e-9, 1.0e-15, 1.0e-2, 1.0e-8, &[1.0e-6]),
+            CseDiagnosticStatus::Accepted
+        );
+        assert_eq!(
+            reference_convergence_status(1.0e-9, 1.0e-9, 1.0e-2, 1.0e-8, &[1.0, 1.0e-6]),
+            CseDiagnosticStatus::NotEvaluated
+        );
+        assert_eq!(
+            reference_convergence_status(1.0e-9, 1.0e-18, 1.0e-2, 1.0e-8, &[0.0]),
+            CseDiagnosticStatus::NotEvaluated
+        );
+        assert_eq!(
+            comparison_status(CseDiagnosticStatus::Accepted, CseDiagnosticStatus::Accepted, true),
+            CseDiagnosticStatus::Accepted
+        );
+        assert_eq!(
+            comparison_status(CseDiagnosticStatus::Accepted, CseDiagnosticStatus::Accepted, false),
+            CseDiagnosticStatus::InvalidRegime
+        );
+        assert_eq!(
+            comparison_status(CseDiagnosticStatus::NotEvaluated, CseDiagnosticStatus::Accepted, true),
+            CseDiagnosticStatus::NotEvaluated
+        );
+        assert_eq!(
+            comparison_status(CseDiagnosticStatus::Accepted, CseDiagnosticStatus::InvalidRegime, true),
+            CseDiagnosticStatus::InvalidRegime
+        );
+    }
+
+    #[test]
+    fn zero_injection_and_malformed_direct_results_are_not_accepted_or_indexed() {
+        let mut network = two_well_network();
+        network.wells.truncate(1);
+        network.wells[0].channels.retain(|c| matches!(c.destination, ChannelDestination::Products { .. }));
+        let distribution = crate::masterequation::prepared_distributions::thermal(&network, 0, 300.0).unwrap();
+        let prep = Preparation {
+            initial: Some(InitialPopulation { amount: 0.0, distribution }),
+            channels: Vec::new(),
+            bath: vec![BathSegment { start_s: 0.0, conditions: conditions() }],
+        };
+        let s = settings(vec![1.0e-9, 1.0e-6]);
+        let direct = integrate_preparation(&network, MODEL, SteadyState::Final, &prep, &s).unwrap();
+        let comparison = compare_cse_with_time_integration_with_tolerances(
+            &network,
+            MODEL,
+            &prep,
+            &s,
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+            &direct,
+            DEFAULT_CSE_AGREEMENT_TOLERANCE,
+            DEFAULT_CSE_ABSOLUTE_AGREEMENT_TOLERANCE,
+        )
+        .unwrap();
+        assert_eq!(comparison.reference_status, CseDiagnosticStatus::NotEvaluated);
+        assert_eq!(comparison.status, CseDiagnosticStatus::NotEvaluated);
+        assert_eq!(comparison.agreement_time_s, None);
+        assert_eq!(comparison.evaluated, vec![false, false]);
+        assert_eq!(comparison.accepted, vec![false, false]);
+        assert!(comparison.deviation.iter().all(|value| value.is_nan()));
+
+        let mut empty = s.clone();
+        empty.times_s.clear();
+        let error = compare_cse_with_time_integration(
+            &network,
+            MODEL,
+            &prep,
+            &empty,
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+            &direct,
+            DEFAULT_CSE_AGREEMENT_TOLERANCE,
+        )
+        .unwrap_err();
+        assert!(error.contains("nonempty"), "{error}");
+
+        let mut short_populations = direct.clone();
+        short_populations.points[0].well_populations.pop();
+        let error = compare_cse_with_time_integration(
+            &network,
+            MODEL,
+            &prep,
+            &s,
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+            &short_populations,
+            DEFAULT_CSE_AGREEMENT_TOLERANCE,
+        )
+        .unwrap_err();
+        assert!(error.contains("well populations"), "{error}");
+
+        let mut short_exits = direct.clone();
+        short_exits.points[0].exit_yields.pop();
+        let error = compare_cse_with_time_integration(
+            &network,
+            MODEL,
+            &prep,
+            &s,
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+            &short_exits,
+            DEFAULT_CSE_AGREEMENT_TOLERANCE,
+        )
+        .unwrap_err();
+        assert!(error.contains("exit yields"), "{error}");
+    }
+
+    #[test]
+    fn direct_channel_injected_and_bath_metadata_must_match_the_preparation() {
+        let mut network = two_well_network();
+        network.wells.truncate(1);
+        network.wells[0].channels.retain(|c| matches!(c.destination, ChannelDestination::Products { .. }));
+        let distribution = crate::masterequation::prepared_distributions::thermal(&network, 0, 300.0).unwrap();
+        let prep = Preparation {
+            initial: None,
+            channels: vec![SourceChannel {
+                name: "pulse".into(),
+                distribution,
+                profile: TimeProfile::Impulse { time_s: 0.0, amount: 1.0 },
+            }],
+            bath: vec![BathSegment { start_s: 0.0, conditions: conditions() }],
+        };
+        let s = settings(vec![1.0e-9]);
+        let direct = integrate_preparation(&network, MODEL, SteadyState::Final, &prep, &s).unwrap();
+        assert_eq!(direct.points[0].injected, vec![1.0]);
+
+        let mut wrong_names = direct.clone();
+        wrong_names.channels[0] = "another-channel".into();
+        let error = compare_cse_with_time_integration(
+            &network,
+            MODEL,
+            &prep,
+            &s,
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+            &wrong_names,
+            DEFAULT_CSE_AGREEMENT_TOLERANCE,
+        )
+        .unwrap_err();
+        assert!(error.contains("channel names/order"), "{error}");
+
+        let mut wrong_amount = direct.clone();
+        wrong_amount.points[0].injected[0] = 1.0e6;
+        let error = compare_cse_with_time_integration(
+            &network,
+            MODEL,
+            &prep,
+            &s,
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+            &wrong_amount,
+            DEFAULT_CSE_AGREEMENT_TOLERANCE,
+        )
+        .unwrap_err();
+        assert!(error.contains("preparation profile"), "{error}");
+
+        let mut wrong_bath = direct.clone();
+        wrong_bath.segments[0].1.temperature_kelvin += 1.0;
+        let error = compare_cse_with_time_integration(
+            &network,
+            MODEL,
+            &prep,
+            &s,
+            EigenSolver::FullDecomposition,
+            &CseMerging::default(),
+            &wrong_bath,
+            DEFAULT_CSE_AGREEMENT_TOLERANCE,
+        )
+        .unwrap_err();
+        assert!(error.contains("bath segment"), "{error}");
     }
 
     #[test]

@@ -50,6 +50,7 @@ Run with the science environment:  source ~/.venvs/science/bin/activate && pytho
 import csv
 import os
 import re
+import sys
 
 import matplotlib
 
@@ -58,6 +59,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+from output_tables import read_tables  # noqa: E402
+
 STEM = "Gamma-Case2_from_ZZ_allyl+O2_Gamma4-Escape_CCSDT_version-1_2025_09_29_12.7kcal"
 WELLS = ["G2", "G3", "G4", "G6"]
 ENDS = ["R", "P1", "P5", "P7", "ESC"]
@@ -237,24 +241,6 @@ def read_marxus_equilibrium(path):
             fields = line.split()
             out[t][fields[0]] = dict(zip(header, map(float, fields[1:])))
     return out
-
-
-def read_tables(path):
-    """{title: list of row dicts} of a MarXus tables file (--csv FILE writes FILE_tables.csv): blocks "# title",
-    a header "T[K],P[Torr],...", one row per condition; empty fields are missing values (NaN)."""
-    blocks, title, header = {}, None, None
-    for line in open(path):
-        line = line.rstrip("\n")
-        if line.startswith("# "):
-            title, header = line[2:], None
-            blocks[title] = []
-        elif not line.strip() or title is None:
-            continue
-        elif header is None:
-            header = line.split(",")
-        else:
-            blocks[title].append({h: (float(v) if v else np.nan) for h, v in zip(header, line.split(","))})
-    return blocks
 
 
 def write_csv(name, rows):
@@ -453,7 +439,7 @@ write_csv("equilibrium_constants_comparison.csv", equilibrium_rows)
 #    as for MESS above). With G13 eqs. 21 and 25-30 both are sum_lambda p_lambda^(x) p_lambda^(R) / Lambda_lambda
 #    over all eigenpairs, i.e. equal in exact arithmetic, independently of the eigenvalue separation. The
 #    deviation tests the two code paths (banded Cholesky solve vs full eigendecomposition, M^-1 and rate
-#    assembly) against each other, down to the 7 printed digits.
+#    assembly) against each other, down to the 6 printed significant digits (`%.6g`).
 diagnostic = []
 for (t, p), table in sorted(cse.items()):
     c = mess_long_time_shares(table)
@@ -661,7 +647,7 @@ for x, mk, c in [("P5", "o", "C3"), ("ESC", "s", "C0"), ("P1", "^", "C2"), ("P7"
     ax.semilogy(idx, [max(abs(r[f"rel_dev_{x}"]), 1e-12) for r in diagnostic], mk, color=c, mfc="none",
                 label={"P5": "IEPOX + OH (P5)", "ESC": "escape (G4)", "P1": "P1", "P7": "P7 (share ~1e-5)"}[x])
 ax.axhline(5e-7, color="k", lw=0.8, ls="--")
-ax.text(len(idx) - 0.5, 6e-7, "precision of 7 printed digits", ha="right", va="bottom", fontsize=8)
+ax.text(len(idx) - 0.5, 6e-7, "precision of 6 printed significant digits", ha="right", va="bottom", fontsize=8)
 ax.set_xticks(idx)
 ax.set_xticklabels([f"{r['T_K']:.0f}/{r['p_torr']:.0f}" for r in diagnostic], rotation=90, fontsize=7)
 ax.set_xlabel("T (K) / p (Torr)")

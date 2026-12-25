@@ -1,16 +1,19 @@
 # Validation: acetyl + O₂ ⇌ CH₃C(O)OO → products, MarXus versus stored MESMER results
 
-**System** (MESMER 7.1 example "AcetylO2"; data related to Carr et al., J. Phys. Chem. A 115, 1069 (2011)):
+**System** (MESMER example "AcetylO2"; data related to Carr et al., J. Phys. Chem. A 115, 1069 (2011)). The stored runs use MESMER **6.0, 6.1, and 7.1**, identified from their log headers below; this is not a single-version reference.
 - **Wells:** Int1 (acetylperoxy) and Int2 (peroxide isomer).
 - **Source:** the bimolecular reactant acetyl + O₂, associating to Int1 by an inverse Laplace transform (ILT) of k∞(T).
 - **Isomerization:** Int1 ⇌ Int2 through TS1, with Eckart tunneling.
 - **Sinks:** Int1 → ketene + HO₂ (TS2) and Int2 → lactone + OH (TS3).
 - **Bath gas:** He. **Conditions:** 298 K, 200.72 Torr, and 250 K, 37.48 Torr.
 
+**Historical evidence status.** The MarXus revision, dirty-tree state, and toolchain for these stored outputs are **unknown**; they are not a current-tree validation. See [validation evidence and provenance](../../docs/validation_status.md).
+
 **Result:**
-- **Partition functions:** MarXus reproduces MESMER's species model exactly.
-- **Phenomenological rate coefficients:** −2.1 … +1.4% from MESMER's double-double run, wherever both codes resolve them.
-- **The systematic −1 … −2% is MESMER's own grain discretization.** MESMER's canonical rate constants are +1.6 … +2.0% above their exact values; MarXus's are +0.01 … +0.24% (Section 4).
+- **Species input model:** the XML data and their reading agree, but numerical partition functions still differ by energy-cell counting. MESMER `qtot` versus closed forms is within 0.001%; MarXus cell-counted values versus closed forms span −0.3795952 … +0.002656707% (Section 4). These are different comparisons.
+- **QA double-double rate coefficients:** the 20 entries other than unresolved Int1 loss span **−2.14645 … −0.201336%**. Int1 loss (**−29.3615%**) is excluded as unresolved.
+- **Reference context matters:** +1.42235% belongs to Int1 → Int2 in the separate double-precision example, whose Int1 loss is **−68.8187%**, also unresolved. It is not an upper bound for the QA double-double comparison, and ranges from different references are not combined.
+- **The reported systematic −1 … −2% is consistent with MESMER's grain discretization.** MESMER's canonical rate constants are +1.6 … +2.0% above their exact values; MarXus's are +0.01 … +0.24% for the tabulated channels (Section 4).
 
 ## 1. Contents of this directory
 
@@ -28,7 +31,7 @@
 | `marxus_output/<deck>_<method>.{out,csv,_tables.csv,err}` | MarXus reports, machine-readable tables, warnings |
 | `compare_with_mesmer.py` | writes `comparison_table.csv`, `exact_reference.csv` and `plots/*.png` |
 
-All files under `reference_mesmer/` are unchanged copies from the MESMER 7.1 distribution (`examples/AcetylO2`, `MesmerQA/Acetyl O2 association`, `examples/Tunnelling`, `examples/reservoirSink`).
+The reference XML files are unchanged copies from the named MESMER examples (`examples/AcetylO2`, `MesmerQA/Acetyl O2 association`, `examples/Tunnelling`, `examples/reservoirSink`). The **stored output logs** identify different executor versions: `example_AcetylO2/mesmer.log` and `reservoir_sink/mesmer.log` are **7.1**, `qa_double_double/mesmer.log` is **6.1**, and both `tunnelling_zpe_eckart/*.log` files are **6.0**. Comparisons must retain those version and precision labels. The MarXus outputs have no recorded commit/dirty/toolchain provenance, so those fields remain **unknown**.
 
 **To reproduce:**
 
@@ -71,7 +74,7 @@ The collision frequency, πσ²⟨v⟩nΩ\*, is 3.66805·10⁹ s⁻¹ at 298 K a
 
 **Quantities compared.** MarXus CSE against MESMER's Bartis–Widom rate coefficients. MESMER's rates out of acetyl are pseudo-first-order in O₂: k(acetyl → X) = k(R → X)[O₂], with [O₂] = 2.25·10¹⁶ cm⁻³ from `me:excessReactantConc`. "acetyl loss" is the net reaction of R (all formation channels).
 
-**298 K, 200.72 Torr, against MESMER's double-double run:**
+**298 K, 200.72 Torr, against MESMER's double-double run:** The exact CSV deviations for the 20 entries other than Int1 loss span **−2.14645 … −0.201336%**; the table below rounds them. Int1 loss is shown to document its exclusion, not included in that range.
 
 | rate coefficient | MESMER | MarXus | deviation |
 |---|---|---|---|
@@ -117,7 +120,7 @@ The collision frequency, πσ²⟨v⟩nΩ\*, is 3.66805·10⁹ s⁻¹ at 298 K a
 
 For the channels without tunneling, the exact canonical rate constant is k = (k_BT/h)(q‡/q) e^(−ΔE₀/kT).
 
-**Partition functions (MESMER's qtot, 200 and 300 K):** equal to the closed forms within 0.001% for Int1, Int2, TS1, TS2 and TS3, e.g. Int1 at 200 K: 218488 against 218487.4. The XML data and their reading are therefore the same in both codes.
+**Partition functions (MESMER's qtot, 200 and 300 K):** the maximum absolute deviation from the closed forms is **0.0006433121%** (below 0.001%) for Int1, Int2, TS1, TS2 and TS3, e.g. Int1 at 200 K: 218488 against 218487.4. This supports the XML input-model reading; it is not a claim that MarXus's cell-counted partition functions agree to 0.001%.
 
 **MarXus partition functions (2026-10-07), at the temperatures of the decks** (rows q(…) at 298 and 250 K in `exact_reference.csv`; MarXus Q from the report section PARTITION FUNCTIONS AND EQUILIBRIUM CONSTANTS):
 
@@ -129,7 +132,7 @@ For the channels without tunneling, the exact canonical rate constant is k = (k_
 | TS2 (B_R4) | −0.3056% | −0.3330% | −0.3054% |
 | TS3 (B_R3) | +0.0027% | −0.0644% | +0.0024% |
 
-The differences come from the 1 cm⁻¹ cell counting, and these two properties reproduce them to 3·10⁻⁶:
+Across the tabulated 250/298 K species, MarXus/exact spans **−0.3795952 … +0.002656707%**. The differences come from the 1 cm⁻¹ cell counting, and these two properties reproduce them to 3·10⁻⁶:
 - the classical-rotor continuum is counted half a cell high, e^{−Δ/2kT} = 0.99759 at 298 K;
 - the scaled frequencies are rounded to the cells (e.g. TS3 +0.244%, TS2 with its 58 cm⁻¹ mode −0.065%).
 

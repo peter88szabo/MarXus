@@ -31,8 +31,9 @@
 //! Distributions (`Distribution <kind>`): `Thermal` (Well, PreparationTemperature[K]); `Gaussian` (Well, Centre[unit],
 //! Width[unit] = the standard deviation, Representation Density|PerStateWeight); `Tabulated` (Well, File, Representation BinMass|Density|
 //! PerStateWeight, EnergyUnit 1/cm|kcal/mol|kJ/mol, Support Complete|Truncate; file lines "lower upper value");
-//! `SingleEnergy` (Well, Energy[unit]); `ThermalEntrance` (the entrance flux of the deck's Reactant at the bath
-//! temperature); `Mixture` (sub-blocks `Component <weight>` with one distribution each). Every distribution may have
+//! `SingleEnergy` (Well, Energy[unit]); `ThermalEntrance` (the entrance flux of the deck's Reactant at the first
+//! bath-segment temperature, fixed when the preparation is built); `Mixture` (sub-blocks `Component <weight>` with one
+//! distribution each). Every distribution may have
 //! `EnergyReference AboveWellGround|Absolute` (default AboveWellGround: above the ZeroEnergy of the well; Absolute: the
 //! energy scale of the deck) and `Shift[unit]` (a shift of the whole distribution, e.g. by a photon energy).
 //! Profiles (`Profile <kind>`): `Impulse` (Time[s], Amount), `Rectangular` (Start[s], Stop[s], Amount), `Gaussian`
@@ -53,6 +54,7 @@ use super::prepared_distributions::{
 use super::prepared_time_integration::{BathSegment, InitialPopulation, Preparation, SourceChannel};
 use super::source_profiles::TimeProfile;
 use crate::constants::KB_CM;
+use crate::utils::provenance::bytes_sha256;
 
 /// Keywords that open a sub-block of the Preparation block (closed by `End`).
 const BLOCK_KEYWORDS: [&str; 7] = ["Preparation", "InitialPopulation", "Source", "Profile", "Distribution", "Bath", "Component"];
@@ -72,7 +74,8 @@ pub enum DistributionSpec {
         shift_cm1: f64,
     },
     SingleEnergy { well: String, energy_cm1: f64, reference: EnergyReference, shift_cm1: f64 },
-    /// The thermal entrance flux of the deck's Reactant at the bath temperature (PO14 eqs. 7, 9).
+    /// The thermal entrance flux of the deck's Reactant at the first bath-segment temperature (PO14 eqs. 7, 9),
+    /// fixed when the preparation is built rather than recomputed for later bath segments.
     ThermalEntrance,
     Mixture(Vec<(f64, DistributionSpec)>),
 }
@@ -97,7 +100,14 @@ pub struct BathSegmentSpec {
     pub pressure_torr: f64,
 }
 
-/// The Preparation block of a deck.
+/// An auxiliary preparation input and the hash of the exact bytes read for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputFileProvenance {
+    pub path: String,
+    pub sha256: Option<String>,
+}
+
+/// The Preparation block of a deck. Kept source-compatible with the original three-field public struct.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PreparationSpec {
     pub initial: Option<InitialSpec>,
@@ -273,7 +283,11 @@ fn reference(b: &Block) -> Result<EnergyReference, String> {
     }
 }
 
-fn distribution(b: &Block, base: Option<&Path>) -> Result<DistributionSpec, String> {
+fn distribution(
+    b: &Block,
+    base: Option<&Path>,
+    input_files: &mut Vec<InputFileProvenance>,
+) -> Result<DistributionSpec, String> {
     let common = ["Well", "EnergyReference", "Shift"];
     let shift = b.energy("Shift")?.unwrap_or(0.0);
     let with = |extra: &[&'static str]| -> Vec<&'static str> { common.iter().chain(extra).copied().collect() };
@@ -299,7 +313,8 @@ fn distribution(b: &Block, base: Option<&Path>) -> Result<DistributionSpec, Stri
             let factor = energy_to_cm1(1.0, &unit)?;
             let file = b.required("File")?;
             let path = base.map_or_else(|| Path::new(&file).to_path_buf(), |d| d.join(&file));
-            let (bins_cm1, values) = read_distribution_file(&path, factor)?;
+            let (bins_cm1, values, input) = read_distribution_file_with_provenance(&path, factor)?;
+            input_files.push(input);
             let support = match b.value("Support")? {
                 None => Support::Complete,
                 Some(v) => keyword_of(&v, &[("Complete", Support::Complete), ("Truncate", Support::Truncate)], "Support")?,
@@ -328,7 +343,7 @@ fn distribution(b: &Block, base: Option<&Path>) -> Result<DistributionSpec, Stri
             for c in b.children_named("Component") {
                 c.only(&[], &["Distribution"])?;
                 let weight = parse_f64(c.args.first().ok_or_else(|| "`Component` needs its weight, e.g. `Component 0.3`.".to_string())?)?;
-                components.push((weight, distribution(c.single_child("Distribution")?, base)?));
+                components.push((weight, distribution(c.single_child("Distribution")?, base, input_files)?));
             }
             if components.is_empty() {
                 return Err("`Distribution Mixture` needs `Component <weight>` blocks.".into());
@@ -341,7 +356,11 @@ fn distribution(b: &Block, base: Option<&Path>) -> Result<DistributionSpec, Stri
     }
 }
 
-fn profile(b: &Block, base: Option<&Path>) -> Result<TimeProfile, String> {
+fn profile(
+    b: &Block,
+    base: Option<&Path>,
+    input_files: &mut Vec<InputFileProvenance>,
+) -> Result<TimeProfile, String> {
     let p = match b.kind()? {
         "Impulse" => {
             b.only(&["Time", "Amount"], &[])?;
@@ -371,11 +390,18 @@ fn profile(b: &Block, base: Option<&Path>) -> Result<TimeProfile, String> {
         "Tabulated" => {
             b.only(&["File"], &[])?;
             let file = b.required("File")?;
-            read_profile_file(&base.map_or_else(|| Path::new(&file).to_path_buf(), |d| d.join(&file)))?
+            let path = base.map_or_else(|| Path::new(&file).to_path_buf(), |d| d.join(&file));
+            let (profile, input) = read_profile_file_with_provenance(&path)?;
+            input_files.push(input);
+            profile
         }
         "Train" => {
             b.only(&[], &["Profile"])?;
-            TimeProfile::Train(b.children_named("Profile").into_iter().map(|c| profile(c, base)).collect::<Result<_, _>>()?)
+            let mut profiles = Vec::new();
+            for child in b.children_named("Profile") {
+                profiles.push(profile(child, base, input_files)?);
+            }
+            TimeProfile::Train(profiles)
         }
         other => {
             return Err(format!("`Profile {other}`: unknown kind (Impulse, Rectangular, Gaussian, Feed, PrecursorDecay, Tabulated, Train)."))
@@ -397,26 +423,47 @@ fn pressure_torr(tokens: &[String], k: usize) -> Result<f64, String> {
 }
 
 /// Interprets a Preparation block (as returned by `collect_preparation_block`); relative file names are read from the
-/// current directory (`parse_preparation_in`: from a given directory).
+/// current directory. This original API discards auxiliary provenance and preserves `PreparationSpec` equality semantics.
 pub fn parse_preparation(lines: &[String]) -> Result<PreparationSpec, String> {
-    parse_preparation_in(lines, None)
+    let (spec, _) = parse_preparation_with_provenance(lines)?;
+    Ok(spec)
 }
 
-/// `parse_preparation` with files relative to `base`.
+/// `parse_preparation` that also returns external input paths and hashes of the exact bytes parsed.
+pub fn parse_preparation_with_provenance(
+    lines: &[String],
+) -> Result<(PreparationSpec, Vec<InputFileProvenance>), String> {
+    parse_preparation_in_with_provenance(lines, None)
+}
+
+/// Original `parse_preparation` with files relative to `base`; auxiliary provenance is discarded.
 pub fn parse_preparation_in(lines: &[String], base: Option<&Path>) -> Result<PreparationSpec, String> {
+    let (spec, _) = parse_preparation_in_with_provenance(lines, base)?;
+    Ok(spec)
+}
+
+/// `parse_preparation_in` that also returns external input paths and hashes of the exact bytes parsed.
+pub fn parse_preparation_in_with_provenance(
+    lines: &[String],
+    base: Option<&Path>,
+) -> Result<(PreparationSpec, Vec<InputFileProvenance>), String> {
     let root = tree(lines)?;
     if root.keyword != "Preparation" {
         return Err("A Preparation block must start with `Preparation`.".into());
     }
     root.only(&[], &["InitialPopulation", "Source", "Bath"])?;
     let mut spec = PreparationSpec::default();
+    let mut input_files = Vec::new();
     let initial = root.children_named("InitialPopulation");
     if initial.len() > 1 {
         return Err("Preparation: more than one InitialPopulation block.".into());
     }
     if let Some(b) = initial.first() {
         b.only(&["Amount"], &["Distribution"])?;
-        spec.initial = Some(InitialSpec { amount: b.number("Amount")?.unwrap_or(1.0), distribution: distribution(b.single_child("Distribution")?, base)? });
+        spec.initial = Some(InitialSpec {
+            amount: b.number("Amount")?.unwrap_or(1.0),
+            distribution: distribution(b.single_child("Distribution")?, base, &mut input_files)?,
+        });
     }
     for b in root.children_named("Source") {
         b.only(&[], &["Profile", "Distribution"])?;
@@ -424,7 +471,9 @@ pub fn parse_preparation_in(lines: &[String], base: Option<&Path>) -> Result<Pre
         if spec.sources.iter().any(|s| s.name == name) {
             return Err(format!("Preparation: two sources named `{name}`."));
         }
-        spec.sources.push(SourceSpec { name, profile: profile(b.single_child("Profile")?, base)?, distribution: distribution(b.single_child("Distribution")?, base)? });
+        let source_profile = profile(b.single_child("Profile")?, base, &mut input_files)?;
+        let source_distribution = distribution(b.single_child("Distribution")?, base, &mut input_files)?;
+        spec.sources.push(SourceSpec { name, profile: source_profile, distribution: source_distribution });
     }
     let baths = root.children_named("Bath");
     if baths.len() > 1 {
@@ -450,7 +499,7 @@ pub fn parse_preparation_in(lines: &[String], base: Option<&Path>) -> Result<Pre
     if spec.initial.is_none() && spec.sources.is_empty() {
         return Err("Preparation: neither an InitialPopulation nor a Source is given.".into());
     }
-    Ok(spec)
+    Ok((spec, input_files))
 }
 
 /// The library preparation (`prepared_time_integration::Preparation`) of `spec` on the network of `model` (built
@@ -487,6 +536,28 @@ pub fn preparation_from_deck(
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(Preparation { initial, channels, bath })
+}
+
+/// Build a preparation for a steady-state/CSE calculation in the deck's constant `conditions`.
+/// Any bath history is deliberately ignored for both the operator conditions and temperature-dependent
+/// source distributions (notably `ThermalEntrance`). TimeIntegration continues to use `preparation_from_deck`
+/// and follows the full history. The input spec is not modified.
+pub fn preparation_from_deck_in_constant_bath(
+    spec: &PreparationSpec,
+    deck: &MessDeck,
+    model: &MessChemicalActivationModel,
+    conditions: &Conditions,
+) -> Result<Preparation, String> {
+    let mut constant = spec.clone();
+    constant.bath = None;
+    preparation_from_deck(&constant, deck, model, conditions)
+}
+
+/// Temperature label for human-readable source metadata. This rounds only the display text; the
+/// distribution itself is always constructed from the original `kt_cm1` without rounding.
+fn source_temperature_label(kt_cm1: f64) -> String {
+    let text = format!("{:.6}", kt_cm1 / KB_CM);
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// One distribution of the deck on the grid of the network.
@@ -537,7 +608,14 @@ pub fn build_distribution(spec: &DistributionSpec, deck: &MessDeck, model: &Mess
                 return Err("Distribution ThermalEntrance: the deck has no Reactant with channels into the wells.".into());
             }
             let mass = thermal_entrance_source(network, &model.entrance_channels, kt_cm1)?;
-            Ok(GrainDistribution { mass, lost_fraction: 0.0, description: "thermal entrance flux of the Reactant".into() })
+            Ok(GrainDistribution {
+                mass,
+                lost_fraction: 0.0,
+                description: format!(
+                    "thermal entrance flux of the Reactant (source distribution constructed at {} K)",
+                    source_temperature_label(kt_cm1)
+                ),
+            })
         }
         DistributionSpec::Mixture(components) => {
             let built = components.iter().map(|(a, c)| Ok((*a, build_distribution(c, deck, model, kt_cm1)?))).collect::<Result<Vec<_>, String>>()?;
@@ -553,7 +631,20 @@ fn numbers_of(line: &str) -> Result<Vec<f64>, String> {
 /// A distribution file: lines "lower upper value" (whitespace or commas; `#` comments), energies multiplied by
 /// `energy_factor` (to cm-1).
 pub fn read_distribution_file(path: &Path, energy_factor: f64) -> Result<(Vec<(f64, f64)>, Vec<f64>), String> {
+    let (bins, values, _) = read_distribution_file_with_provenance(path, energy_factor)?;
+    Ok((bins, values))
+}
+
+/// The distribution-file reader that also records the hash of the exact text parsed.
+pub fn read_distribution_file_with_provenance(
+    path: &Path,
+    energy_factor: f64,
+) -> Result<(Vec<(f64, f64)>, Vec<f64>, InputFileProvenance), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("Distribution file {}: {e}", path.display()))?;
+    let input = InputFileProvenance {
+        path: path.display().to_string(),
+        sha256: bytes_sha256(text.as_bytes()),
+    };
     let (mut bins, mut values) = (Vec::new(), Vec::new());
     for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
         let x = numbers_of(line).map_err(|e| format!("Distribution file {}: {e}", path.display()))?;
@@ -563,12 +654,22 @@ pub fn read_distribution_file(path: &Path, energy_factor: f64) -> Result<(Vec<(f
         bins.push((x[0] * energy_factor, x[1] * energy_factor));
         values.push(x[2]);
     }
-    Ok((bins, values))
+    Ok((bins, values, input))
 }
 
 /// A rate file: lines "time rate" (s, 1/s).
 pub fn read_profile_file(path: &Path) -> Result<TimeProfile, String> {
+    let (profile, _) = read_profile_file_with_provenance(path)?;
+    Ok(profile)
+}
+
+/// The profile-file reader that also records the hash of the exact text parsed.
+pub fn read_profile_file_with_provenance(path: &Path) -> Result<(TimeProfile, InputFileProvenance), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("Profile file {}: {e}", path.display()))?;
+    let input = InputFileProvenance {
+        path: path.display().to_string(),
+        sha256: bytes_sha256(text.as_bytes()),
+    };
     let (mut times_s, mut rates) = (Vec::new(), Vec::new());
     for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
         let x = numbers_of(line).map_err(|e| format!("Profile file {}: {e}", path.display()))?;
@@ -580,7 +681,7 @@ pub fn read_profile_file(path: &Path) -> Result<TimeProfile, String> {
     }
     let p = TimeProfile::Tabulated { times_s, rates };
     p.validate()?;
-    Ok(p)
+    Ok((p, input))
 }
 
 #[cfg(test)]
@@ -709,15 +810,66 @@ End
     }
 
     #[test]
-    fn tabulated_files_are_read_with_comments_and_units() {
+    fn original_spec_literal_and_parser_api_remain_source_compatible() {
+        // This exhaustive literal is the downstream compatibility regression for the original public struct.
+        let legacy = PreparationSpec {
+            initial: None,
+            sources: Vec::new(),
+            bath: None,
+        };
+        assert_eq!(legacy, PreparationSpec::default());
+
+        let lines = block_lines(BLOCK);
+        let start = lines.iter().position(|line| line.trim() == "Preparation").unwrap();
+        let (block, _) = collect_preparation_block(&lines, start).unwrap();
+        let parsed = parse_preparation(&block).unwrap();
+        assert!(parsed.initial.is_some());
+        assert_eq!(parsed.sources.len(), 2);
+    }
+
+    #[test]
+    fn tabulated_files_are_read_with_comments_units_and_provenance() {
         let dir = std::env::temp_dir().join(format!("marxus_preparation_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("dist.dat"), "# lower upper value\n0 1 0.5\n1, 2, 1.5\n").unwrap();
-        std::fs::write(dir.join("rate.dat"), "# t R\n0 0\n1e-6 2\n2e-6 0\n").unwrap();
+        let distribution_text = "# lower upper value\n0 1 0.5\n1, 2, 1.5\n";
+        let profile_text = "# t R\n0 0\n1e-6 2\n2e-6 0\n";
+        std::fs::write(dir.join("dist.dat"), distribution_text).unwrap();
+        std::fs::write(dir.join("rate.dat"), profile_text).unwrap();
         let (bins, values) = read_distribution_file(&dir.join("dist.dat"), 1.0 / crate::constants::CM1_TO_KCAL).unwrap();
         assert_eq!(values, vec![0.5, 1.5]);
         assert!((bins[1].1 - 2.0 / crate::constants::CM1_TO_KCAL).abs() < 1e-9);
         assert_eq!(read_profile_file(&dir.join("rate.dat")).unwrap(), TimeProfile::Tabulated { times_s: vec![0.0, 1e-6, 2e-6], rates: vec![0.0, 2.0, 0.0] });
+
+        let preparation = "Preparation
+  InitialPopulation
+    Distribution Mixture
+      Component 1
+        Distribution Tabulated
+          Well W1
+          File dist.dat
+        End
+      End
+    End
+  End
+  Source s
+    Profile Train
+      Profile Tabulated
+        File rate.dat
+      End
+    End
+    Distribution SingleEnergy
+      Well W1
+      Energy[1/cm] 1000
+    End
+  End
+End";
+        let (spec, input_files) = parse_preparation_in_with_provenance(&block_lines(preparation), Some(&dir)).unwrap();
+        assert!(spec.initial.is_some());
+        assert_eq!(input_files.len(), 2, "{input_files:#?}");
+        assert_eq!(input_files[0].path, dir.join("dist.dat").display().to_string());
+        assert_eq!(input_files[0].sha256, bytes_sha256(distribution_text.as_bytes()));
+        assert_eq!(input_files[1].path, dir.join("rate.dat").display().to_string());
+        assert_eq!(input_files[1].sha256, bytes_sha256(profile_text.as_bytes()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

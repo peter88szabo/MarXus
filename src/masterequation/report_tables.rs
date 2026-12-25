@@ -220,31 +220,44 @@ pub fn write_groups_csv<W: Write>(
     groups: &[QuantityGroup],
 ) -> std::io::Result<()> {
     for group in groups {
-        writeln!(out, "# {}", group.title)?;
-        let names: Vec<String> = group
-            .quantities
-            .iter()
-            .map(|q| q.name.replace(',', ";"))
-            .collect();
-        writeln!(out, "T[K],P[Torr],{}", names.join(","))?;
-        for (t, &temperature) in temperatures.iter().enumerate() {
-            for (p, &pressure) in pressures.iter().enumerate() {
-                let values: Vec<String> = group
-                    .quantities
-                    .iter()
-                    .map(|q| q.values[t][p].map_or_else(String::new, |v| format!("{v:.6e}")))
-                    .collect();
-                writeln!(
-                    out,
-                    "{},{},{}",
-                    condition_label(temperature),
-                    condition_label(pressure),
-                    values.join(",")
-                )?;
-            }
-        }
-        writeln!(out)?;
+        write_group_csv(out, temperatures, pressures, group, &group.title)?;
     }
+    Ok(())
+}
+
+/// Write one group with exactly the same representation as `write_groups_csv`. Streaming callers can
+/// release each group after this returns instead of retaining every condition's tables until the end.
+pub fn write_group_csv<W: Write>(
+    out: &mut W,
+    temperatures: &[f64],
+    pressures: &[f64],
+    group: &QuantityGroup,
+    title: &str,
+) -> std::io::Result<()> {
+    writeln!(out, "# {title}")?;
+    let names: Vec<String> = group
+        .quantities
+        .iter()
+        .map(|q| q.name.replace(',', ";"))
+        .collect();
+    writeln!(out, "T[K],P[Torr],{}", names.join(","))?;
+    for (t, &temperature) in temperatures.iter().enumerate() {
+        for (p, &pressure) in pressures.iter().enumerate() {
+            let values: Vec<String> = group
+                .quantities
+                .iter()
+                .map(|q| q.values[t][p].map_or_else(String::new, |v| format!("{v:.6e}")))
+                .collect();
+            writeln!(
+                out,
+                "{},{},{}",
+                condition_label(temperature),
+                condition_label(pressure),
+                values.join(",")
+            )?;
+        }
+    }
+    writeln!(out)?;
     Ok(())
 }
 
@@ -406,6 +419,21 @@ mod tests {
         assert_eq!(lines[2], "300,10,0.000000e0,1.000000e-1");
         // Missing condition (t = 1, p = 0): empty fields.
         assert_eq!(lines[5], "400,10,,");
+    }
+
+    #[test]
+    fn single_group_csv_writer_matches_the_slice_wrapper() {
+        let groups = vec![group(2), group(1)];
+        let combined = text(|out| {
+            write_groups_csv(out, &[300.0, 400.0], &[10.0, 100.0, 760.0], &groups)
+        });
+        let streamed = text(|out| {
+            for group in &groups {
+                write_group_csv(out, &[300.0, 400.0], &[10.0, 100.0, 760.0], group, &group.title)?;
+            }
+            Ok(())
+        });
+        assert_eq!(combined, streamed);
     }
 
     #[test]

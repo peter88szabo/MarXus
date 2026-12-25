@@ -60,7 +60,8 @@ pub struct SolutionSettings {
     /// `AbsorbingBarrierBelowThreshold[kT]` (`--barrier-kt`): absorbing barrier of SteadyStateAbsorbingBarrier,
     /// in k_BT below the lowest threshold of each well.
     pub absorbing_barrier_kt: Option<f64>,
-    /// `EigenSolver` (`--eigen-solver`): thermal eigenpair of SteadyStateOlzmann, or all eigenpairs for CSE.
+    /// `EigenSolver` (`--eigen-solver`): thermal eigenpair of SteadyStateOlzmann, or all eigenpairs for CSE
+    /// and the CompareWithCse time reference.
     pub eigen_solver: Option<EigenSolver>,
     /// `SumRuleTolerance` (`--sum-rule-tolerance`): relative deviation |lambda_1 - k_uni| / k_uni above which
     /// a warning is given (SteadyStateOlzmann).
@@ -311,6 +312,15 @@ impl SolutionSettings {
         let barrier = method == SolutionMethod::SteadyStateAbsorbingBarrier;
         let cse = method == SolutionMethod::ChemicallySignificantEigenvalues;
         let time = method == SolutionMethod::TimeIntegration;
+        if time
+            && self.cse_comparison_tolerance.is_some()
+            && self.eigen_solver == Some(EigenSolver::InverseIteration)
+        {
+            return Err(format!(
+                "CompareWithCse needs a full decomposition (all eigenpairs), which inverse iteration does not \
+                 give: set {EIGEN_SOLVER} to Lapack or FullDecomposition."
+            ));
+        }
         note(
             ABSORBING_BARRIER,
             !barrier && self.absorbing_barrier_kt.is_some(),
@@ -318,8 +328,9 @@ impl SolutionSettings {
         );
         note(
             EIGEN_SOLVER,
-            !(olzmann || cse) && self.eigen_solver.is_some(),
-            "SteadyStateOlzmann and CSE",
+            !(olzmann || cse || (time && self.cse_comparison_tolerance.is_some()))
+                && self.eigen_solver.is_some(),
+            "SteadyStateOlzmann, CSE, and CompareWithCse",
         );
         note(
             "ChemicalSubspaceCriterion",
@@ -519,6 +530,35 @@ mod tests {
         );
         let inverse = SolutionSettings { eigen_solver: Some(EigenSolver::InverseIteration), ..cse };
         assert!(inverse.resolve().unwrap_err().contains("full decomposition"));
+    }
+
+    #[cfg(not(feature = "openblas"))]
+    #[test]
+    fn no_openblas_cse_default_fails_and_explicit_native_full_decomposition_succeeds() {
+        use crate::masterequation::chemical_activation_eigen::full_decomposition;
+
+        let cse = with(SolutionMethod::ChemicallySignificantEigenvalues);
+        let default_solver = match cse.resolve().unwrap().solution {
+            Solution::ChemicallySignificantEigenvalues { eigen_solver } => eigen_solver,
+            other => panic!("expected CSE, got {other:?}"),
+        };
+        let dense = vec![vec![2.0, 1.0], vec![1.0, 2.0]];
+        let error = full_decomposition(&dense, default_solver).unwrap_err();
+        assert!(error.contains("openblas"), "{error}");
+
+        let explicit = SolutionSettings {
+            eigen_solver: Some(EigenSolver::FullDecomposition),
+            ..cse
+        };
+        let native_solver = match explicit.resolve().unwrap().solution {
+            Solution::ChemicallySignificantEigenvalues { eigen_solver } => eigen_solver,
+            other => panic!("expected CSE, got {other:?}"),
+        };
+        let (values, vectors) = full_decomposition(&dense, native_solver).unwrap();
+        assert_eq!(values.len(), 2);
+        assert_eq!(vectors.len(), 2);
+        assert!((values[0] - 1.0).abs() < 1.0e-12, "{values:?}");
+        assert!((values[1] - 3.0).abs() < 1.0e-12, "{values:?}");
     }
 
     #[test]
@@ -730,6 +770,43 @@ mod tests {
             ..with(SolutionMethod::SteadyStateOlzmann)
         };
         assert_eq!(olzmann.resolve().unwrap().unused_settings.len(), 2);
+    }
+
+    #[test]
+    fn cse_comparison_requires_a_full_solver_and_counts_it_as_used() {
+        let comparison = SolutionSettings {
+            eigen_solver: Some(EigenSolver::FullDecomposition),
+            cse_comparison_tolerance: Some(1.0e-3),
+            ..with(SolutionMethod::TimeIntegration)
+        };
+        let resolved = comparison.resolve().unwrap();
+        assert!(
+            !resolved.unused_settings.iter().any(|note| note.contains("EigenSolver")),
+            "{:?}",
+            resolved.unused_settings
+        );
+
+        let without_comparison = SolutionSettings {
+            eigen_solver: Some(EigenSolver::FullDecomposition),
+            ..with(SolutionMethod::TimeIntegration)
+        };
+        assert!(
+            without_comparison
+                .resolve()
+                .unwrap()
+                .unused_settings
+                .iter()
+                .any(|note| note.contains("EigenSolver"))
+        );
+
+        let inverse = SolutionSettings {
+            eigen_solver: Some(EigenSolver::InverseIteration),
+            cse_comparison_tolerance: Some(1.0e-3),
+            ..with(SolutionMethod::TimeIntegration)
+        };
+        let error = inverse.resolve().unwrap_err();
+        assert!(error.contains("CompareWithCse needs a full decomposition"), "{error}");
+        assert!(error.contains("Lapack or FullDecomposition"), "{error}");
     }
 
     #[test]

@@ -22,7 +22,10 @@
 //! well's bottom; on the common (absolute) energy scale it lies at (i + offset) dE with an integer
 //! offset per well, so that grains of different wells at the same absolute energy coincide exactly.
 
+use crate::constants::H_PLANCK_CM;
+
 use super::collisional_relaxation::CollisionIntegral;
+use super::energy_graining::{average_over_grains, FineCellData};
 use super::fragment_partition::{ExcessPartner, FragmentKernel};
 
 /// Temperature dependence of the mean energy transferred in deactivating collisions,
@@ -79,7 +82,9 @@ pub struct Channel {
     /// absorbing barrier of the intermediate steady state refers to the classical threshold. None: the
     /// threshold is the first grain with k > 0.
     pub threshold_grain: Option<usize>,
-    /// k(E_i) in s-1 for every grain i of the well (zero below the threshold).
+    /// Legacy/grain-averaged k(E_i) in s-1 for every grain (zero below the threshold). These rates are
+    /// used directly without fine-cell data and validated against the retained cell sums otherwise;
+    /// operator assembly then uses the matching temperature-dependent effective rates.
     pub rate_constant_s_inv: Vec<f64>,
 }
 
@@ -91,6 +96,13 @@ pub struct Well {
     pub bottom_offset_grains: isize,
     /// Density of states rho(E_i) in states per cm-1 for every grain i of the well.
     pub density_of_states: Vec<f64>,
+    /// Fine cells retained for summed grain Boltzmann weights. None selects the legacy
+    /// grain-center approximation, which is also used for manually constructed networks.
+    pub fine_cell_density: Option<FineCellData>,
+    /// Fine-cell transition-state sums aligned with `channels`. Empty is the legacy shorthand for
+    /// all None; a fine-cell density requires one Some entry per channel so rates and weights use
+    /// the same thermal convention.
+    pub fine_cell_channel_sums: Vec<Option<FineCellData>>,
     pub channels: Vec<Channel>,
     pub lennard_jones: LennardJonesPair,
     pub energy_transfer: EnergyTransferParameters,
@@ -122,6 +134,65 @@ pub struct ChemicalActivationNetwork {
     pub wells: Vec<Well>,
 }
 
+fn validate_fine_average(fine: &FineCellData, expected: &[f64], what: &str) -> Result<(), String> {
+    let last_index = isize::try_from(expected.len() - 1)
+        .map_err(|_| format!("{what}: too many grains for the supported index range."))?;
+    let last_grain = fine
+        .first_grain
+        .checked_add(last_index)
+        .ok_or_else(|| format!("{what}: grain-index overflow."))?;
+    let actual = average_over_grains(
+        &fine.grid,
+        &fine.values,
+        fine.first_cell,
+        fine.first_grain,
+        last_grain,
+    )?;
+    for (grain, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+        let scale = actual.abs().max(expected.abs());
+        let deviation = (actual - expected).abs();
+        if !deviation.is_finite() || deviation > 1.0e-8 * scale {
+            return Err(format!(
+                "{what}: fine-cell and grain averages differ at grain {grain} ({actual:e} vs {expected:e})."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Return the fine-cell transition-state sum only when it uses exactly the density's grid.
+/// Different first cells are valid for threshold-limited channels; different cell widths,
+/// cells per grain, or first grains would make `F_g k_g = Phi_g` compare different cells.
+fn validated_fine_channel<'a>(
+    well: &'a Well,
+    channel_index: usize,
+    channel: &Channel,
+) -> Result<Option<&'a FineCellData>, String> {
+    let fine = well.fine_cell_channel_sums.get(channel_index).and_then(Option::as_ref);
+    match (&well.fine_cell_density, fine) {
+        (Some(density), Some(fine)) => {
+            if fine.grid != density.grid {
+                return Err(format!(
+ "Well '{}', channel '{}': fine-cell density and transition-state grids differ; both must use the same cell width and cells per grain.",
+                    well.name, channel.name
+                ));
+            }
+            if density.first_grain != well.bottom_offset_grains || fine.first_grain != well.bottom_offset_grains {
+                return Err(format!(
+                    "Well '{}', channel '{}': fine-cell first grains must equal the well bottom offset {}.",
+                    well.name, channel.name, well.bottom_offset_grains
+                ));
+            }
+            Ok(Some(fine))
+        }
+        (None, None) => Ok(None),
+        _ => Err(format!(
+            "Well '{}', channel '{}': fine-cell densities and transition-state sums must be supplied together.",
+            well.name, channel.name
+        )),
+    }
+}
+
 impl ChemicalActivationNetwork {
     /// Absolute energy (common scale) of grain `grain` of well `well`, cm-1.
     pub fn absolute_energy_cm1(&self, well: usize, grain: usize) -> f64 {
@@ -132,6 +203,192 @@ impl ChemicalActivationNetwork {
     /// beyond the grid of `to`; the caller decides what that means).
     pub fn aligned_grain(&self, from: usize, grain: usize, to: usize) -> i128 {
         grain as i128 + self.wells[from].bottom_offset_grains as i128 - self.wells[to].bottom_offset_grains as i128
+    }
+
+    /// Log Boltzmann weights of every grain of one well on the absolute energy scale.
+    /// Fine-cell sums are used when retained; otherwise this is the legacy grain-center approximation.
+    pub fn log_grain_boltzmann_weights(&self, well_index: usize, kt_cm1: f64) -> Result<Vec<f64>, String> {
+        if !kt_cm1.is_finite() || kt_cm1 <= 0.0 {
+            return Err("Boltzmann weights: kT must be positive and finite.".into());
+        }
+        let well = self
+            .wells
+            .get(well_index)
+            .ok_or_else(|| format!("Boltzmann weights: well {well_index} does not exist."))?;
+        if let Some(fine) = &well.fine_cell_density {
+            if fine.first_grain != well.bottom_offset_grains {
+                return Err(format!(
+                    "Well '{}': fine-cell first grain {} differs from bottom offset {}.",
+                    well.name, fine.first_grain, well.bottom_offset_grains
+                ));
+            }
+            return fine
+                .log_grain_weights(well.grain_count(), kt_cm1)
+                .map_err(|e| format!("Well '{}': {e}", well.name));
+        }
+        (0..well.grain_count())
+            .map(|grain| {
+                let rho = well.density_of_states[grain];
+                if !rho.is_finite() || rho <= 0.0 {
+                    return Err(format!("Well '{}': invalid density at grain {grain}.", well.name));
+                }
+                let log_weight = rho.ln() - self.absolute_energy_cm1(well_index, grain) / kt_cm1;
+                if !log_weight.is_finite() {
+                    return Err(format!("Well '{}': non-finite Boltzmann weight at grain {grain}.", well.name));
+                }
+                Ok(log_weight)
+            })
+            .collect()
+    }
+
+    /// Temperature-dependent rate coefficients of one channel. With fine-cell data,
+    /// `k_g(T) = sum_c W_c exp(-E_c/kT) / (h sum_c rho_c exp(-E_c/kT))`; the common
+    /// grain-cell factor cancels. Without fine-cell data this returns the legacy grain rates.
+    pub fn channel_rate_constants(
+        &self,
+        well_index: usize,
+        channel_index: usize,
+        kt_cm1: f64,
+    ) -> Result<Vec<f64>, String> {
+        let log_weight = self.log_grain_boltzmann_weights(well_index, kt_cm1)?;
+        self.channel_rate_constants_with_log_weights(well_index, channel_index, kt_cm1, &log_weight)
+    }
+
+    /// [`channel_rate_constants`](Self::channel_rate_constants) with precomputed canonical weights.
+    pub fn channel_rate_constants_with_log_weights(
+        &self,
+        well_index: usize,
+        channel_index: usize,
+        kt_cm1: f64,
+        log_weight: &[f64],
+    ) -> Result<Vec<f64>, String> {
+        let well = self
+            .wells
+            .get(well_index)
+            .ok_or_else(|| format!("Channel rates: well {well_index} does not exist."))?;
+        let channel = well
+            .channels
+            .get(channel_index)
+            .ok_or_else(|| format!("Well '{}': channel {channel_index} does not exist.", well.name))?;
+        if log_weight.len() != well.grain_count() || log_weight.iter().any(|x| !x.is_finite()) {
+            return Err(format!("Well '{}': invalid grain Boltzmann weights.", well.name));
+        }
+        let fine = validated_fine_channel(well, channel_index, channel)?;
+        match (well.fine_cell_density.is_some(), fine) {
+            (false, None) => {
+                if channel.rate_constant_s_inv.len() != well.grain_count()
+                    || channel.rate_constant_s_inv.iter().any(|k| !k.is_finite() || *k < 0.0)
+                {
+                    return Err(format!("Well '{}', channel '{}': invalid legacy rates.", well.name, channel.name));
+                }
+                Ok(channel.rate_constant_s_inv.clone())
+            }
+            (true, Some(fine)) => {
+                let log_flux = fine
+                    .log_grain_weights_or_zero(well.grain_count(), kt_cm1)
+                    .map_err(|e| format!("Well '{}', channel '{}': {e}", well.name, channel.name))?;
+                log_flux
+                    .iter()
+                    .zip(log_weight)
+                    .enumerate()
+                    .map(|(grain, (&log_numerator, &log_denominator))| {
+                        if log_numerator == f64::NEG_INFINITY {
+                            return Ok(0.0);
+                        }
+                        let log_rate = log_numerator - H_PLANCK_CM.ln() - log_denominator;
+                        if !log_rate.is_finite() {
+                            return Err(format!(
+                                "Well '{}', channel '{}': invalid effective rate at grain {grain} (log rate {log_rate}).",
+                                well.name, channel.name
+                            ));
+                        }
+                        let rate = log_rate.exp();
+                        if rate == 0.0 {
+                            return Err(format!(
+ "Well '{}', channel '{}': positive effective rate at grain {grain} underflows to zero (log rate {log_rate}); refine the grid or rescale the state counts rather than treating the channel as closed.",
+                                well.name, channel.name
+                            ));
+                        }
+                        if !rate.is_finite() {
+                            return Err(format!(
+                                "Well '{}', channel '{}': non-finite effective rate at grain {grain} (log rate {log_rate}).",
+                                well.name, channel.name
+                            ));
+                        }
+                        Ok(rate)
+                    })
+                    .collect()
+            }
+            _ => Err(format!(
+                "Well '{}', channel '{}': fine-cell densities and transition-state sums must be supplied together.",
+                well.name, channel.name
+            )),
+        }
+    }
+
+    /// Log of the thermal reaction flux numerator `F_g(T) k_g(T)` for one channel.
+    /// Fine-cell data evaluate `sum_c W_c exp(-E_c/kT)/h` directly; legacy data use
+    /// `rho_g k_g exp(-E_g/kT)`. Exact zeros are represented by negative infinity.
+    pub fn log_channel_reaction_fluxes(
+        &self,
+        well_index: usize,
+        channel_index: usize,
+        kt_cm1: f64,
+    ) -> Result<Vec<f64>, String> {
+        let log_weight = self.log_grain_boltzmann_weights(well_index, kt_cm1)?;
+        self.log_channel_reaction_fluxes_with_log_weights(well_index, channel_index, kt_cm1, &log_weight)
+    }
+
+    /// [`log_channel_reaction_fluxes`](Self::log_channel_reaction_fluxes) with precomputed weights.
+    pub fn log_channel_reaction_fluxes_with_log_weights(
+        &self,
+        well_index: usize,
+        channel_index: usize,
+        kt_cm1: f64,
+        log_weight: &[f64],
+    ) -> Result<Vec<f64>, String> {
+        let well = self
+            .wells
+            .get(well_index)
+            .ok_or_else(|| format!("Channel fluxes: well {well_index} does not exist."))?;
+        let channel = well
+            .channels
+            .get(channel_index)
+            .ok_or_else(|| format!("Well '{}': channel {channel_index} does not exist.", well.name))?;
+        if log_weight.len() != well.grain_count() || log_weight.iter().any(|x| !x.is_finite()) {
+            return Err(format!("Well '{}': invalid grain Boltzmann weights.", well.name));
+        }
+        let fine = validated_fine_channel(well, channel_index, channel)?;
+        match (well.fine_cell_density.is_some(), fine) {
+            (true, Some(fine)) => fine
+                .log_grain_weights_or_zero(well.grain_count(), kt_cm1)
+                .map(|values| values.into_iter().map(|x| x - H_PLANCK_CM.ln()).collect())
+                .map_err(|e| format!("Well '{}', channel '{}': {e}", well.name, channel.name)),
+            (false, None) => {
+                if channel.rate_constant_s_inv.len() != well.grain_count() {
+                    return Err(format!("Well '{}', channel '{}': invalid rate array length.", well.name, channel.name));
+                }
+                channel
+                    .rate_constant_s_inv
+                    .iter()
+                    .zip(log_weight)
+                    .enumerate()
+                    .map(|(grain, (&rate, &log_f))| {
+                        if !rate.is_finite() || rate < 0.0 {
+                            return Err(format!(
+                                "Well '{}', channel '{}': invalid rate at grain {grain}.",
+                                well.name, channel.name
+                            ));
+                        }
+                        Ok(if rate == 0.0 { f64::NEG_INFINITY } else { log_f + rate.ln() })
+                    })
+                    .collect()
+            }
+            _ => Err(format!(
+                "Well '{}', channel '{}': fine-cell densities and transition-state sums must be supplied together.",
+                well.name, channel.name
+            )),
+        }
     }
 
     /// Consistency checks of the input data.
@@ -150,6 +407,41 @@ impl ChemicalActivationNetwork {
             if well.density_of_states.iter().any(|r| !(*r > 0.0) || !r.is_finite()) {
                 return Err(format!(
                     "Well '{}': the density of states must be positive and finite in every grain.",
+                    well.name
+                ));
+            }
+            if let Some(fine) = &well.fine_cell_density {
+                fine.validate_positive(n, self.grain_width_cm1)
+                    .map_err(|e| format!("Well '{}': {e}", well.name))?;
+                if fine.first_grain != well.bottom_offset_grains {
+                    return Err(format!(
+                        "Well '{}': fine-cell first grain {} differs from bottom offset {}.",
+                        well.name, fine.first_grain, well.bottom_offset_grains
+                    ));
+                }
+                validate_fine_average(fine, &well.density_of_states, &format!("Well '{}' density", well.name))
+                    .map_err(|e| format!("Well '{}': {e}", well.name))?;
+            }
+            if !well.fine_cell_channel_sums.is_empty() && well.fine_cell_channel_sums.len() != well.channels.len() {
+                return Err(format!(
+                    "Well '{}': {} fine-cell channel arrays for {} channels.",
+                    well.name,
+                    well.fine_cell_channel_sums.len(),
+                    well.channels.len()
+                ));
+            }
+            if well.fine_cell_density.is_some()
+                && (well.fine_cell_channel_sums.len() != well.channels.len()
+                    || well.fine_cell_channel_sums.iter().any(Option::is_none))
+            {
+                return Err(format!(
+                    "Well '{}': fine-cell densities require one fine-cell transition-state sum per channel.",
+                    well.name
+                ));
+            }
+            if well.fine_cell_density.is_none() && well.fine_cell_channel_sums.iter().any(Option::is_some) {
+                return Err(format!(
+                    "Well '{}': fine-cell channel sums require the matching fine-cell density.",
                     well.name
                 ));
             }
@@ -187,7 +479,7 @@ impl ChemicalActivationNetwork {
                     well.name
                 ));
             }
-            for channel in &well.channels {
+            for (c, channel) in well.channels.iter().enumerate() {
                 if channel.rate_constant_s_inv.len() != n {
                     return Err(format!(
                         "Well '{}', channel '{}': {} rate coefficients for {} grains.",
@@ -208,6 +500,28 @@ impl ChemicalActivationNetwork {
                         "Well '{}', channel '{}': rate coefficients must be finite and >= 0.",
                         well.name, channel.name
                     ));
+                }
+                if let Some(fine) = validated_fine_channel(well, c, channel)? {
+                    fine.validate(n, self.grain_width_cm1).map_err(|e| {
+                        format!("Well '{}', channel '{}': {e}", well.name, channel.name)
+                    })?;
+                    if fine.first_grain != well.bottom_offset_grains {
+                        return Err(format!(
+                            "Well '{}', channel '{}': fine-cell first grain {} differs from bottom offset {}.",
+                            well.name, channel.name, fine.first_grain, well.bottom_offset_grains
+                        ));
+                    }
+                    let expected: Vec<f64> = channel
+                        .rate_constant_s_inv
+                        .iter()
+                        .zip(&well.density_of_states)
+                        .map(|(k, rho)| k * H_PLANCK_CM * rho)
+                        .collect();
+                    validate_fine_average(
+                        fine,
+                        &expected,
+                        &format!("Well '{}', channel '{}' transition-state sum", well.name, channel.name),
+                    )?;
                 }
                 match &channel.destination {
                     ChannelDestination::Well { index } | ChannelDestination::Fragment { index, .. } => {
@@ -356,6 +670,8 @@ pub(crate) mod tests {
             name: name.into(),
             bottom_offset_grains: offset,
             density_of_states: (0..grains).map(|i| (1.0 + 0.05 * i as f64).powi(8)).collect(),
+            fine_cell_density: None,
+            fine_cell_channel_sums: Vec::new(),
             channels: vec![Channel {
                 name: format!("{name}-products"),
                 destination: ChannelDestination::Products { name: "P".into() },

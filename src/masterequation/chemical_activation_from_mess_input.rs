@@ -5,11 +5,12 @@
 //! inverse Laplace transforms and fragment-pair densities. Every energy of the deck is placed once on
 //! the absolute cell grid. The master-equation grains are contiguous blocks of cells on one absolute grid
 //! common to all wells, centred at g dE, with grain width dE from the settings or
-//! EnergyStepOverTemperature x k_B x (lowest temperature of the deck), rounded to whole cells. Grain values
-//! are cell averages: rho_g = <rho>_g and k_g = <W>_g/(h <rho>_g), the sum of the cell fluxes over the
-//! sum of the cell states (Pilling, Robertson, Annu. Rev. Phys. Chem. 54, 245 (2003), p. 254). Both
-//! directions of an isomerization use the same <W>_g, so rho_a k_ab = rho_b k_ba holds exactly (detailed
-//! balance, `chemical_activation_operator.rs`). All grids end at the same top: the settings, otherwise
+//! EnergyStepOverTemperature x k_B x (lowest temperature of the deck), rounded to whole cells. Legacy grain
+//! values are cell averages: rho_g = <rho>_g and k_g = <W>_g/(h <rho>_g) (Pilling, Robertson, Annu. Rev.
+//! Phys. Chem. 54, 245 (2003), p. 254). The default `FineCellSums` convention instead retains the cells and
+//! evaluates F_g(T) = <rho exp(-E/kT)>_g and k_g(T) = <W exp(-E/kT)>_g/(h F_g(T)). Both directions of an
+//! isomerization share the same transition-state flux numerator, so F_a k_ab = F_b k_ba holds exactly.
+//! `GrainCenter` selects the legacy convention for A/B comparisons. All grids end at the same top: the settings, otherwise
 //! the highest barrier or asymptote + ExcessEnergyOverTemperature x k_B T at the highest temperature of
 //! the deck, otherwise ModelEnergyLimit. Each well starts at its lowest grain that contains states.
 //!
@@ -60,7 +61,7 @@ use super::chemical_activation_network::{
     LennardJonesPair, Well,
 };
 use super::collisional_relaxation::CollisionIntegral;
-use super::energy_graining::{average_over_grains, GrainGrid};
+use super::energy_graining::{average_over_grains, FineCellData, GrainGrid};
 use super::fragment_partition::{prior_remainder, ExcessPartner, FragmentKernel};
 use super::mess_input::{
     rotational_constants_from_geometry_cm1, FragmentEnergySpecification, IltDirection, MessBarrier, MessBarrierCore,
@@ -79,6 +80,16 @@ const CM1_TO_KELVIN: f64 = 1.438_776_877;
 /// Reference temperature of the energy-transfer Factor in this input format, K.
 const ENERGY_TRANSFER_REFERENCE_TEMPERATURE: f64 = 300.0;
 
+/// Boltzmann-weight convention used on the master-equation grains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GrainWeightModel {
+    /// Sum fine-cell Boltzmann factors within every grain (the physically consistent default).
+    #[default]
+    FineCellSums,
+    /// Legacy density at the assigned grain center; retained for A/B validation.
+    GrainCenter,
+}
+
 /// Choices that the input deck does not fix.
 #[derive(Debug, Clone)]
 pub struct MessNetworkSettings {
@@ -87,6 +98,8 @@ pub struct MessNetworkSettings {
     pub grain_width_cm1: Option<f64>,
     /// Width of the counting cells in cm-1 (all state counting and convolutions), default 1 cm-1.
     pub cell_width_cm1: f64,
+    /// Grain Boltzmann-weight convention; fine-cell sums by default, grain centers for legacy comparisons.
+    pub grain_weight_model: GrainWeightModel,
     /// Absolute top of all grids in cm-1 on the energy scale of the deck; None: highest barrier or
     /// asymptote + ExcessEnergyOverTemperature x k_B x highest temperature, otherwise ModelEnergyLimit.
     pub top_energy_cm1: Option<f64>,
@@ -124,6 +137,7 @@ impl Default for MessNetworkSettings {
         Self {
             grain_width_cm1: None,
             cell_width_cm1: 1.0,
+            grain_weight_model: GrainWeightModel::default(),
             top_energy_cm1: None,
             ignore_tunneling: false,
             eckart_tunneling: EckartTunnelingModel::default(),
@@ -315,14 +329,24 @@ pub fn chemical_activation_model_from_mess(
             }
         },
     };
-    let top_grain = grid.grain_of_cell(grid.cell_of_energy(top_cm1));
-    let last_cell = grid.first_cell_of_grain(top_grain + 1) - 1;
+    let top_grain = grid.grain_of_cell(grid.cell_of_energy(top_cm1)?)?;
+    let after_top = top_grain
+        .checked_add(1)
+        .ok_or_else(|| "Input deck: top-grain index overflow.".to_string())?;
+    let last_cell = grid
+        .first_cell_of_grain(after_top)?
+        .checked_sub(1)
+        .ok_or_else(|| "Input deck: last-cell index underflow.".to_string())?;
     // Number of cells from absolute cell `from` up to the last cell of the top grain.
     let cells_from = |from: isize, what: &str| -> Result<usize, String> {
-        if last_cell - from < 1 {
+        let count = (last_cell as i128)
+            .checked_sub(from as i128)
+            .and_then(|value| value.checked_add(1))
+            .ok_or_else(|| format!("{what}: cell-coverage index overflow."))?;
+        if count < 1 {
             return Err(format!("{what} lies at or above the top of the energy grid ({top_cm1} cm-1)."));
         }
-        Ok((last_cell - from + 1) as usize)
+        usize::try_from(count).map_err(|_| format!("{what}: too many cells for the supported range."))
     };
     // Internal rotors: levels from every species zero up to the top of the grid, plus the cells of an Eckart
     // tunneling convolution below a barrier.
@@ -341,9 +365,12 @@ pub fn chemical_activation_model_from_mess(
             _ => None,
         })
         .fold(0.0, f64::max);
+    let rotor_top_cell = last_cell
+        .checked_add(1)
+        .ok_or_else(|| "Input deck: rotor-grid index overflow.".to_string())?;
     let rotors = RotorContext {
         reduced_moment: settings.rotor_reduced_moment,
-        energy_range_cm1: (last_cell + 1) as f64 * cell - lowest_cm1.min(top_cm1) + tunneling_cm1 + cell,
+        energy_range_cm1: rotor_top_cell as f64 * cell - lowest_cm1.min(top_cm1) + tunneling_cm1 + cell,
     };
     let species_model = |species: &MessSpeciesRrho| species_model(species, &rotors);
 
@@ -399,20 +426,23 @@ pub fn chemical_activation_model_from_mess(
     let mut grids = Vec::with_capacity(deck.well_order.len());
     for name in &deck.well_order {
         let species = &deck.wells[name];
-        let zero_cell = grid.cell_of_energy(species.zero_energy_cm1);
+        let zero_cell = grid.cell_of_energy(species.zero_energy_cm1)?;
         let n = cells_from(zero_cell, &format!("Well '{name}'"))?;
         let rho_cells = rrho_density_of_states(n, cell, &species_model(species)?)?;
-        let ground_grain = grid.grain_of_cell(zero_cell);
+        let ground_grain = grid.grain_of_cell(zero_cell)?;
         let averages = average_over_grains(&grid, &rho_cells, zero_cell, ground_grain, top_grain)?;
         let skip = averages
             .iter()
             .position(|r| *r > 0.0)
             .ok_or_else(|| format!("Well '{name}' has no states below the top of the grid."))?;
+        let skip = isize::try_from(skip).map_err(|_| format!("Well '{name}': too many empty grains."))?;
         grids.push(WellGrid {
             zero_cell,
             rho_cells,
-            first_grain: ground_grain + skip as isize,
-            rho_grains: averages[skip..].to_vec(),
+            first_grain: ground_grain
+                .checked_add(skip)
+                .ok_or_else(|| format!("Well '{name}': first-grain index overflow."))?,
+            rho_grains: averages[skip as usize..].to_vec(),
         });
     }
     // Partition functions of the wells from their cells (barriers and bimolecular species are added below).
@@ -434,26 +464,37 @@ pub fn chemical_activation_model_from_mess(
     // k_g = <W>_g / (h <rho>_g), the sum of cell fluxes over the sum of cell states of the grain.
     let rates = |w: usize, first_cell: isize, w_cells: &[f64]| -> Result<Vec<f64>, String> {
         let well = &grids[w];
-        let w_first_grain = grid.grain_of_cell(first_cell);
+        let w_first_grain = grid.grain_of_cell(first_cell)?;
         let w_grains = if w_first_grain <= top_grain {
             average_over_grains(&grid, w_cells, first_cell, w_first_grain, top_grain)?
         } else {
             Vec::new()
         };
-        Ok((0..well.rho_grains.len())
-            .map(|i| {
-                let g = well.first_grain + i as isize;
-                if g < w_first_grain {
-                    0.0
-                } else {
-                    w_grains[(g - w_first_grain) as usize] / (H_PLANCK_CM * well.rho_grains[i])
-                }
-            })
-            .collect())
+        let mut out = Vec::with_capacity(well.rho_grains.len());
+        for (i, &rho) in well.rho_grains.iter().enumerate() {
+            let i = isize::try_from(i).map_err(|_| "Channel rates: too many grains.".to_string())?;
+            let g = well
+                .first_grain
+                .checked_add(i)
+                .ok_or_else(|| "Channel rates: grain-index overflow.".to_string())?;
+            if g < w_first_grain {
+                out.push(0.0);
+                continue;
+            }
+            let offset = usize::try_from(g as i128 - w_first_grain as i128)
+                .map_err(|_| "Channel rates: invalid grain offset.".to_string())?;
+            let w = w_grains
+                .get(offset)
+                .ok_or_else(|| "Channel rates: transition-state grid does not cover the well.".to_string())?;
+            out.push(w / (H_PLANCK_CM * rho));
+        }
+        Ok(out)
     };
     // Classical threshold of a channel opening at the absolute cell `threshold_cell`, as a well grain.
-    let threshold_grain = |w: usize, threshold_cell: isize| -> usize {
-        (grid.grain_of_cell(threshold_cell) - grids[w].first_grain).max(0) as usize
+    let threshold_grain = |w: usize, threshold_cell: isize| -> Result<usize, String> {
+        let grain = grid.grain_of_cell(threshold_cell)?;
+        let relative = (grain as i128 - grids[w].first_grain as i128).max(0);
+        usize::try_from(relative).map_err(|_| "Channel threshold: grain index outside the supported range.".into())
     };
 
     // The destination of a channel to a bimolecular species with a fragment well (MarXus `FragmentWell`): the well B of the
@@ -483,7 +524,7 @@ pub fn chemical_activation_model_from_mess(
             )));
         }
         let concentration = pair.partner_concentration_cm3.ok_or_else(|| context("PartnerConcentration[molecule/cm^3] missing.".into()))?;
-        let n = cells_from(grid.cell_of_energy(pair.ground_energy_cm1), &format!("The asymptote of '{}'", pair.name))?;
+        let n = cells_from(grid.cell_of_energy(pair.ground_energy_cm1)?, &format!("The asymptote of '{}'", pair.name))?;
         let (mass_f, mass_p) = (species_mass_amu(fragment)?, species_mass_amu(partner)?);
         let partner_cells = rrho_density_of_states(n, cell, &species_model(partner)?)?;
         let excess_partner = ExcessPartner {
@@ -496,9 +537,20 @@ pub fn chemical_activation_model_from_mess(
         };
         // The kernel measures the fragment energy from the centre of grain 0 of the fragment well; its cell densities start
         // at its ground-state cell.
-        let shift = (well.first_grain as f64 * grid.grain_width_cm1() / cell).round() as isize - well.zero_cell;
-        let fragment_cells: Vec<f64> =
-            (0..n).map(|c| usize::try_from(c as isize + shift).ok().and_then(|k| well.rho_cells.get(k)).copied().unwrap_or(0.0)).collect();
+        let shift = grid
+            .cell_of_energy(well.first_grain as f64 * grid.grain_width_cm1())?
+            .checked_sub(well.zero_cell)
+            .ok_or_else(|| context("fragment-cell index overflow.".into()))?;
+        let fragment_cells: Vec<f64> = (0..n)
+            .map(|c| {
+                let k = c as i128 + shift as i128;
+                usize::try_from(k)
+                    .ok()
+                    .and_then(|k| well.rho_cells.get(k))
+                    .copied()
+                    .unwrap_or(0.0)
+            })
+            .collect();
         let kernel = match barrier.fragment_energy.as_ref().ok_or_else(|| {
             context("the barrier needs a FragmentEnergy block (Prior, ModifiedPrior or TwoPieceGaussian).".into())
         })? {
@@ -534,13 +586,13 @@ pub fn chemical_activation_model_from_mess(
         if pair.fragment_a.name != excess && pair.fragment_b.name != excess {
             return Err(format!("Bimolecular '{}': ExcessFragment '{excess}' is not one of its fragments.", pair.name));
         }
-        let asymptote_cell = grid.cell_of_energy(pair.ground_energy_cm1);
+        let asymptote_cell = grid.cell_of_energy(pair.ground_energy_cm1)?;
         let n = cells_from(asymptote_cell, &format!("The asymptote of '{}'", pair.name))?;
         let rho_a = rrho_density_of_states(n, cell, &species_model(&pair.fragment_a)?)?;
         let rho_b = rrho_density_of_states(n, cell, &species_model(&pair.fragment_b)?)?;
         let rho_ab: Vec<f64> = (0..n).map(|i| (0..=i).map(|j| rho_a[j] * rho_b[i - j]).sum::<f64>() * cell).collect();
         let (mass_a, mass_b) = (species_mass_amu(&pair.fragment_a)?, species_mass_amu(&pair.fragment_b)?);
-        let state_energy = grid.grain_of_cell(asymptote_cell) as f64 * grid.grain_width_cm1();
+        let state_energy = grid.grain_of_cell(asymptote_cell)? as f64 * grid.grain_width_cm1();
         Ok(ChannelDestination::Fragment {
             index: lumped_index[pair.name.as_str()],
             partner: ExcessPartner {
@@ -559,6 +611,16 @@ pub fn chemical_activation_model_from_mess(
     // (first cell, W on the cells) of every channel from a well to each bimolecular species (not Dummy).
     let mut bimolecular_states: HashMap<String, Vec<(isize, Vec<f64>)>> = HashMap::new();
     let mut channels: Vec<Vec<Channel>> = vec![Vec::new(); grids.len()];
+    let mut fine_cell_channel_sums: Vec<Vec<Option<FineCellData>>> = vec![Vec::new(); grids.len()];
+    let fine_channel_sum = |w: usize, first_cell: isize, w_cells: &[f64]| match settings.grain_weight_model {
+        GrainWeightModel::FineCellSums => Some(FineCellData {
+            grid,
+            first_cell,
+            first_grain: grids[w].first_grain,
+            values: w_cells.to_vec(),
+        }),
+        GrainWeightModel::GrainCenter => None,
+    };
     for barrier in &deck.barriers {
         let name = &barrier.name;
         // Tight transition state: (first cell of W, classical threshold cell, W on the cells), with the
@@ -603,7 +665,7 @@ pub fn chemical_activation_model_from_mess(
                     tst_level: *tst_level,
                 })
                 .map_err(|e| format!("Barrier '{name}': {e}"))?;
-                let threshold = grid.cell_of_energy(barrier.rrho.zero_energy_cm1);
+                let threshold = grid.cell_of_energy(barrier.rrho.zero_energy_cm1)?;
                 let n = cells_from(threshold, &format!("Barrier '{name}'"))?;
                 let ts = TransitionStateModel::PhaseSpaceTheoryRRHO {
                     pst_core,
@@ -614,7 +676,7 @@ pub fn chemical_activation_model_from_mess(
                 let w_cells = transition_state_sum_of_states(n, cell, &ts).map_err(|e| format!("Barrier '{name}': {e}"))?;
                 return Ok((threshold, threshold, w_cells));
             }
-            let threshold = grid.cell_of_energy(barrier.rrho.zero_energy_cm1);
+            let threshold = grid.cell_of_energy(barrier.rrho.zero_energy_cm1)?;
             let n = cells_from(threshold, &format!("Barrier '{name}'"))?;
             let model = species_model(&barrier.rrho)?;
             match (&barrier.tunneling, settings.ignore_tunneling) {
@@ -644,9 +706,19 @@ pub fn chemical_activation_model_from_mess(
                                 .map_err(|e| format!("Barrier '{name}': {e}"))?
                         }
                     };
-                    let first_cell = threshold - below as isize;
-                    let drop = (floor_cell - first_cell).clamp(0, below as isize) as usize;
-                    Ok((first_cell + drop as isize, threshold, w_cells[drop..].to_vec()))
+                    let below = isize::try_from(below)
+                        .map_err(|_| format!("Barrier '{name}': too many tunneling cells."))?;
+                    let first_cell = threshold
+                        .checked_sub(below)
+                        .ok_or_else(|| format!("Barrier '{name}': tunneling-cell index underflow."))?;
+                    let drop = usize::try_from(
+                        (floor_cell as i128 - first_cell as i128).clamp(0, below as i128),
+                    )
+                    .map_err(|_| format!("Barrier '{name}': invalid tunneling-cell offset."))?;
+                    let first_cell = first_cell
+                        .checked_add(isize::try_from(drop).map_err(|_| format!("Barrier '{name}': too many dropped cells."))?)
+                        .ok_or_else(|| format!("Barrier '{name}': tunneling-cell index overflow."))?;
+                    Ok((first_cell, threshold, w_cells[drop..].to_vec()))
                 }
                 (Some(TunnelingSpecification::Unsupported { model }), false) => Err(format!(
                     "Barrier '{name}': tunneling model '{model}' is not implemented (only Eckart); set \
@@ -667,9 +739,10 @@ pub fn chemical_activation_model_from_mess(
                     channels[from].push(Channel {
                         name: name.clone(),
                         destination: ChannelDestination::Well { index: to },
-                        threshold_grain: Some(threshold_grain(from, threshold)),
+                        threshold_grain: Some(threshold_grain(from, threshold)?),
                         rate_constant_s_inv: rates(from, first_cell, &w_cells)?,
                     });
+                    fine_cell_channel_sums[from].push(fine_channel_sum(from, first_cell, &w_cells));
                 }
             }
             (Some(&w), None) | (None, Some(&w)) => {
@@ -684,7 +757,7 @@ pub fn chemical_activation_model_from_mess(
                 let (first_cell, threshold, w_cells) = match &barrier.inverse_laplace_transform {
                     // A Dummy product has no asymptote: k(E) is floored at the well bottom only.
                     None => tight_sum_of_states(match bimolecular {
-                        Some(b) => grids[w].zero_cell.max(grid.cell_of_energy(b.ground_energy_cm1)),
+                        Some(b) => grids[w].zero_cell.max(grid.cell_of_energy(b.ground_energy_cm1)?),
                         None => grids[w].zero_cell,
                     })?,
                     Some(ilt) => {
@@ -694,7 +767,7 @@ pub fn chemical_activation_model_from_mess(
                         let e_inf = ilt.high_pressure_rate.activation_energy_cm1;
                         match ilt.direction {
                             IltDirection::Association => {
-                                let threshold = grid.cell_of_energy(bimolecular.ground_energy_cm1 + e_inf);
+                                let threshold = grid.cell_of_energy(bimolecular.ground_energy_cm1 + e_inf)?;
                                 let n = cells_from(threshold, &format!("Barrier '{name}'"))?;
                                 let rho_a = rrho_density_of_states(n, cell, &species_model(&bimolecular.fragment_a)?)?;
                                 let rho_b = rrho_density_of_states(n, cell, &species_model(&bimolecular.fragment_b)?)?;
@@ -714,8 +787,10 @@ pub fn chemical_activation_model_from_mess(
                             }
                             IltDirection::Dissociation => {
                                 let well = &grids[w];
-                                let threshold = grid.cell_of_energy(deck.wells[&deck.well_order[w]].zero_energy_cm1 + e_inf);
-                                if threshold < grid.cell_of_energy(bimolecular.ground_energy_cm1) {
+                                let threshold = grid.cell_of_energy(
+                                    deck.wells[&deck.well_order[w]].zero_energy_cm1 + e_inf,
+                                )?;
+                                if threshold < grid.cell_of_energy(bimolecular.ground_energy_cm1)? {
                                     return Err(format!(
                                         "Barrier '{name}': the ILT threshold E(well) + E_inf lies below the asymptote \
                                          '{other}'; k(E) would be non-zero below the dissociation energy."
@@ -748,9 +823,10 @@ pub fn chemical_activation_model_from_mess(
                 channels[w].push(Channel {
                     name: name.clone(),
                     destination,
-                    threshold_grain: Some(threshold_grain(w, threshold)),
+                    threshold_grain: Some(threshold_grain(w, threshold)?),
                     rate_constant_s_inv: rates(w, first_cell, &w_cells)?,
                 });
+                fine_cell_channel_sums[w].push(fine_channel_sum(w, first_cell, &w_cells));
             }
             (None, None) => {
                 return Err(format!(
@@ -761,17 +837,29 @@ pub fn chemical_activation_model_from_mess(
         }
     }
 
+    let grain_grid = grid;
     let mut wells: Vec<Well> = deck
         .well_order
         .iter()
         .zip(grids)
         .zip(channels)
-        .map(|((name, grid), channels)| {
+        .zip(fine_cell_channel_sums)
+        .map(|(((name, grid), channels), fine_cell_channel_sums)| {
             let (lennard_jones, energy_transfer) = collision_of(name);
             Well {
                 name: name.clone(),
                 bottom_offset_grains: grid.first_grain,
                 density_of_states: grid.rho_grains,
+                fine_cell_density: match settings.grain_weight_model {
+                    GrainWeightModel::FineCellSums => Some(FineCellData {
+                        grid: grain_grid,
+                        first_cell: grid.zero_cell,
+                        first_grain: grid.first_grain,
+                        values: grid.rho_cells,
+                    }),
+                    GrainWeightModel::GrainCenter => None,
+                },
+                fine_cell_channel_sums,
                 channels,
                 lennard_jones,
                 energy_transfer,
@@ -782,10 +870,13 @@ pub fn chemical_activation_model_from_mess(
     // The lumped reactant states: one grain at the asymptote holding one state (density 1/dE), without channels of their
     // own; their weight is completed by the partner of the channels into them.
     for pair in &lumped {
+        let bottom_offset_grains = grid.grain_of_cell(grid.cell_of_energy(pair.ground_energy_cm1)?)?;
         wells.push(Well {
             name: pair.name.clone(),
-            bottom_offset_grains: grid.grain_of_cell(grid.cell_of_energy(pair.ground_energy_cm1)),
+            bottom_offset_grains,
             density_of_states: vec![1.0 / grid.grain_width_cm1()],
+            fine_cell_density: None,
+            fine_cell_channel_sums: Vec::new(),
             channels: Vec::new(),
             lennard_jones: lennard_jones.clone(),
             energy_transfer: energy_transfer.clone(),
@@ -824,7 +915,7 @@ pub fn chemical_activation_model_from_mess(
                 w_cells[(c - first_cell) as usize + i] += x;
             }
         }
-        let asymptote_cell = grid.cell_of_energy(pair.ground_energy_cm1);
+        let asymptote_cell = grid.cell_of_energy(pair.ground_energy_cm1)?;
         let n = cells_from(asymptote_cell, &format!("The asymptote of '{name}'"))?;
         let (mass_a, mass_b) = (species_mass_amu(&pair.fragment_a)?, species_mass_amu(&pair.fragment_b)?);
         bimolecular_high_pressure_rates.push((
@@ -851,7 +942,7 @@ pub fn chemical_activation_model_from_mess(
             continue;
         }
         let zero = barrier.rrho.zero_energy_cm1;
-        let n = cells_from(grid.cell_of_energy(zero), &format!("Barrier '{}'", barrier.name))?;
+        let n = cells_from(grid.cell_of_energy(zero)?, &format!("Barrier '{}'", barrier.name))?;
         species_partition_functions.push(DeckSpeciesPartition {
             name: barrier.name.clone(),
             kind: DeckSpeciesKind::Barrier,
@@ -865,7 +956,7 @@ pub fn chemical_activation_model_from_mess(
     bimolecular_names.sort();
     for name in bimolecular_names {
         let pair = &deck.bimolecular[name];
-        let n = cells_from(grid.cell_of_energy(pair.ground_energy_cm1), &format!("Bimolecular '{name}'"))?;
+        let n = cells_from(grid.cell_of_energy(pair.ground_energy_cm1)?, &format!("Bimolecular '{name}'"))?;
         let (mass_a, mass_b) = (species_mass_amu(&pair.fragment_a)?, species_mass_amu(&pair.fragment_b)?);
         species_partition_functions.push(DeckSpeciesPartition {
             name: name.clone(),
@@ -998,7 +1089,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::masterequation::chemical_activation_driver::{run_chemical_activation, ChemicalActivationRun, SourceSpecification};
     use crate::masterequation::chemical_activation_network::{AbsorbingBarrier, ChemicalActivationOptions, Conditions, SteadyState};
-    use crate::masterequation::chemical_activation_operator::isomerization_detailed_balance;
+    use crate::masterequation::chemical_activation_operator::{isomerization_detailed_balance, low_energy_reservoirs};
     use crate::masterequation::chemical_activation_steady_state::LinearSolver;
     use crate::masterequation::mess_input::parse_mess_input;
     use crate::masterequation::energy_graining::GrainGrid;
@@ -1215,6 +1306,11 @@ End
         chemical_activation_model_from_mess(&parse_mess_input(deck).unwrap(), settings)
     }
 
+    /// Explicit resolved grid for operator tests; the deck default can produce an invalid one-grain reservoir.
+    fn resolved_grid_settings() -> MessNetworkSettings {
+        MessNetworkSettings { grain_width_cm1: Some(10.0), ..Default::default() }
+    }
+
     fn model() -> MessChemicalActivationModel {
         build(DECK, &MessNetworkSettings::default()).unwrap()
     }
@@ -1287,8 +1383,8 @@ End
         let w = reference.network.wells.iter().position(|w| w.name == "W1").unwrap();
         let g = grid();
         let well = &reference.network.wells[w];
-        let zero_cell = g.cell_of_energy(w1.zero_energy_cm1);
-        let last_cell = g.first_cell_of_grain(well.bottom_offset_grains + well.grain_count() as isize) - 1;
+        let zero_cell = g.cell_of_energy(w1.zero_energy_cm1).unwrap();
+        let last_cell = g.first_cell_of_grain(well.bottom_offset_grains + well.grain_count() as isize).unwrap() - 1;
         let n = (last_cell - zero_cell + 1) as usize;
         let rotor_free = rrho_density_of_states(n, 1.0, &species_model(w1, &RotorContext::default()).unwrap()).unwrap();
         for (extra, reduced_moment, b) in [
@@ -1301,7 +1397,7 @@ End
             let rotor = HinderedRotor::new(b, 1, potential.clone(), DEFAULT_BASIS_SIZE).unwrap();
             let expected: f64 = convolve_rotor_levels(&rotor_free, &rotor.levels_above_ground_cm1, 1.0).iter().sum();
             let well = &with_rotor.network.wells[w];
-            let last = g.first_cell_of_grain(well.bottom_offset_grains + well.grain_count() as isize) - 1;
+            let last = g.first_cell_of_grain(well.bottom_offset_grains + well.grain_count() as isize).unwrap() - 1;
             assert_eq!(last, last_cell);
             let states: f64 = well.density_of_states.iter().sum::<f64>() * 42.0;
             assert!((states / expected - 1.0).abs() < 1e-12, "B = {b}: {states:e} vs {expected:e}");
@@ -1381,7 +1477,7 @@ Potential[kcal/mol] 2\n        0. 1.\n      End\n";
 
     fn grain_of_energy_kcal(e_kcal: f64) -> isize {
         let g = grid();
-        g.grain_of_cell(g.cell_of_energy(e_kcal / CM1_TO_KCAL))
+        g.grain_of_cell(g.cell_of_energy(e_kcal / CM1_TO_KCAL).unwrap()).unwrap()
     }
 
     fn first_open_grain(well: &Well, channel: usize) -> isize {
@@ -1394,7 +1490,7 @@ Potential[kcal/mol] 2\n        0. 1.\n      End\n";
         let m = model();
         let g = grid();
         assert_eq!(m.network.grain_width_cm1, 42.0);
-        let top_grain = g.grain_of_cell(g.cell_of_energy(15.0 * KB_CM * 500.0));
+        let top_grain = g.grain_of_cell(g.cell_of_energy(15.0 * KB_CM * 500.0).unwrap()).unwrap();
         for (w, e_kcal) in [(0, -30.0), (1, -25.0)] {
             let well = &m.network.wells[w];
             assert_eq!(well.bottom_offset_grains + well.grain_count() as isize - 1, top_grain, "well {w}");
@@ -1413,8 +1509,8 @@ Potential[kcal/mol] 2\n        0. 1.\n      End\n";
         let deck = parse_mess_input(DECK).unwrap();
         let well = &m.network.wells[0];
         let g = grid();
-        let zero_cell = g.cell_of_energy(deck.wells["W1"].zero_energy_cm1);
-        let last_cell = g.first_cell_of_grain(well.bottom_offset_grains + well.grain_count() as isize) - 1;
+        let zero_cell = g.cell_of_energy(deck.wells["W1"].zero_energy_cm1).unwrap();
+        let last_cell = g.first_cell_of_grain(well.bottom_offset_grains + well.grain_count() as isize).unwrap() - 1;
         let cells = rrho_density_of_states((last_cell - zero_cell + 1) as usize, 1.0, &species_model(&deck.wells["W1"], &RotorContext::default()).unwrap()).unwrap();
         let states_cells: f64 = cells.iter().sum::<f64>() * 1.0;
         let states_grains: f64 = well.density_of_states.iter().sum::<f64>() * 42.0;
@@ -1424,7 +1520,8 @@ Potential[kcal/mol] 2\n        0. 1.\n      End\n";
     #[test]
     fn isomerization_rates_obey_detailed_balance_exactly() {
         for deck in [DECK.to_string(), deck_with_tunneling()] {
-            let balance = isomerization_detailed_balance(&build(&deck, &MessNetworkSettings::default()).unwrap().network);
+            let network = build(&deck, &MessNetworkSettings::default()).unwrap().network;
+            let balance = isomerization_detailed_balance(&network, KB_CM * 300.0).unwrap();
             assert_eq!(balance.len(), 1);
             assert!(balance[0].max_relative_deviation < 1e-12, "{}", balance[0].max_relative_deviation);
         }
@@ -1549,7 +1646,7 @@ Potential[kcal/mol] 2\n        0. 1.\n      End\n";
         for (w, c) in [(0, 1), (1, 0)] {
             assert!(first_open_grain(&m.network.wells[w], c) >= w2_ground, "well {w}");
         }
-        assert!(isomerization_detailed_balance(&m.network)[0].max_relative_deviation < 1e-12);
+        assert!(isomerization_detailed_balance(&m.network, KB_CM * 300.0).unwrap()[0].max_relative_deviation < 1e-12);
     }
 
     #[test]
@@ -1611,7 +1708,8 @@ Potential[kcal/mol] 2\n        0. 1.\n      End\n";
         //   k_inf = (kT/h) [Q_vib(TS) Q_rot(TS)] / [Q_vib(W1) Q_rot(W1)] exp(-E0/kT).
         use crate::masterequation::chemical_activation_steady_state::LinearSolver;
         let deck = parse_mess_input(include_str!("../../examples/c2h3_chemical_activation.inp")).unwrap();
-        let m = chemical_activation_model_from_mess(&deck, &MessNetworkSettings::default()).unwrap();
+        let settings = MessNetworkSettings { grain_width_cm1: Some(20.0), ..Default::default() };
+        let m = chemical_activation_model_from_mess(&deck, &settings).unwrap();
         let run = ChemicalActivationRun {
             temperatures_kelvin: vec![1000.0],
             pressures_torr: vec![760.0],
@@ -1679,27 +1777,41 @@ Potential[kcal/mol] 2\n        0. 1.\n      End\n";
 
     #[test]
     fn the_deck_runs_through_the_chemical_activation_driver() {
-        for deck in [DECK.to_string(), deck_with_tunneling()] {
-            let m = build(&deck, &MessNetworkSettings::default()).unwrap();
-            let run = ChemicalActivationRun {
-                temperatures_kelvin: m.temperatures_kelvin.clone(),
-                pressures_torr: m.pressures_torr.clone(),
-                options: ChemicalActivationOptions {
-                    collision_model: m.collision_model,
-                    steady_state: SteadyState::Intermediate { barrier: AbsorbingBarrier::default() },
-                },
-                solver: LinearSolver::BandedCholesky,
-                source: SourceSpecification::ThermalEntrance { channels: m.entrance_channels.clone() },
-                tolerance: 1e-8,
-            };
-            let results = run_chemical_activation(&m.network, &run).unwrap();
-            assert_eq!(results.len(), 4);
-            for r in &results {
-                let products = r.result.channels.iter().find(|c| c.name == "B2P").unwrap();
-                assert!(products.flux > 0.0);
-                assert!((r.result.mass_balance - 1.0).abs() < 1e-8);
-            }
+        let m = build(DECK, &resolved_grid_settings()).unwrap();
+        let run = ChemicalActivationRun {
+            temperatures_kelvin: m.temperatures_kelvin.clone(),
+            pressures_torr: m.pressures_torr.clone(),
+            options: ChemicalActivationOptions {
+                collision_model: m.collision_model,
+                steady_state: SteadyState::Intermediate { barrier: AbsorbingBarrier::default() },
+            },
+            solver: LinearSolver::BandedCholesky,
+            source: SourceSpecification::ThermalEntrance { channels: m.entrance_channels.clone() },
+            tolerance: 1e-8,
+        };
+        let results = run_chemical_activation(&m.network, &run).unwrap();
+        assert_eq!(results.len(), 4);
+        for r in &results {
+            let products = r.result.channels.iter().find(|c| c.name == "B2P").unwrap();
+            assert!(products.flux > 0.0);
+            assert!((r.result.mass_balance - 1.0).abs() < 1e-8);
         }
+    }
+
+    #[test]
+    fn tunneling_open_inside_an_automatic_reservoir_is_an_invalid_regime() {
+        let m = build(&deck_with_tunneling(), &resolved_grid_settings()).unwrap();
+        let error = low_energy_reservoirs(&m.network, 300.0, m.collision_model).unwrap_err();
+        assert!(error.contains("open reactive grain") && error.contains("tunneling"), "{error}");
+    }
+
+    #[test]
+    fn an_unresolved_one_grain_reservoir_fails_with_refinement_guidance() {
+        let unresolved = build(DECK, &MessNetworkSettings::default()).unwrap();
+        let error = low_energy_reservoirs(&unresolved.network, 300.0, unresolved.collision_model).unwrap_err();
+        assert!(error.contains("one-grain") && error.contains("refine"), "{error}");
+        let resolved = build(DECK, &resolved_grid_settings()).unwrap();
+        low_energy_reservoirs(&resolved.network, 300.0, resolved.collision_model).unwrap();
     }
 
     /// A + B <=> AB given by rotational constants and masses (m_AB = m_A + m_B), with excited electronic levels in AB and
@@ -1889,7 +2001,8 @@ End
         // excess at its concentration; the asymptote is the bimolecular ground energy (here the CO2 well bottom, so the
         // partner ground energy is 0).
         use crate::masterequation::fragment_partition::FragmentKernel;
-        let m = build(&fragment_deck(PRIOR_BLOCK, "667 667 1388 2349"), &MessNetworkSettings::default()).unwrap();
+        let settings = resolved_grid_settings();
+        let m = build(&fragment_deck(PRIOR_BLOCK, "667 667 1388 2349"), &settings).unwrap();
         let network = &m.network;
         let co2 = network.wells.iter().position(|w| w.name == "CO2").expect("the fragment well");
         let w2 = network.wells.iter().position(|w| w.name == "W2").unwrap();
@@ -1904,10 +2017,17 @@ End
             }
             other => panic!("{other:?}"),
         }
+        // On this deck grid the prior partition also populates the CO2 automatic reservoir.
+        // Its implicit reverse association is reactive, so the operator must fail closed rather
+        // than silently treating that association as closed or lumping a nonthermal distribution.
         let options = ChemicalActivationOptions { collision_model: m.collision_model, steady_state: SteadyState::Final };
-        let op = crate::masterequation::chemical_activation_operator::assemble_operator(network, &Conditions { temperature_kelvin: 500.0, pressure_torr: 760.0 }, &options).unwrap();
-        let symmetrized = crate::masterequation::chemical_activation_steady_state::symmetrize(&op).unwrap();
-        assert!(symmetrized.max_relative_asymmetry < 1e-10, "{:e}", symmetrized.max_relative_asymmetry);
+        let error = crate::masterequation::chemical_activation_operator::assemble_operator(
+            network,
+            &Conditions { temperature_kelvin: 500.0, pressure_torr: 760.0 },
+            &options,
+        )
+        .unwrap_err();
+        assert!(error.contains("implicit reverse fragment association"), "{error}");
     }
 
     #[test]
@@ -1929,7 +2049,7 @@ End
             "    GroundEnergy[kcal/mol] 0.0\n  End\n  Well W1",
             &format!("    GroundEnergy[kcal/mol] 0.0\n    LumpedState\n    ExcessFragment O2\n    PartnerConcentration[molecule/cm^3] {concentration:e}\n  End\n  Well W1"),
         );
-        let m = build(&deck, &MessNetworkSettings::default()).unwrap();
+        let m = build(&deck, &resolved_grid_settings()).unwrap();
         let network = &m.network;
         let r = network.wells.iter().position(|w| w.name == "R").expect("the lumped reactant state");
         assert_eq!(network.wells[r].grain_count(), 1);
@@ -1967,5 +2087,59 @@ End
         let w1_global = global.network.wells.iter().find(|w| w.name == "W1").unwrap();
         assert_eq!(format!("{:?}", w1.energy_transfer), format!("{:?}", w1_global.energy_transfer));
         assert_eq!(format!("{:?}", w1.lennard_jones), format!("{:?}", w1_global.lennard_jones));
+    }
+
+    #[test]
+    fn constant_bath_preparation_uses_deck_conditions_for_thermal_entrance() {
+        use crate::masterequation::chemical_activation_sources::thermal_entrance_source;
+        use crate::masterequation::preparation_input::{
+            preparation_from_deck, preparation_from_deck_in_constant_bath, BathSegmentSpec, DistributionSpec,
+            PreparationSpec, SourceSpec,
+        };
+        use crate::masterequation::source_profiles::TimeProfile;
+
+        let deck = parse_mess_input(DECK).unwrap();
+        let model = model();
+        let spec = PreparationSpec {
+            initial: None,
+            sources: vec![SourceSpec {
+                name: "entrance".into(),
+                profile: TimeProfile::Feed { start_s: 0.0, end_s: None, rate: 1.0 },
+                distribution: DistributionSpec::ThermalEntrance,
+            }],
+            bath: Some(vec![
+                BathSegmentSpec { start_s: 0.0, temperature_kelvin: 100.0, pressure_torr: 10.0 },
+                BathSegmentSpec { start_s: 1.0e-6, temperature_kelvin: 1500.0, pressure_torr: 20.0 },
+            ]),
+        };
+        let conditions = Conditions { temperature_kelvin: 500.0, pressure_torr: 760.0 };
+        let constant = preparation_from_deck_in_constant_bath(&spec, &deck, &model, &conditions).unwrap();
+        let expected = thermal_entrance_source(&model.network, &model.entrance_channels, KB_CM * 500.0).unwrap();
+        assert_eq!(constant.channels[0].distribution.mass, expected);
+        assert_eq!(constant.bath.len(), 1);
+        assert_eq!(constant.bath[0].conditions.temperature_kelvin, 500.0);
+        assert_eq!(constant.bath[0].conditions.pressure_torr, 760.0);
+
+        // The time-history API intentionally retains its original first-segment source behavior.
+        let history = preparation_from_deck(&spec, &deck, &model, &conditions).unwrap();
+        let expected_history = thermal_entrance_source(&model.network, &model.entrance_channels, KB_CM * 100.0).unwrap();
+        assert_eq!(history.channels[0].distribution.mass, expected_history);
+        assert_eq!(history.bath.len(), 2);
+        assert_ne!(constant.channels[0].distribution.mass, history.channels[0].distribution.mass);
+        assert!(constant.channels[0].distribution.description.contains("constructed at 500 K"));
+        assert!(history.channels[0].distribution.description.contains("constructed at 100 K"));
+        let mut report = Vec::new();
+        crate::masterequation::report_sections::write_preparation_summary(
+            &mut report,
+            &model.network,
+            &history,
+            &[],
+        )
+        .unwrap();
+        let report = String::from_utf8(report).unwrap();
+        assert!(report.contains("source distribution constructed at 100 K"), "{report}");
+        assert!(report.contains("T = 1500 K"), "{report}");
+        assert!(report.contains("constructed once"), "{report}");
+        assert_eq!(spec.bath.unwrap().len(), 2, "the input spec must not be mutated");
     }
 }

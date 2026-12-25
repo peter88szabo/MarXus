@@ -68,7 +68,9 @@ The tables come in three views: by temperature, by pressure, and temperature–p
 
 **What it does not give:** the later thermal reaction of the stabilized adducts, and thermal rate coefficients.
 
-## 7. Validation
+## 7. Tests and historical validation
+
+The external numbers below are **historical stored comparisons**, not current-tree predictive validation. MarXus revision/dirty/toolchain provenance is `unknown`; model matching and exclusions are in [validation status](../validation_status.md).
 
 **ZZ-allyl + O₂, four wells** (MESS Eckart model, 760 Torr, 270–330 K):
 - **Prompt products.** k(R → IEPOX + OH) = k∞Φ_P5 agrees with CSE's G13 eq. 21 within 0.44% (P1 0.11%, P7 0.18%), and is 0.44–0.74% above MESS.

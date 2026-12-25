@@ -11,12 +11,14 @@ use crate::molecule::MolType;
 use crate::molecule::MoleculeBuilder;
 use crate::rrkm::rrkm_rate::get_kE;
 use crate::constants::CM1_TO_KCAL;
-use crate::utils::print_rates::print_rrkm_rates;
+use crate::utils::print_rates::print_rrkm_rates_with_provenance;
+use crate::utils::provenance::{write_header as write_provenance_header, RunProvenance};
 use crate::utils::time::format_duration;
 use std::time::Instant;
 
 //+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 fn main() {
+    let mut provenance = RunProvenance::capture();
     let logo = r#"
 ================================================================
 
@@ -25,9 +27,6 @@ fn main() {
     M M M M    AAAAAAA    RRRRR       X       U   U     SSSS
     M  M  M    A     A    R   R      X X      U   U         S
     M     M    A     A    R    R    X   X     UUUUU    SSSSS
-
-                       Version: 0.1
-                      28. Jan. 2026
 
  Author: Peter Szabo
  Email: peter88szabo@gmail.com
@@ -54,6 +53,7 @@ fn main() {
 ================================================================
 "#;
     println!("{}", logo);
+    println!(" Package version: {}\n", env!("CARGO_PKG_VERSION"));
 
     let start_time = Instant::now();
 
@@ -213,7 +213,15 @@ fn main() {
 
     let fname = "microcanonical_rates_new.dat";
 
-    print_rrkm_rates(fname, nbin_dH0, nebin, dE, dH0, &kRRKM);
+    provenance.set("dE-cm1", dE.to_string());
+    provenance.set("Emax-cm1", Emax.to_string());
+    provenance.set("dH0-cm1", dH0.to_string());
+    provenance.set("energy-bins", nebin.to_string());
+    let stdout = std::io::stdout();
+    let mut report = stdout.lock();
+    write_provenance_header(&mut report, &provenance).unwrap();
+    drop(report);
+    print_rrkm_rates_with_provenance(fname, nbin_dH0, nebin, dE, dH0, &kRRKM, &provenance);
 
     let end_time = Instant::now();
 

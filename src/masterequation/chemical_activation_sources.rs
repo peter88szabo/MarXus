@@ -66,6 +66,17 @@ pub fn thermal_distribution(rho: &[f64], grain_width_cm1: f64, kt_cm1: f64) -> R
     from_log_weights(&log_weight, "Thermal distribution")
 }
 
+/// Canonical thermal distribution of one network well, using fine-cell grain sums when retained.
+pub fn thermal_well_distribution(
+    network: &ChemicalActivationNetwork,
+    well_index: usize,
+    kt_cm1: f64,
+) -> Result<Vec<f64>, String> {
+    network.validate()?;
+    let log_weight = network.log_grain_boltzmann_weights(well_index, kt_cm1)?;
+    from_log_weights(&log_weight, "Thermal well distribution")
+}
+
 /// exp(log_weight) normalized, evaluated relative to the largest weight (no under- or overflow).
 fn from_log_weights(log_weight: &[f64], what: &str) -> Result<Vec<f64>, String> {
     if log_weight.iter().any(|l| l.is_nan() || *l == f64::INFINITY) {
@@ -133,7 +144,12 @@ pub fn thermal_entrance_source(
     if channels.is_empty() {
         return Err("Thermal entrance source: no entrance channel given.".into());
     }
-    // ln(rho k exp(-E/kT)) summed over the entrance channels of each well; -inf where no channel is open.
+    // ln(F k) summed over the entrance channels of each well; -inf where no channel is open.
+    // Fine-cell networks evaluate the transition-state flux numerator directly, avoiding both a
+    // centered-energy approximation and a 0 * infinity rate/weight reconstruction.
+    let grain_log_weights = (0..network.wells.len())
+        .map(|w| network.log_grain_boltzmann_weights(w, kt_cm1))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut log_weight: Vec<Vec<f64>> =
         network.wells.iter().map(|w| vec![f64::NEG_INFINITY; w.grain_count()]).collect();
     for &(w, c) in channels {
@@ -141,18 +157,20 @@ pub fn thermal_entrance_source(
             .wells
             .get(w)
             .ok_or_else(|| format!("Thermal entrance source: well {w} does not exist."))?;
-        let channel = well
-            .channels
-            .get(c)
-            .ok_or_else(|| format!("Thermal entrance source: well '{}' has no channel {c}.", well.name))?;
-        for i in 0..well.grain_count() {
-            let k = channel.rate_constant_s_inv[i];
-            if k > 0.0 {
-                let l = well.density_of_states[i].ln() + k.ln() - network.absolute_energy_cm1(w, i) / kt_cm1;
-                // ln(exp(a) + exp(b)) for two channels into the same well.
-                let a = log_weight[w][i];
-                log_weight[w][i] = if a == f64::NEG_INFINITY { l } else { a.max(l) + (-(a - l).abs()).exp().ln_1p() };
+        if c >= well.channels.len() {
+            return Err(format!("Thermal entrance source: well '{}' has no channel {c}.", well.name));
+        }
+        let log_flux = network.log_channel_reaction_fluxes_with_log_weights(w, c, kt_cm1, &grain_log_weights[w])?;
+        for (i, l) in log_flux.into_iter().enumerate() {
+            if l == f64::NEG_INFINITY {
+                continue;
             }
+            if !l.is_finite() {
+                return Err(format!("Thermal entrance source: invalid channel flux at well {w}, grain {i}."));
+            }
+            // ln(exp(a) + exp(b)) for two channels into the same well.
+            let a = log_weight[w][i];
+            log_weight[w][i] = if a == f64::NEG_INFINITY { l } else { a.max(l) + (-(a - l).abs()).exp().ln_1p() };
         }
     }
     if log_weight.iter().flatten().any(|l| l.is_nan() || *l == f64::INFINITY) {

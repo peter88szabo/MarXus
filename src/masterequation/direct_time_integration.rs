@@ -223,7 +223,7 @@ pub(crate) fn exit_definitions(
     let mut exits = Vec::new();
     let mut exit_rates: Vec<Vec<(usize, f64)>> = Vec::new();
     for (w, well) in network.wells.iter().enumerate() {
-        for channel in &well.channels {
+        for (c, channel) in well.channels.iter().enumerate() {
             if let ChannelDestination::Products { name } = &channel.destination {
                 exits.push(format!("{}->{name}", well.name));
                 // Rate of every state of the well into the channel (a low-energy reservoir: the Boltzmann
@@ -233,7 +233,7 @@ pub(crate) fn exit_definitions(
                         .iter()
                         .enumerate()
                         .filter(|&(_, &(sw, _))| sw == w)
-                        .map(|(s, _)| (s, op.state_rate(s, &channel.rate_constant_s_inv)))
+                        .map(|(s, _)| (s, op.state_rate(s, &op.channel_rates_s_inv[w][c])))
                         .filter(|&(_, k)| k > 0.0)
                         .collect(),
                 );

@@ -28,7 +28,7 @@ End
 
 1. **Operator.** The operator 𝐉 is assembled for the new conditions on the same grain grid: collision frequency, ⟨ΔE_down⟩(T), the kernel and its low-energy reservoir.
 2. **Populations.** They are carried over through the grains, so the vector is continuous across the jump and the total is conserved. A reservoir state of the old bath is first spread with its Boltzmann weights; the grains are then summed into the partition of the new bath.
-3. **Sources.** Every source distribution is projected again onto the states of the new segment, and the report lists that projection.
+3. **Sources.** Source distributions are constructed once and then projected onto the states of each new segment. `ThermalEntrance` uses the first segment's temperature and is **not** recomputed at later segment temperatures; the report states its construction temperature and every projection. Any reservoir-shape replacement is reported separately.
 4. **Integrator.** It restarts with its own factorization cache, so no factor of the earlier operator is reused.
 
 ## 4. Output
@@ -47,7 +47,7 @@ End
 
 - **What changes.** Only T and p change; the energy release of the reaction does not change T (an isothermal bath).
 - **Step changes only.** A continuously varying history (tabulated T(t), p(t)) is not available yet; it can be approximated by short segments.
-- **Other methods.** The steady-state and CSE methods use the deck's conditions, not the history.
+- **Other methods.** The steady-state and CSE methods use the deck's constant conditions, not the history, for both the operator and temperature-dependent source construction.
 
 ## 6. Validation and code
 

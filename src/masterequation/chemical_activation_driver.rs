@@ -42,7 +42,7 @@ use super::chemical_activation_network::{
 };
 use super::chemical_activation_observables::{evaluate_observables, ChemicalActivationResult};
 use super::chemical_activation_operator::{assemble_operator, WellCollisionData};
-use super::chemical_activation_sources::{thermal_distribution, thermal_entrance_source};
+use super::chemical_activation_sources::{thermal_entrance_source, thermal_well_distribution};
 use super::chemical_activation_steady_state::{project_source, solve_steady_state, LinearSolver};
 
 /// How the intermediates are formed.
@@ -234,15 +234,14 @@ pub fn run_thermal_well_fates(
     for &t in temperatures {
         let kt = KB_CM * t;
         for &p in pressures {
-            for (w, well) in network.wells.iter().enumerate() {
+            for w in 0..network.wells.len() {
                 let mut source: Vec<Vec<f64>> = network
                     .wells
                     .iter()
                     .map(|x| vec![0.0; x.grain_count()])
                     .collect();
-                source[w] =
-                    thermal_distribution(&well.density_of_states, network.grain_width_cm1, kt)
-                        .map_err(|e| format!("Thermal fate of well '{}': {e}", well.name))?;
+                source[w] = thermal_well_distribution(network, w, kt)
+                    .map_err(|e| format!("Thermal fate of well '{}': {e}", network.wells[w].name))?;
                 let run = ChemicalActivationRun {
                     temperatures_kelvin: vec![t],
                     pressures_torr: vec![p],
@@ -255,7 +254,7 @@ pub fn run_thermal_well_fates(
                     tolerance: 1e-8,
                 };
                 let result = run_chemical_activation(network, &run)
-                    .map_err(|e| format!("Thermal fate of well '{}': {e}", well.name))?
+                    .map_err(|e| format!("Thermal fate of well '{}': {e}", network.wells[w].name))?
                     .remove(0);
                 fates.push(WellFateConditionResult {
                     conditions: result.conditions,
@@ -920,6 +919,19 @@ mod tests {
             assert_eq!(cse.wells, species);
             assert_eq!(cse.bimolecular_group, bimolecular_group);
             let yields = reactant_yields(&cse).expect("a reactant").unwrap();
+            if yields.diagnostics.status
+                != crate::masterequation::chemically_significant_eigenvalues::CseDiagnosticStatus::Accepted
+            {
+                if yields.diagnostics.chain_inverse.is_none() {
+                    assert!(yields.total.is_empty() && yields.prompt_branching.is_empty());
+                    assert_eq!(yields.diagnostics.positive_edge_absorption_reachable, None);
+                } else {
+                    assert!(!yields.prompt_branching.is_empty() && !yields.well_fates.is_empty());
+                    assert!(yields.diagnostics.positive_edge_absorption_reachable.is_some());
+                }
+                assert!(!yields.warnings.is_empty());
+                continue;
+            }
             for (x, name) in yields.channels.iter().enumerate() {
                 let products: f64 = fss
                     .channels

@@ -1,6 +1,6 @@
 # Validation: H + C₂H₂ ⇌ C₂H₃, MarXus versus stored MESS results
 
-**Date:** 2026-10-06. All MarXus results come from the current working tree (uncommitted) and were run on at most 4 cores.
+**Historical run date:** 2026-10-06, on at most 4 cores. Although the old note says “uncommitted”, it records no commit hash or complete dirty-state/toolchain metadata; those fields are therefore **unknown**, not inferred retroactively. These are stored comparisons, not a current-tree validation. See [validation evidence and provenance](../../docs/validation_status.md).
 
 **Re-run 2026-10-06** with the Neufeld collision integral (the new default); all numbers below are from that run (`../../reports/collision_integral_neufeld.md`).
 
@@ -293,7 +293,7 @@ Warnings on the full deck: 6 for inverse iteration, 7 for LAPACK.
 
 ![diagnostics](plots/method_diagnostics.png)
 
-**Source.** `method_comparison.csv`, `../method_comparison.py`; full description in `../../reports/method_comparison.md`.
+**Source.** `method_comparison.csv`, `../method_comparison.py`, and the explicit `method_comparison_exclusions.csv`. The historical `../../reports/method_comparison.md` reference is untracked; the tracked CSVs are the available evidence.
 
 **Exact identities**, at the 30 conditions where λ₁ is resolved (750–2000 K):
 - **Equal in all printed digits:**
@@ -306,7 +306,18 @@ Warnings on the full deck: 6 for inverse iteration, 7 for LAPACK.
 - **CSE loss balance:** 1.4·10⁻⁵.
 - **Sum rule:** 5.3·10⁻⁸.
 
-**At 300–500 K (grey crosses in the plot)** the precision floor exceeds k_uni by 40 … 10¹³. Pulse conservation (up to 7·10⁻⁴), CSE's loss balance and λ₁ are rounding-limited there; this is the known double-precision limit for a deep well without a sink.
+**At 300–500 K (grey crosses in the plot)** the precision floor exceeds k_uni by 40 … 10¹³. The stored comparison excludes **60 identity rows** below that floor from its summary maxima; they are **not passes**. `method_comparison_exclusions.csv` lists every row and reason. Important maxima among the excluded rows are:
+
+| check | maximum absolute stored relative deviation | condition |
+|---|---:|---|
+| I5 pulse conservation | 0.000703 (fraction, i.e. 0.0703%) | 300 K, 7600 Torr |
+| I6 CSE loss balance | 2.265074 | 500 K, 2280 Torr |
+| I7 `lambda_1 = k_uni` sum rule | 1.739·10¹⁰ | 300 K, 7600 Torr |
+| E: inverse iteration versus LAPACK `k_uni` | 1.8645917·10⁻⁴ | 300 K, 76 Torr |
+| I3: one-well CSE `k(W→P) = k_uni` | 1.8642441·10⁻⁴ | 300 K, 76 Torr |
+| I6 CSE capture balance | 0 (excluded by policy, not counted as a pass) | below-floor rows |
+
+This is the known double-precision limit for a deep well without a sink. The resolved identity claims above do not include these rows; higher precision or a better-conditioned formulation is required before using them for validation. See [validation evidence and provenance](../../docs/validation_status.md).
 
 **Run time on 4 cores** (40 conditions): absorbing barrier 7 s, CSE 51 s, SteadyStateOlzmann with LAPACK 71 s, TimeIntegration 661 s.
 

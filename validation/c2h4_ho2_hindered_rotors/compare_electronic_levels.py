@@ -5,10 +5,13 @@ Compares, with the MESS Eckart model, the high-pressure rate coefficients and th
 and the change from the base deck (reference_mess/, marxus_output/mess_eckart_*) in each code.
 Writes electronic_levels_comparison.csv and prints a summary (electronic_levels_summary.txt).
 """
-import csv, os, re
+import csv, os, re, sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+from output_tables import read_tables  # noqa: E402
+
 BAR_TO_TORR = 750.0616827041697
 
 
@@ -33,22 +36,6 @@ def read_mess_out(path):
         else:
             high[float(m_t.group(1))] = table
     return high, pressure
-
-
-def read_tables(path):
-    blocks, title, header = {}, None, None
-    for line in open(path):
-        line = line.rstrip("\n")
-        if line.startswith("# "):
-            title, header = line[2:], None
-            blocks[title] = []
-        elif not line.strip() or title is None:
-            continue
-        elif header is None:
-            header = line.split(",")
-        else:
-            blocks[title].append({h: (float(v) if v else np.nan) for h, v in zip(header, line.split(","))})
-    return blocks
 
 
 def block(blocks, prefix):

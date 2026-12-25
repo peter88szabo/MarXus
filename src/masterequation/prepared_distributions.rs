@@ -16,7 +16,7 @@
 //! truncation is allowed (an intentional conditioning on the represented interval).
 
 use super::chemical_activation_network::ChemicalActivationNetwork;
-use super::chemical_activation_sources::thermal_distribution;
+use super::chemical_activation_sources::thermal_well_distribution;
 use crate::constants::KB_CM;
 pub use crate::numeric::special_functions::{erf, normal_interval_probability};
 
@@ -169,7 +169,7 @@ pub fn thermal(network: &ChemicalActivationNetwork, w: usize, preparation_temper
         return Err(format!("{what}: the temperature must be positive."));
     }
     let mut mass = empty_mass(network);
-    mass[w] = thermal_distribution(&network.wells[w].density_of_states, network.grain_width_cm1, KB_CM * preparation_temperature_kelvin)?;
+    mass[w] = thermal_well_distribution(network, w, KB_CM * preparation_temperature_kelvin)?;
     GrainDistribution::normalized(mass, 0.0, format!("{what} in well '{}'", network.wells[w].name))
 }
 

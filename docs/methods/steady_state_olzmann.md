@@ -87,7 +87,9 @@ There is no bimolecular-to-well (stabilization) rate here: in the final steady s
 
 **Without a sink and with a single exit,** every molecule leaves through that exit ($`\Phi = 1`$, O02 after eq. 13). For deep wells at low T, $`𝐉\,N = F`$ is then numerically singular, e.g. C₂H₃ at 300–500 K; the condition is reported as "not available". The thermal eigenpair is still obtained.
 
-## 7. Validation
+## 7. Tests and historical validation
+
+Current solver/identity tests are implementation evidence. The external numbers below are **historical stored comparisons** with `unknown` MarXus revision/dirty/toolchain provenance; see [validation status](../validation_status.md) for model matching and exclusions, including below-floor C₂H₃ identities.
 
 **ZZ-allyl + O₂, four wells** (`validation/ZZAllyl+O2_Gamma_Case2/`):
 - The long-time yields equal CSE (P5, escape, P1 to 6·10⁻⁷) and TimeIntegration (in all printed digits) at all 21 conditions.
@@ -103,7 +105,7 @@ There is no bimolecular-to-well (stabilization) rate here: in the final steady s
   - 300–500 K: +2.6 … +4.8% from MESS (tunneling model). The final steady state itself is singular there, but the thermal eigenpair is not;
   - 750–1750 K: −0.7 … +6.6%;
   - 2000 K: +8.2 … +16.5%. MESS's pair departs from K there by −7 … −14% (CSE's by the same amount), while k_uni·K imposes K.
-- **Low-energy reservoir state** at the bottom of the well (`reports/low_energy_reservoir_state.md`): 2 grains at 300 K, 44 at 2000 K. It keeps the thermal population complete, so k_uni is not biased.
+- **Low-energy reservoir state (historical comparison):** the stored run used 2 grains at 300 K and 44 at 2000 K. A valid multi-grain, nonreactive reservoir retains its canonical Boltzmann weight; this alone does not prove that \(k_{\mathrm{uni}}\) is unbiased. Current code rejects one-grain and reactive candidates, so new claims require a current-revision rerun with grid and convergence provenance. See [energy graining and reservoirs](energy_graining_and_reservoirs.md).
 - **Thermal k_uni** = the late-time decay rate of [TimeIntegration](direct_time_integration.md) within 4·10⁻⁶ (30 conditions, 750–2000 K). The time integration uses no eigenvector.
 
 ## 8. Code

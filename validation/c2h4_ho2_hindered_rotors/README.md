@@ -1,10 +1,10 @@
 # Hindered rotors against MESS: C₂H₄ + HO₂ → CH₂CH₂OOH → OH + oxirane
 
-**Date:** 2026-10-07. MarXus results come from the current working tree, run on at most 4 cores.
+**Historical run date:** 2026-10-07, on at most 4 cores. The MarXus commit, dirty-tree state, and toolchain were not recorded and remain **unknown**; these are stored comparisons, not a current-tree validation. See [validation evidence and provenance](../../docs/validation_status.md).
 
 ## 1. Purpose and system
 
-**Purpose.** This validates the one-dimensional hindered rotors of MarXus (`reports/hindered_rotors.md`) against a MESS run of the same deck.
+**Purpose.** This documents historical comparisons of the one-dimensional hindered rotors of MarXus against a MESS run of the same deck. The cited `reports/hindered_rotors.md` design note is untracked; the tracked CSVs and this README are the available evidence.
 
 **System.** HO₂ + C₂H₄ (P1) → CH₂CH₂OOH (W2) → OH + oxirane (P2), the HO₂ + C₂H₄ part of the C₂H₅ + O₂ example of the MESS distribution (`Examples_From_Argon/examples/test_c2h5o2/test_c2h5o2.inp`).
 - The well, both barriers and the fragments are copied unchanged.
@@ -59,7 +59,7 @@ Deviation of MarXus from MESS (`high_pressure_comparison.csv`, `plots/high_press
 | 1500 | +0.44% (+0.07%) | +0.40% (+0.11%) | +0.31% (−0.06%) |
 | 2000 | +0.34% (+0.07%) | +0.33% (+0.12%) | +0.26% (−0.02%) |
 
-- **The same tunneling model.** These are canonical averages of the microcanonical k(E), so they test the rotor-convolved densities of the well, the sums of states of both barriers and the fragment states. With the MESS Eckart model, MarXus agrees with MESS within 0.07–0.39% from 300 to 2000 K.
+- **The same tunneling model.** These are canonical averages of the microcanonical k(E), so they test the rotor-convolved densities of the well, the sums of states of both barriers and the fragment states. With the MESS Eckart model, the absolute MarXus/MESS deviations span 0.017182–0.388658% from 300 to 2000 K.
 - **Exact Eckart.** Its larger transmission adds 0.3–2.0%, most at 300 K, as in the other MESS validations (`validation/ZZAllyl+O2_Gamma_Case2/`).
 
 ## 4. Phenomenological rate coefficients
@@ -165,9 +165,9 @@ These differences give the deviations of up to +3% of the individual CSE rate co
 **Deck.** `input/c2h4_ho2_electronic_levels.inp` has test levels (not physical values) in W2 (500 cm⁻¹, g = 2) and HO₂ (7029 cm⁻¹, g = 2). Runs `run_electronic_levels.sh`, comparison `compare_electronic_levels.py` → `electronic_levels_comparison.csv`, `electronic_levels_summary.txt`. MESS Eckart model throughout.
 
 **Changes caused by the levels**, in both codes:
-- k∞ of W2: −8.333% (300 K), −32.753% (1000 K), −41.103% (2000 K), identical in MESS and MarXus.
-- HO₂ capture at 2000 K: −0.633% in both.
-- CSE coefficients: the same changes within a few hundredths of a percent, for example W2 → P1 at 300 K and 0.01 bar +23.36% (MESS) against +23.39% (MarXus).
+- k∞ of W2: −8.333% (300 K), −32.753% (1000 K), −41.103% (2000 K), equal at the displayed precision in MESS and MarXus.
+- HO₂ capture at 2000 K: −0.633% in both at the displayed precision.
+- CSE coefficients are close but not identical. For the **net P1 → P2 change**, the largest absolute MESS/MarXus difference is **0.50169 percentage point** at 1000 K and 10 bar: **8.97155%** (MESS) against **9.47324%** (MarXus). For example, W2 → P1 at 300 K and 0.01 bar changes by +23.355% (MESS) against +23.387% (MarXus).
 
 **Merging** is decided the same at every condition. **MarXus against MESS** on the variant agrees as on the base deck: k∞ within 0.02–0.39%, net P1 → P2 within +0.10 … +0.58%.
 
@@ -177,7 +177,7 @@ These differences give the deviations of up to +3% of the individual CSE rate co
 
 **K(W2/P1) = [W2]/([C₂H₄][HO₂])** (`equilibrium_constants_comparison.csv`):
 - MarXus/MESS = 0.99625 (300 K), 0.99712 (500 K), 0.99847 (1000 K), 0.99948 (2000 K), the same in the electronic-level variant;
-- the change of K by the test levels is identical in both codes: +9.0905% at 300 K, +68.715% (MESS) against +68.714% (MarXus) at 2000 K.
+- the change of K by the test levels agrees closely, but is not exactly identical: +9.090526% (MESS) against +9.090525% (MarXus) at 300 K, and +68.715449% against +68.714049% at 2000 K. The maximum absolute difference is **0.001400579 percentage point** at 2000 K.
 
 **Partition functions** (`partition_functions_comparison.csv`; MESS divided by the centre-of-mass translation of each species):
 - MarXus/MESS for P1 = HO₂ + C₂H₄ is 0.99518 (300 K) … 0.99792 (2000 K). Two properties of the 1 cm⁻¹ cell counting reproduce it to 3·10⁻⁵ at every temperature:
@@ -192,8 +192,8 @@ These differences give the deviations of up to +3% of the individual CSE rate co
 
 ## 6. Conclusion
 
-- **Rotor levels.** The hindered-rotor treatment of MarXus (Fourier basis of period 2π/σ, potential interpolated through the deck points, Kilpatrick–Pitzer reduced moment, levels convolved with the other degrees of freedom) reproduces the MESS levels of all seven rotors to every printed digit.
-- **Rate coefficients.** With the same tunneling model, the high-pressure rate coefficients agree within 0.07–0.39%, and the net P1 → P2 rate coefficient within +0.10 … +0.22% (+0.54% at 1000 K and 100 bar).
+- **Rotor levels.** The hindered-rotor treatment of MarXus (Fourier basis of period 2π/σ, potential interpolated through the deck points, Kilpatrick–Pitzer reduced moment, levels convolved with the other degrees of freedom) reproduces the MESS ground levels at the printed precision; the lowest-nine-level maximum absolute difference is **5×10⁻⁶ kcal/mol**, not exact mathematical equality.
+- **Rate coefficients.** With the same tunneling model, the absolute high-pressure deviations span 0.017182–0.388658%, and the net P1 → P2 rate coefficient differs by +0.10 … +0.22% (+0.54% at 1000 K and 100 bar).
 - **Individual CSE coefficients** of the shallow well deviate by up to 3% at poor eigenvalue separation. λ₁ agrees within 2.7%. λ₂ differs because MESS cuts the well bottom (`WellCutoff`, 300 and 500 K) and uses a pair-normalized default kernel (700, 1000 K), where MarXus keeps the whole well with an exactly normalized kernel and the reservoir state (Section 5.2). This is not related to the rotors.
 - **Merging.** MESS's direct method merges by the relaxational projection 1 − F_ne. MarXus does the same by default since 2026-10-07 (Section 5.1), and both codes merge the well at the same 15 conditions. There the net P1 → P2 agrees within +0.10 … +0.16%.
 

@@ -31,29 +31,32 @@ The comparison answers it for the actual preparation. The CSE description of the
 
 The relative deviation shows a delayed onset of products, whose absolute size is small.
 
-**Agreement time t\*:** the first output time after which the relative deviation stays ≤ X.
+**Agreement time t\*:** the first output time after which **both** the normalized absolute deviation stays ≤ the absolute tolerance (default 10⁻⁸) and the relative deviation stays ≤ X. Each output row records `CriteriaMet`, `CriteriaNotMet`, or `NotEvaluated` explicitly; these per-time labels do not override the overall endorsement status. A normalized comparison exists only when $`N_\mathrm{in}(t)>0`$; a zero-injection row is `NotEvaluated`, never a zero-error agreement, and makes the direct reference `NotEvaluated`.
 
 ## 3. Settings
 
 | deck keyword | option | meaning |
 |---|---|---|
-| `CompareWithCse X` | `--compare-with-cse X` | tolerance of the relative deviation; without it, no comparison |
+| `CompareWithCse X` | `--compare-with-cse X` | tolerance X of the relative deviation; without it, no comparison. The normalized absolute tolerance defaults to 10⁻⁸ and can be set independently through the library API |
 | `EigenSolver`, `ChemicalEigenvalueMax`, `WellProjectionThreshold`, `ChemicalSubspaceCriterion` | as for CSE | the CSE description that is propagated |
-| `TimeRange[s]`, `TimesPerDecade`, `IntegrationTolerance` | as for TimeIntegration | the output times, which are also the resolution of t* |
+| `TimeRange[s]`, `TimesPerDecade`, `IntegrationTolerance` | as for TimeIntegration | the output times, which are also the resolution of t*, and the tolerances recorded for the direct reference |
 
 **Requirements:**
 - a constant bath (no `Bath` block, or one segment), since the rate coefficients change with T and p;
 - the final variant, without an absorbing barrier;
-- wells in equilibrium with a bimolecular species have no CSE species and are not compared (noted).
+- wells in equilibrium with a bimolecular species have no CSE species and are not compared (noted);
+- the direct result must have been produced with the supplied integration settings and the same preparation: channel names/order, bath segment, and every channel's `injected_until(t)` metadata must match. The injected amounts are checked against the pure source-profile functions, so editing only the direct result's $`N_\mathrm{in}`$ metadata cannot improve its deviation or reference status. The direct relative tolerance must be **strictly tighter** than the relative acceptance criterion. The integrator's raw absolute tolerance applies to state components, so at **every** output it must satisfy $`\mathrm{atol}_\mathrm{direct}/N_\mathrm{in}(t)<\mathrm{atol}_\mathrm{CSE}`$; comparing the raw value directly with the normalized CSE tolerance is invalid. Otherwise the comparison is `NotEvaluated` and the report gives the required raw scale, even if the curves happen to agree;
+- the output grid must be nonempty, positive, finite and increasing. Direct population, exit-yield and injected-amount arrays must have the expected dimensions and finite values; malformed references return an error instead of panicking or being silently truncated.
 
 ## 4. Output
 
 **Report** (section "CSE description in time"):
 - the chemical eigenvalues;
 - the lowest relaxation eigenvalue $`\lambda_\mathrm{relax}`$;
+- overall comparison and direct-reference statuses (`Accepted`, `InvalidRegime`, or `NotEvaluated`) and the actual direct tolerances;
 - t\*, $`t^*\lambda_\mathrm{relax}`$ (t\* in relaxation times) and the conversion at t\*;
 - notes and warnings;
-- per output time: the absolute and relative deviation, the species or channel where it is largest, and $`X`$, $`Y`$ of both descriptions.
+- per output time: `CriteriaMet` / `CriteriaNotMet` / `NotEvaluated`, absolute and relative deviation (empty when unevaluated), the species or channel where it is largest, and $`X`$, $`Y`$ of both descriptions. Overall `Accepted` additionally requires an accepted direct reference and CSE regime;
 
 **CSV:** the block `# CSE description in time …`.
 
@@ -73,6 +76,8 @@ The relative deviation shows a delayed onset of products, whose absolute size is
 | cold start | ln(n)/λ₁ = the incubation time of the time integration (10⁻⁵); agreement only after τ_inc |
 | two wells with an impulse and a feed | late relative deviation below 10⁻⁴ |
 | refusals | a bath history and the intermediate variant |
+| acceptance policy | both criteria are required; equal/looser direct tolerances give `NotEvaluated`; raw absolute tolerance is checked after division by $`N_\mathrm{in}`$ at every output; missing agreement or an invalid CSE regime gives `InvalidRegime` |
+| zero/malformed reference | zero injection gives `NotEvaluated`, no accepted rows and no agreement time; empty grids, short population/exit arrays, and mismatched channel, injected-amount or bath metadata return descriptive errors |
 
 **C₂H₃ shock heating** (`validation/c2h3_mess_example/`, Section 4.9): agreement within 1% from t\* = 31.6 ns, which is 2.5 τ_inc or 7.4 relaxation times, at a conversion of 2.8·10⁻⁴.
 

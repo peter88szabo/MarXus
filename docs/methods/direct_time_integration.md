@@ -101,7 +101,9 @@ The quantities are explained in [transient diagnostics](../features/transient_di
 
 The method has no physical restriction beyond the master equation itself. The output time range must cover the slowest process of interest. Thermal decay of deep wells at low T (k_uni ≪ 1 s⁻¹) is slower than any practical range; at the last time those populations are reported as left in the wells.
 
-## 7. Validation
+## 7. Tests and historical validation
+
+The unit tests below exercise the current implementation. External MESS comparisons are **historical stored evidence** with `unknown` MarXus revision/dirty/toolchain provenance; see [validation status](../validation_status.md) for model matching, six-digit `%.6g` precision, and below-floor exclusions.
 
 **Unit tests (8, integrator):**
 - exponential decay;
@@ -119,7 +121,7 @@ The method has no physical restriction beyond the master equation itself. The ou
 - **absorbing-barrier operator:** a pulse ends in the stabilization yields of the intermediate steady state.
 
 **ZZ-allyl + O₂, four wells** (pulse, Rodas4, 10⁻¹² … 10² s, MESS Eckart model, 21 conditions; `validation/ZZAllyl+O2_Gamma_Case2/`):
-- At t = 100 s every yield equals SteadyStateOlzmann to all 7 printed digits; the total stays 100.0%.
+- At t = 100 s every yield equals SteadyStateOlzmann to all 6 printed significant digits (`%.6g`); the total stays 100.0%.
 - Time scales at 300 K, 760 Torr (`plots/time_evolution_300K_760torr.png`):
   - redissociation to R within 10⁻⁹ s (78.8%);
   - IEPOX + OH from chemically activated G4 by 10⁻⁸ s (0.521%);

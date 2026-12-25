@@ -71,8 +71,9 @@ Eqs. 27, 28 and 30 above hold for the groups with $`\lambda \le n`$; eq. 21 runs
 
 **Yields from the rate coefficients** (`reactant_yields`):
 - **Prompt branching of R:** bimolecular-to-bimolecular + bimolecular-to-well, % of the net reaction.
-- **Thermal fate of each well:** the absorbing chain $`B = (𝐈 - 𝐐)^{-1} 𝐀`$ of the well rate coefficients.
-- **Long-time yields:** direct + through the wells. They equal the final steady state exactly (Section 7).
+- **Thermal fate of each well:** the absorbing chain $`B = (𝐈 - 𝐐)^{-1} 𝐀`$ of the well rate coefficients. The stored diagonal $`k_i`$ is used as the loss; it is **not** recomputed from the same outgoing rates used to construct $`𝐐`$ and $`𝐀`$. Their independent mismatch is reported.
+- **Long-time yields:** direct + through the wells. They equal the final steady state exactly when the kinetic chain and spectrum are resolved (Section 7). Chain eventual return is compared independently with the complete-spectrum return.
+- **Fail-closed normalization:** a nonpositive stored diagonal loss is not sign-flipped and is not replaced by an outgoing-rate sum. The raw CSE rates remain available, but the chain and normalized yields are marked `InvalidRegime` and left empty. A prompt or eventual net reaction must be both positive and above its capture-scaled resolution; a small remainder of either sign is not normalized into branching fractions. A computed `InvalidRegime` chain may retain its values for diagnosis, explicitly without endorsement; if only the eventual-net normalization is unresolved, prompt branching, well fates, inverse/spectral diagnostics and reachability are retained while direct/via/total fractions remain empty. `NotEvaluated` and uncomputed invalid chains have empty yield arrays and `None` (empty report cell), not `false`, for unevaluated absorption reachability.
 
 ## 3. Algorithm
 
@@ -86,7 +87,15 @@ Eqs. 27, 28 and 30 above hold for the groups with $`\lambda \le n`$; eq. 21 runs
 - the lowest non-chemical eigenvalue $`\Lambda_{n+1}`$ and the separation $`\Lambda_n/\Lambda_{n+1}`$, with a warning above 0.1. This warning is stricter than the merging criterion and says so;
 - the relaxational projections;
 - the loss balance and detailed balance;
+- projection-inverse condition, left/right residuals and forward-error indicators;
+- sparse-operator eigen residuals and eigenvector orthogonality for every denominator mode, unresolved-mode labels, and rate-matrix cancellation ratios;
+- independent prompt return over all nonchemical modes and eventual return over the complete spectrum, compared with the closure-assigned own-row value;
+- signed logarithmic scaling of cross-channel spectral sums, so forming a capture ratio or a product of couplings cannot overflow/underflow prematurely when the final rate is representable; unresolved cancellation, including a nonzero rounding residual with sum-of-absolute-terms/result above 10¹², is an error rather than a silent zero or physical rate;
+- outgoing-well-rate sign checks scaled by the stored diagonal loss in the same row (both in s⁻¹), never by the unrelated capture coefficient in cm³/s;
+- absorbing-chain condition/residuals, positive-edge absorption reachability, fundamental/fate signs, fate mass, and chain-versus-spectral eventual return/net;
 - the double-precision floor.
+
+Each diagnostic has an explicit policy: numerical failures return an error; `InvalidRegime` means computed but not endorsed; `NotEvaluated` means required information is unavailable. Status codes in numeric tables are 0 = `Accepted`, 1 = `InvalidRegime`, 2 = `NotEvaluated`. Negative values are never clamped: significant invalid signs and tiny unresolved signs are reported separately. Dense-inverse left/right residuals are induced infinity norms (maximum row sums), not maximum absolute entries. Spectral cells that are `NotEvaluated`, and nonfinite or unavailable yield cells, are empty in CSV output rather than numeric `NaN` fields.
 
 ## 4. Settings
 
@@ -109,9 +118,9 @@ Eqs. 27, 28 and 30 above hold for the groups with $`\lambda \le n`$; eq. 21 runs
 **Rate coefficients from every well** (1/s). Then, for the reactant:
 - **Bimolecular-to-bimolecular rate coefficients** $`k(R\to P)`$ (cm³/s, eq. 21), with **yields** (% of the net reaction of R);
 - **Bimolecular-to-well rate coefficients** $`k(R\to W)`$ (cm³/s, eq. 28), with **yields**;
-- **Capture, return and net reaction of R**;
+- **Capture, return and net reaction of R**, plus independent spectral return, closure deviation, eventual return and status; spectral/deviation cells are empty when their status is `NotEvaluated`;
 - **Thermal fate of each well** (%);
-- **Long-time yields:** direct, through the wells, total (% of the eventual net reaction).
+- **Long-time yields:** direct, through the wells, total (% of the eventual net reaction), plus raw chain condition, loss/fate balances, eventual-return deviation, capture residual and absorption reachability.
 - **Rate coefficients from every product** P: P → species, P → other channels, capture, return, net (cm³/s).
 - **κ** of every well and bimolecular channel.
 
@@ -130,15 +139,17 @@ All of these come in three views: by temperature, by pressure, and temperature�
 
 **Time scale.** The rate coefficients describe the kinetics for $`t \gg 1/\Lambda_{n_w+1}`$. They exist only while the eigenvalues are separated. Otherwise the wells are merged into species (G13 Sec. IV; Section 2), and the rate coefficients are those of the merged species.
 
-**Rounding noise.** Entries many orders of magnitude below the largest of their row are rounding noise, and may be negative. MESS shows the same.
+**Rounding noise.** Entries many orders of magnitude below the largest of their row are rounding noise, and may be negative. MESS shows the same. MarXus does not clamp them: significant negative thermal rates make the result `InvalidRegime`; tiny unresolved signs are identified separately. Net prompt and eventual-net reactions must be positive **and larger than the capture-scaled resolution** before normalization. A tiny positive remainder is just as unendorsed as a tiny negative one. The all-pairs eigenvector orthogonality check is independent but costs O(n³); it is a diagnostic cost in addition to the dense full-spectrum decomposition, not a sparse-solver replacement.
 
 **What it does not give:** the time dependence before the relaxation is over, time profiles of sources and bath histories (TimeIntegration gives them). Non-thermal sources are projected onto prompt yields and post-relaxation species populations (Section 5). The long-time yields of a thermal source come out exactly; see Section 7.
 
-## 7. Validation and identities
+## 7. Historical comparisons and identities
+
+The algebraic identities and current unit tests are implementation evidence. The MESS numbers below are **historical stored comparisons** whose MarXus revision, dirty-tree state, and toolchain are `unknown`; model matching and exclusions are in [validation evidence and provenance](../validation_status.md). They are not current-tree predictive validation or universal accuracy bounds.
 
 **Identity with the final steady state.** With all eigenpairs, the long-time yields reconstructed from the CSE rate coefficients equal $`k_x^T\,𝐉^{-1} F`$ of [SteadyStateOlzmann](steady_state_olzmann.md).
 - Both are $`\sum_\lambda p^{(x)}_\lambda p^{(R)}_\lambda/(\Lambda_\lambda Q_R)`$ over all eigenpairs, independently of the separation.
-- Test `cse_long_time_yields_equal_the_final_steady_state_yields`: 10⁻⁸.
+- Test `cse_long_time_yields_equal_the_final_steady_state_yields`: 10⁻⁸ for an `Accepted`, resolved chain. `NotEvaluated` and uncomputed invalid chains are not counted as successful validations; computed `InvalidRegime` values are diagnostic only.
 - Case 2: IEPOX + OH at 300 K, 760 Torr is 2.45778% from both. Over all 21 conditions P5, the escape and P1 agree to within 6·10⁻⁷, the printed precision. P7, at most 0.008% of the reaction, agrees to 1·10⁻⁴: it is formed through G6, whose CSE entries are at the rounding level.
 
 **One well.** The CSE well → product rate coefficient equals the eigenvector-average $`k_{\mathrm{uni}}`$ (test, 10⁻⁸).
@@ -168,7 +179,7 @@ All of these come in three views: by temperature, by pressure, and temperature�
 
 **Species merging** (`reports/cse_species_merging.md`):
 - tests on a two-well network with a low isomerization barrier: A and B merge into `A+B` when the threshold lies between $`\Lambda_1`$ and $`\Lambda_2`$; $`Q_{A+B} = Q_A + Q_B`$; the merged species decays with $`k_{\mathrm{uni}}`$ of the thermal eigenvector (10⁻⁸);
-- with one species and with none (both wells in the bimolecular group), the long-time yields still equal the final steady state (10⁻⁸): the identity holds for any invertible group matrix;
+- with one species, the long-time yields still equal the final steady state (10⁻⁸) when the chain is resolved; with no kinetic species (both wells in the bimolecular group), unassigned chemical-mode population makes the independent return and reactant yields `NotEvaluated` rather than applying the no-free-well closure identity;
 - separated wells are not merged with the default threshold;
 - the partition (three tests): wells in equilibrium form one group and a decoupled well joins the bimolecular group; the partition with the largest projection is chosen; a well with a small projection joins the group whose projection it raises.
 

@@ -2,11 +2,22 @@
 name = "MarXus"
 version = "0.1.0"
 edition = "2021"
+autobins = false
+default-run = "MarXus"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[[bin]]
+name = "MarXus"
+path = "src/bin/marxus.rs"
+
+[[bin]]
+name = "marxus-legacy-demo"
+path = "src/main.rs"
+
 [dependencies]
 rayon = "1"
+rustfft = "6.4"
 
 [features]
 default = ["openblas"]

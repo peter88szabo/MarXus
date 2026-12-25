@@ -152,6 +152,7 @@ fn dsyevd_all_eigenpairs(matrix: &[Vec<f64>]) -> Result<(Vec<f64>, Vec<Vec<f64>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "openblas")]
     use crate::numeric::symmetric_eigen::symmetric_eigen;
 
     fn pseudo_random(seed: &mut u64) -> f64 {
