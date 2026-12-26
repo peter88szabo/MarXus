@@ -25,6 +25,7 @@
 use super::chemical_activation_network::{
     ChannelDestination, ChemicalActivationNetwork, ChemicalActivationOptions, Conditions,
 };
+use super::chemical_activation_observables::ProductChannelId;
 use super::chemical_activation_operator::{assemble_operator, ChemicalActivationOperator};
 use super::chemical_activation_steady_state::{project_source, symmetrize, SYMMETRY_TOLERANCE};
 use crate::numeric::banded_solvers::{BandedCholeskyFactor, SymmetricBandMatrix};
@@ -202,6 +203,20 @@ impl<'a> MasterEquationSystem<'a> {
         })
     }
 
+    /// Set constant formation on retained states and directly into exits, with dimension checks.
+    pub(crate) fn set_formation(
+        &mut self,
+        formation: Vec<f64>,
+        exit_formation: Vec<f64>,
+    ) -> Result<(), String> {
+        if formation.len() != self.op.dimension() || exit_formation.len() != self.exit_rates.len() {
+            return Err("Time integration: formation and exit dimensions differ from the system.".into());
+        }
+        self.formation = formation;
+        self.exit_formation = exit_formation;
+        Ok(())
+    }
+
     /// Exit rates (state, k) of the system.
     pub(crate) fn exit_rates(&self) -> &[Vec<(usize, f64)>] {
         &self.exit_rates
@@ -220,15 +235,49 @@ pub(crate) fn exit_definitions(
     op: &ChemicalActivationOperator,
     absorbing: bool,
 ) -> (Vec<String>, Vec<Vec<(usize, f64)>>) {
-    let mut exits = Vec::new();
-    let mut exit_rates: Vec<Vec<(usize, f64)>> = Vec::new();
+    exit_definitions_excluding(network, op, absorbing, None)
+}
+
+/// Exit names and rates, plus the unambiguous per-well stabilization indices used by coupled ledgers.
+#[derive(Debug)]
+pub(crate) struct ExitDefinitionSet {
+    pub names: Vec<String>,
+    pub rates: Vec<Vec<(usize, f64)>>,
+    /// Index of `stab(well 0)`; subsequent wells occupy consecutive indices. Well names need not be unique.
+    pub stabilization_start: Option<usize>,
+}
+
+/// Exit definitions with one exit-product channel omitted from the terminal-yield ledger. Its loss
+/// remains in the operator; coupled callers use that loss as a transfer to another master equation.
+pub(crate) fn exit_definitions_excluding(
+    network: &ChemicalActivationNetwork,
+    op: &ChemicalActivationOperator,
+    absorbing: bool,
+    exclude: Option<ProductChannelId>,
+) -> (Vec<String>, Vec<Vec<(usize, f64)>>) {
+    let definitions = exit_definitions_excluding_with_metadata(network, op, absorbing, exclude);
+    (definitions.names, definitions.rates)
+}
+
+/// Construct exit definitions while retaining their well-indexed stabilization layout.
+pub(crate) fn exit_definitions_excluding_with_metadata(
+    network: &ChemicalActivationNetwork,
+    op: &ChemicalActivationOperator,
+    absorbing: bool,
+    exclude: Option<ProductChannelId>,
+) -> ExitDefinitionSet {
+    let mut names = Vec::new();
+    let mut rates: Vec<Vec<(usize, f64)>> = Vec::new();
     for (w, well) in network.wells.iter().enumerate() {
         for (c, channel) in well.channels.iter().enumerate() {
+            if exclude == Some(ProductChannelId { well: w, channel: c }) {
+                continue;
+            }
             if let ChannelDestination::Products { name } = &channel.destination {
-                exits.push(format!("{}->{name}", well.name));
+                names.push(format!("{}->{name}", well.name));
                 // Rate of every state of the well into the channel (a low-energy reservoir: the Boltzmann
                 // average over its grains).
-                exit_rates.push(
+                rates.push(
                     op.states
                         .iter()
                         .enumerate()
@@ -242,8 +291,8 @@ pub(crate) fn exit_definitions(
     }
     for (w, well) in network.wells.iter().enumerate() {
         if well.bimolecular_sink_s_inv > 0.0 {
-            exits.push(format!("escape({})", well.name));
-            exit_rates.push(
+            names.push(format!("escape({})", well.name));
+            rates.push(
                 op.states
                     .iter()
                     .enumerate()
@@ -253,10 +302,11 @@ pub(crate) fn exit_definitions(
             );
         }
     }
-    if absorbing {
+    let stabilization_start = if absorbing {
+        let start = names.len();
         for (w, well) in network.wells.iter().enumerate() {
-            exits.push(format!("stab({})", well.name));
-            exit_rates.push(
+            names.push(format!("stab({})", well.name));
+            rates.push(
                 op.stabilization
                     .iter()
                     .enumerate()
@@ -269,8 +319,15 @@ pub(crate) fn exit_definitions(
                     .collect(),
             );
         }
+        Some(start)
+    } else {
+        None
+    };
+    ExitDefinitionSet {
+        names,
+        rates,
+        stabilization_start,
     }
-    (exits, exit_rates)
 }
 
 impl StiffSystem for MasterEquationSystem<'_> {
@@ -435,6 +492,12 @@ pub fn integrate_master_equation(
                 conditions.temperature_kelvin, conditions.pressure_torr
             )
         })?;
+        if stats.steps == 0 {
+            return Err(format!(
+                "Time integration at T = {} K, p = {} Torr: no step was taken from t = {:e} to {:e}; use a shifted time origin for an interval below absolute-time roundoff.",
+                conditions.temperature_kelvin, conditions.pressure_torr, t, t_out
+            ));
+        }
         statistics.function_evaluations += stats.function_evaluations;
         statistics.factorizations += stats.factorizations;
         statistics.solves += stats.solves;

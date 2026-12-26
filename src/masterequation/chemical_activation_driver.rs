@@ -40,7 +40,10 @@ use super::chemically_significant_eigenvalues::{phenomenological_rate_coefficien
 use super::chemical_activation_network::{
     ChannelDestination, ChemicalActivationNetwork, ChemicalActivationOptions, CollisionModel, Conditions, SteadyState,
 };
-use super::chemical_activation_observables::{evaluate_observables, ChemicalActivationResult};
+use super::chemical_activation_observables::{
+    evaluate_observables_impl, validate_product_channel_selection, ChemicalActivationResult,
+    ProductChannelId, ReactiveEventSpectrum,
+};
 use super::chemical_activation_operator::{assemble_operator, WellCollisionData};
 use super::chemical_activation_sources::{thermal_entrance_source, thermal_well_distribution};
 use super::chemical_activation_steady_state::{project_source, solve_steady_state, LinearSolver};
@@ -79,12 +82,45 @@ pub struct ConditionResult {
     pub wells: Vec<WellCollisionData>,
 }
 
+/// A standard condition result plus the requested exit-product reactive-event spectra.
+#[derive(Debug, Clone)]
+pub struct EnergyResolvedConditionResult {
+    pub condition: ConditionResult,
+    pub product_spectra: Vec<ReactiveEventSpectrum>,
+}
+
 /// Run the calculation for every (T, p), temperatures outer, pressures inner.
 pub fn run_chemical_activation(
     network: &ChemicalActivationNetwork,
     run: &ChemicalActivationRun,
 ) -> Result<Vec<ConditionResult>, String> {
+    Ok(run_chemical_activation_impl(network, run, &[])?
+        .into_iter()
+        .map(|result| result.condition)
+        .collect())
+}
+
+/// Run the steady-state calculation and retain selected exit-product reactive-event spectra.
+/// Existing result types and `run_chemical_activation` are unchanged.
+pub fn run_chemical_activation_with_product_spectra(
+    network: &ChemicalActivationNetwork,
+    run: &ChemicalActivationRun,
+    selectors: &[ProductChannelId],
+) -> Result<Vec<EnergyResolvedConditionResult>, String> {
+    if selectors.is_empty() {
+        return Err("Product spectra: select at least one exit-product channel.".into());
+    }
+    validate_product_channel_selection(network, selectors)?;
+    run_chemical_activation_impl(network, run, selectors)
+}
+
+fn run_chemical_activation_impl(
+    network: &ChemicalActivationNetwork,
+    run: &ChemicalActivationRun,
+    selectors: &[ProductChannelId],
+) -> Result<Vec<EnergyResolvedConditionResult>, String> {
     network.validate()?;
+    validate_product_channel_selection(network, selectors)?;
     match &run.source {
         SourceSpecification::ThermalEntrance { channels } => {
             for &(well, channel) in channels {
@@ -117,7 +153,8 @@ pub fn run_chemical_activation(
             let op = assemble_operator(network, &conditions, &run.options).map_err(context)?;
             let projected = project_source(&op, &source).map_err(context)?;
             let solution = solve_steady_state(&op, &projected.on_states, &run.solver).map_err(context)?;
-            let result = evaluate_observables(network, &op, &projected, &solution).map_err(context)?;
+            let (result, product_spectra) =
+                evaluate_observables_impl(network, &op, &projected, &solution, selectors).map_err(context)?;
             if !(solution.relative_residual <= run.tolerance) {
                 return Err(context(format!(
                     "relative residual {:e} of J N = F exceeds the tolerance {:e}. In the final steady state \
@@ -134,12 +171,15 @@ pub fn run_chemical_activation(
                     result.mass_balance, run.tolerance
                 )));
             }
-            results.push(ConditionResult {
-                conditions,
-                result,
-                relative_residual: solution.relative_residual,
-                max_relative_asymmetry: solution.max_relative_asymmetry,
-                wells: op.wells,
+            results.push(EnergyResolvedConditionResult {
+                condition: ConditionResult {
+                    conditions,
+                    result,
+                    relative_residual: solution.relative_residual,
+                    max_relative_asymmetry: solution.max_relative_asymmetry,
+                    wells: op.wells,
+                },
+                product_spectra,
             });
         }
     }

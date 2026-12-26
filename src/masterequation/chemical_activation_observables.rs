@@ -35,6 +35,80 @@ pub struct ChannelResult {
     pub ca_rate_constant_s_inv: f64,
 }
 
+/// Well/channel index of an exit-product reactive-event spectrum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProductChannelId {
+    pub well: usize,
+    pub channel: usize,
+}
+
+/// Grain-resolved reactive-event spectrum of one exit-product channel.
+///
+/// `flux_per_grain[i] = k_channel(E_i) N_ss(E_i)` per unit ME1 formation rate. It describes the
+/// energy of the reactive events in the source well; it is **not**, without an additional product
+/// energy-partitioning model, the final internal or translational energy distribution of the products.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReactiveEventSpectrum {
+    pub well: usize,
+    pub channel: usize,
+    pub well_name: String,
+    pub channel_name: String,
+    pub grain_width_cm1: f64,
+    /// Reactive events in every source-well grain per unit ME1 formation rate. Their sum is the
+    /// selected channel's integrated yield (up to floating-point summation order).
+    pub flux_per_grain: Vec<f64>,
+    /// Integrated selected-channel yield per unit ME1 formation rate.
+    pub yield_fraction: f64,
+}
+
+impl ReactiveEventSpectrum {
+    /// Normalized reactive-event probability mass on the source-well grain grid.
+    pub fn normalized(&self) -> Result<Vec<f64>, String> {
+        if self
+            .flux_per_grain
+            .iter()
+            .any(|x| !x.is_finite() || *x < 0.0)
+        {
+            return Err(format!(
+                "Product spectrum '{}:{}': reactive fluxes must be finite and nonnegative.",
+                self.well_name, self.channel_name
+            ));
+        }
+        let scale = self
+            .flux_per_grain
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max);
+        if scale == 0.0 {
+            return Err(format!(
+                "Product spectrum '{}:{}' has zero reactive flux and no normalized energy distribution.",
+                self.well_name, self.channel_name
+            ));
+        }
+        let total = self
+            .flux_per_grain
+            .iter()
+            .map(|x| x / scale)
+            .sum::<f64>();
+        if !total.is_finite() || total <= 0.0 {
+            return Err(format!(
+                "Product spectrum '{}:{}' has invalid normalized mass.",
+                self.well_name, self.channel_name
+            ));
+        }
+        Ok(self
+            .flux_per_grain
+            .iter()
+            .map(|x| (*x / scale) / total)
+            .collect())
+    }
+
+    /// Energy of a grain above the source-well bottom, in cm-1.
+    pub fn energy_above_well_bottom_cm1(&self, grain: usize) -> f64 {
+        grain as f64 * self.grain_width_cm1
+    }
+}
+
 /// Results of one well.
 #[derive(Debug, Clone)]
 pub struct WellResult {
@@ -84,6 +158,46 @@ pub fn evaluate_observables(
     source: &ProjectedSource,
     solution: &SteadyStateSolution,
 ) -> Result<ChemicalActivationResult, String> {
+    evaluate_observables_impl(network, op, source, solution, &[]).map(|(result, _)| result)
+}
+
+pub(crate) fn validate_product_channel_selection(
+    network: &ChemicalActivationNetwork,
+    selectors: &[ProductChannelId],
+) -> Result<(), String> {
+    for (index, selector) in selectors.iter().enumerate() {
+        if selectors[..index].contains(selector) {
+            return Err(format!(
+                "Product spectrum selector well {}, channel {} was given more than once.",
+                selector.well, selector.channel
+            ));
+        }
+        let well = network.wells.get(selector.well).ok_or_else(|| {
+            format!("Product spectrum selector: well {} does not exist.", selector.well)
+        })?;
+        let channel = well.channels.get(selector.channel).ok_or_else(|| {
+            format!(
+                "Product spectrum selector: channel {} of well '{}' does not exist.",
+                selector.channel, well.name
+            )
+        })?;
+        if !matches!(channel.destination, ChannelDestination::Products { .. }) {
+            return Err(format!(
+                "Product spectrum selector '{}:{}' is not an exit-product channel.",
+                well.name, channel.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn evaluate_observables_impl(
+    network: &ChemicalActivationNetwork,
+    op: &ChemicalActivationOperator,
+    source: &ProjectedSource,
+    solution: &SteadyStateSolution,
+    selectors: &[ProductChannelId],
+) -> Result<(ChemicalActivationResult, Vec<ReactiveEventSpectrum>), String> {
     let n = op.dimension();
     if solution.population.len() != n || source.on_states.len() != n {
         return Err("Observables: population, source and operator dimensions differ.".into());
@@ -107,15 +221,38 @@ pub fn evaluate_observables(
     }
 
     let mut channels = Vec::new();
+    let mut product_spectra = Vec::new();
     let mut mass_balance = 0.0;
     for (w, well) in network.wells.iter().enumerate() {
         for (r, channel) in well.channels.iter().enumerate() {
+            let selector = ProductChannelId { well: w, channel: r };
+            let selected = selectors.contains(&selector);
             // sum_i k_r(E_i) N_i (O02 eq. 10) and its average over the normalized distribution (GO10 eq. 9).
-            let flux: f64 = op.channel_rates_s_inv[w][r]
-                .iter()
-                .zip(&populations[w])
-                .map(|(k, p)| k * p)
-                .sum();
+            let flux_per_grain: Option<Vec<f64>> = if selected {
+                if !matches!(channel.destination, ChannelDestination::Products { .. }) {
+                    return Err(format!(
+                        "Product spectrum selector '{}:{}' is not an exit-product channel.",
+                        well.name, channel.name
+                    ));
+                }
+                Some(
+                    op.channel_rates_s_inv[w][r]
+                        .iter()
+                        .zip(&populations[w])
+                        .map(|(k, p)| k * p)
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            let flux: f64 = match &flux_per_grain {
+                Some(values) => values.iter().sum(),
+                None => op.channel_rates_s_inv[w][r]
+                    .iter()
+                    .zip(&populations[w])
+                    .map(|(k, p)| k * p)
+                    .sum(),
+            };
             if matches!(channel.destination, ChannelDestination::Products { .. }) {
                 mass_balance += flux;
             }
@@ -127,6 +264,17 @@ pub fn evaluate_observables(
                 flux,
                 ca_rate_constant_s_inv: if well_population[w] > 0.0 { flux / well_population[w] } else { f64::NAN },
             });
+            if let Some(values) = flux_per_grain {
+                product_spectra.push(ReactiveEventSpectrum {
+                    well: w,
+                    channel: r,
+                    well_name: well.name.clone(),
+                    channel_name: channel.name.clone(),
+                    grain_width_cm1: network.grain_width_cm1,
+                    flux_per_grain: values,
+                    yield_fraction: flux,
+                });
+            }
         }
     }
 
@@ -156,7 +304,10 @@ pub fn evaluate_observables(
         });
     }
 
-    Ok(ChemicalActivationResult { channels, wells, mass_balance })
+    Ok((
+        ChemicalActivationResult { channels, wells, mass_balance },
+        product_spectra,
+    ))
 }
 
 #[cfg(test)]
