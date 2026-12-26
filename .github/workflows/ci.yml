@@ -36,12 +36,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Container steps otherwise inherit /github/home while running as root.
+          # Keep Rustup's proxy, toolchain, and registry on one explicit home in every step.
+          export HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+          export CARGO_HOME="$HOME/.cargo"
+          export RUSTUP_HOME="$HOME/.rustup"
+          {
+            echo "HOME=$HOME"
+            echo "CARGO_HOME=$CARGO_HOME"
+            echo "RUSTUP_HOME=$RUSTUP_HOME"
+          } >> "$GITHUB_ENV"
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl git pkg-config python3
           if [[ "${{ matrix.name }}" == "openblas" ]]; then
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libopenblas-dev
-            dpkg-query -W -f='${Package} ${Version}\n' libopenblas-dev libopenblas0
+            # The default feature set includes the native Wayland Workbench.
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              libopenblas-dev libwayland-dev
+            dpkg-query -W -f='${Package} ${Version}\n' libopenblas-dev libopenblas0 libwayland-dev
           else
             # This leg must be a clean image, not merely a feature-disabled host build.
             if ldconfig -p | grep -q libopenblas; then
@@ -51,12 +63,16 @@ jobs:
           fi
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
             sh -s -- -y --profile minimal --default-toolchain 1.98.0
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/rustc" -vV
-          "$HOME/.cargo/bin/cargo" -V
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          "$CARGO_HOME/bin/rustc" -vV
+          "$CARGO_HOME/bin/cargo" -V
 
       # Git is installed above because the minimal Ubuntu image does not provide it to checkout.
       - uses: actions/checkout@v4
+
+      - name: Trust the container checkout for subsequent Git commands
+        shell: bash
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Check stored validation evidence
         shell: bash
