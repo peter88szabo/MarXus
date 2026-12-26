@@ -40,17 +40,82 @@ E' = -RE + G_1 + E_i + e_B .
 ```
 
 - **Shift:** $`e_B=\langle E_B\rangle`$, supplied as `partner_mean_energy_cm1`. The target is source grain `i` plus the rounded value of $`(-RE+G_1+\langle E_B\rangle)/\Delta E`$.
-- **Convolution:** the partner grain energies are retained explicitly. Thermal weights are proportional to $`\rho_B(E_j)\exp[-E_j/(k_BT)]`$, and the target is the rounded threshold $`(-RE+G_1)/\Delta E`$ plus source grain `i` plus partner grain `j`.
+- **Convolution:** the partner grain energies are retained explicitly. Thermal weights are proportional to $`\rho_B(E_\ell)\exp[-E_\ell/(k_BT)]`$, and the target is the rounded threshold $`(-RE+G_1)/\Delta E`$ plus source grain `i` plus partner grain $`\ell`$.
 
 ME1 and ME2 must have the same grain width within a relative tolerance of $`10^{-12}`$. The code does not silently rebin or convert energy references. Fractional shifts and thresholds are rounded to the nearest receiving grain, as in the existing PO14 implementation.
+
+### Explicit coefficient matrices used by the code
+
+Write $`\Delta=\Delta E`$, and let $`\delta_{a,b}`$ be the Kronecker delta: one when $`a=b`$ and zero otherwise.
+
+**Shift model.** Define the integer grain shift
+
+```math
+S=\operatorname{round}\!\left(\frac{-RE+G_1+\langle E_B\rangle}{\Delta}\right).
+```
+
+Every source grain moves rigidly by $`S`$ grains, so
+
+```math
+C_{ji}^{\mathrm{shift}}=\delta_{j,\,i+S}.
+```
+
+**Convolution model.** Define the integer threshold and the normalized partner probabilities on the supplied partner grid:
+
+```math
+H=\operatorname{round}\!\left(\frac{-RE+G_1}{\Delta}\right),
+\qquad E_\ell=\ell\Delta,
+```
+
+```math
+b_\ell=
+\frac{\rho_B(E_\ell)\exp[-E_\ell/(k_BT)]}
+{\sum_m\rho_B(E_m)\exp[-E_m/(k_BT)]},
+\qquad \sum_\ell b_\ell=1 .
+```
+
+The code evaluates these weights with log-scaled normalization. Each source/partner pair contributes to target grain $`H+i+\ell`$, giving
+
+```math
+C_{ji}^{\mathrm{conv}}
+=\sum_{\ell\ge0}b_\ell\,\delta_{j,\,H+i+\ell}.
+```
+
+Only targets inside the ME2 receiving grid are inserted into the sparse matrix. Significant mass falling outside that grid is rejected rather than silently renormalized away.
 
 For raw input fluxes, the sparse map gives
 
 ```math
-Q_j = \sum_i C_{ji}\,q_{P,i}, \qquad \Phi_{\mathrm{feed}} = \sum_j Q_j .
+Q_j = \sum_i C_{ji}\,q_{P,i}, \qquad
+\Phi_{\mathrm{feed}} = \sum_j Q_j .
 ```
 
-The normalized ME2 source is $`Q_j/\Phi_{\mathrm{feed}}`$, while `feed_yield` retains $`\Phi_{\mathrm{feed}}`$ before normalization. With no mapping loss, $`\Phi_{\mathrm{feed}}=\Phi_P`$.
+Explicitly, the two models compute
+
+```math
+Q_j^{\mathrm{shift}}=
+\begin{cases}
+q_{P,\,j-S},&0\le j-S<n_1,\\
+0,&\text{otherwise},
+\end{cases}
+```
+
+where $`n_1`$ is the number of ME1 source grains, and
+
+```math
+Q_j^{\mathrm{conv}}
+=\sum_{\substack{i,\ell\\H+i+\ell=j}}b_\ell\,q_{P,i}.
+```
+
+The normalized distribution used as the ME2 source, and the absolute ME2 formation rate, are therefore
+
+```math
+\boxed{f_j^{(2)}=\frac{Q_j}{\Phi_{\mathrm{feed}}}},
+\qquad \sum_j f_j^{(2)}=1,
+\qquad R_2=R_1\Phi_{\mathrm{feed}} .
+```
+
+`feed_yield` retains $`\Phi_{\mathrm{feed}}`$ before normalization. With no mapping loss, $`\Phi_{\mathrm{feed}}=\Phi_P`$; ME2 is solved with $`f_j^{(2)}`$ per unit ME2 formation and its extensive results are subsequently scaled by $`R_1\Phi_{\mathrm{feed}}`$.
 
 Mapping is fail-closed:
 
@@ -97,7 +162,17 @@ This is a steady-source approximation, not a time-resolved ME1→ME2 simulation.
 \frac{dN_2}{dt}=C N_1-J_2N_2 .
 ```
 
-`C` maps the instantaneous selected reactive-event flux $`k_P(E)N_1(E,t)`$ through the same sparse PO14 operator. Mapped grains retained by ME2 enter its populations; mapped grains absorbed by ME2 enter that well's `stab(W)` exit directly.
+Per grain, the transient code forms the same reactive-event flux and mapped feed:
+
+```math
+q_{P,i}(t)=k_{P,i}N_{1,i}(t),
+\qquad
+Q_j(t)=\sum_iC_{ji}\,q_{P,i}(t),
+\qquad
+\left.\frac{dN_{2,j}}{dt}\right|_{\mathrm{feed}}=Q_j(t).
+```
+
+The last equation applies to grains retained in ME2. Feed mapped into an absorbed ME2 grain is added directly to that well's `stab(W)` exit instead. Normalized spectra $`q_{P,i}(t)/\sum_mq_{P,m}(t)`$ and $`Q_j(t)/\sum_mQ_m(t)`$ are constructed only for output when their denominators are nonzero; the unnormalized $`Q_j(t)`$ is what enters the RHS, preserving zero flux and absolute amplitude.
 
 The coupled product remains a loss in $`J_1`$, but is omitted from ME1's ordinary terminal-yield list. It is reported as transfer to ME2 instead, preventing double counting. Feed and mapping-loss accumulators are integrated with the populations.
 
