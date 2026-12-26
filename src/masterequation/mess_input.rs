@@ -6,23 +6,23 @@
 //! Read:
 //! - TemperatureList[K], PressureList[torr | atm | bar], EnergyStepOverTemperature,
 //!   ModelEnergyLimit[kcal/mol], Reactant
-//! - Model -> EnergyRelaxation -> Exponential (Factor[1/cm] at 300 K, Power, ExponentCutoff)
+//! - Model -> EnergyRelaxation -> Exponential (Factor[1/cm] at 300 K, Power, ExponentCutoff) or Stepladder
 //! - Model -> CollisionFrequency -> LennardJones (Epsilons, Sigmas, Masses of species and bath gas)
 //! - Bimolecular (two Fragment blocks, RRHO or Atom with Mass[amu], GroundEnergy), Well (RRHO, Escape pseudo-first-order rate
 //!   constant), Barrier (RRHO, Core RigidRotor or PhaseSpaceTheory, presence of a Tunneling block)
-//!   - RRHO -> Geometry[angstrom] N (rotational constants via `inertia::get_brot`)
-//!   - RRHO -> Core -> SymmetryFactor
-//!   - RRHO -> Frequencies[1/cm] N
+//!   - RRHO -> Geometry[angstrom] N (rotational constants via `inertia::get_brot`), or RotationalConstants[1/cm] and Mass[amu]
+//!   - RRHO -> Core -> SymmetryFactor; independent Chirality and FrequencyScalingFactor (MarXus extensions)
+//!   - RRHO -> Frequencies[1/cm] N (raw values; the counting model applies FrequencyScalingFactor once)
 //!   - RRHO -> ZeroEnergy[kcal/mol | kJ/mol | 1/cm]
-//!   - RRHO -> ElectronicLevels[1/cm] N (only the ground-level degeneracy is used)
+//!   - RRHO -> ElectronicLevels[1/cm] N, including excited levels
+//!   - RRHO -> ZpeFrequencyBasis Scaled|Unscaled: editor metadata for bare-electronic energy conversion
 //! - MarXus extension: `InverseLaplaceTransform ... End` inside the RRHO block of a barrier
 //!   (high-pressure rate coefficient of a barrierless channel, see `IltSpecification`).
 //! - MarXus extension: `MarXus ... End` in the header, the solution method and its settings
-//!   (`parse_marxus_header`, `solution_method.rs`).
+//!   (`parse_marxus_header`, `solution_method.rs`), and EnergyReference for the printed energy zero.
 //!
-//!   - RRHO -> Tunneling Eckart (ImaginaryFrequency, two WellDepth values); other models recorded
-//! Not read: excited electronic levels and other model types. Internal rotors (`Rotor` blocks) are refused with
-//! an error.
+//!   - RRHO -> Tunneling Eckart (ImaginaryFrequency, two WellDepth values, optional Implementation Exact|Mess);
+//!     other models are recorded and refused when the network is built. Internal Rotor blocks are read.
 
 use crate::constants::CM1_TO_KCAL;
 use crate::rrkm::internal_rotor::{
@@ -41,6 +41,31 @@ use super::solution_method::{
     eigen_solver_from_keyword, initial_state_from_keyword, integrator_from_keyword, SolutionMethod,
     SolutionSettings, STEADY_STATE_KEYWORD_REPLACED,
 };
+
+/// Frequency convention used only when the Workbench converts a bare electronic
+/// energy to a zero-point level. The deck's ZeroEnergy remains the actual energy
+/// used by the calculation; this metadata preserves the editor's choice on reload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ZpeFrequencyBasis {
+    Scaled,
+    #[default]
+    Unscaled,
+}
+
+/// Optional per-barrier override of the global Eckart transmission convention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EckartImplementation {
+    Exact,
+    Mess,
+}
+
+/// Energy-transfer model selected by the Model -> EnergyRelaxation block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MessEnergyRelaxation {
+    #[default]
+    ExponentialDown,
+    Stepladder,
+}
 
 #[derive(Clone, Debug)]
 pub struct MessGlobal {
@@ -68,6 +93,10 @@ pub struct MessGlobal {
     pub lj_masses_amu: Option<(f64, f64)>,
 
     pub reactant_name: Option<String>,
+    /// Optional species whose energy is subtracted only when printing energetics.
+    /// None preserves the historical Reactant-relative report.
+    pub energy_reference_name: Option<String>,
+    pub energy_relaxation: MessEnergyRelaxation,
     pub excess_reactant_concentration_cm3: Option<f64>,
 
     /// Solution method and its settings from the MarXus header block (`parse_marxus_header`).
@@ -80,6 +109,11 @@ pub struct MessSpeciesRrho {
     pub geometry_symbols: Vec<String>,
     pub geometry_angstrom: Vec<[f64; 3]>,
     pub symmetry_factor: f64,
+    /// Independent enantiomer count; defaults to 1 for existing decks.
+    pub chirality_number: f64,
+    /// Raw frequencies are stored here; the model applies this factor once.
+    pub frequency_scaling_factor: f64,
+    pub zpe_frequency_basis: ZpeFrequencyBasis,
     pub vibrational_frequencies_cm1: Vec<f64>,
     pub zero_energy_cm1: f64,
     pub electronic_degeneracy_ground: f64,
@@ -237,7 +271,12 @@ pub enum TunnelingSpecification {
     /// `Tunneling Eckart`: magnitude of the imaginary frequency and the two well depths (barrier heights
     /// seen from the two sides), the parameters of the Eckart barrier (Miller, J. Am. Chem. Soc. 101,
     /// 6810 (1979), eq. 8).
-    Eckart { imaginary_frequency_cm1: f64, well_depths_cm1: [f64; 2] },
+    Eckart {
+        imaginary_frequency_cm1: f64,
+        well_depths_cm1: [f64; 2],
+        /// None uses MessNetworkSettings::eckart_tunneling, preserving old decks.
+        implementation: Option<EckartImplementation>,
+    },
     /// Any other tunneling model (not implemented; refused when the network is built).
     Unsupported { model: String },
 }
@@ -340,30 +379,22 @@ fn parse_usize(raw: &str) -> Result<usize, String> {
         .map_err(|_| format!("Invalid integer '{}'", raw))
 }
 
-fn parse_key_value_whitespace(line: &str) -> Option<(&str, &str)> {
-    let mut it = line.split_whitespace();
-    let k = it.next()?;
-    let v = it.next()?;
-    Some((k, v))
-}
-
 pub(crate) fn energy_to_cm1(value: f64, unit_tag: &str) -> Result<f64, String> {
-    let u = unit_tag.trim().to_lowercase();
-    if u.contains("kcal") {
-        Ok(value / CM1_TO_KCAL)
-    } else if u.contains("kj") {
+    // Unit tags are complete tokens, not substrings: in particular, cm^3 is a
+    // volume unit and a word merely containing "kcal" is not an energy unit.
+    let u = unit_tag.split_whitespace().collect::<String>().to_lowercase();
+    match u.as_str() {
+        "1/cm" | "cm-1" => Ok(value),
+        "kcal/mol" => Ok(value / CM1_TO_KCAL),
         // 1 kcal = 4.184 kJ (thermochemical calorie).
-        Ok(value / (CM1_TO_KCAL * 4.184))
-    } else if u.contains("1/cm") || u.contains("cm") {
-        Ok(value)
-    } else {
-        Err(format!("Unsupported energy unit tag '{}'", unit_tag))
+        "kj/mol" => Ok(value / (CM1_TO_KCAL * 4.184)),
+        _ => Err(format!("Unsupported energy unit tag '{}'", unit_tag)),
     }
 }
 
 // Keywords that open a block closed by its own `End`. `Barrier`, `Fragment` and `Species` are
 // headers without an `End`: they end with the `End` of the model block (RRHO) that follows them.
-fn is_block_starter(tok: &str) -> bool {
+pub(crate) fn is_block_starter(tok: &str) -> bool {
     matches!(
         tok,
         "Model"
@@ -374,9 +405,10 @@ fn is_block_starter(tok: &str) -> bool {
             | "RigidRotor"
             | "Tunneling"
             | "Escape"
-            | "EnergyRelaxation"
-            | "CollisionFrequency"
+            // EnergyRelaxation and CollisionFrequency are section headers;
+            // their model blocks own the corresponding End.
             | "Exponential"
+            | "Stepladder"
             | "LennardJones"
             | "TimeEvolution"
             | "InverseLaplaceTransform"
@@ -456,42 +488,91 @@ fn parse_geometry(
     Ok(None)
 }
 
-fn parse_frequencies(block: &[String]) -> Result<Vec<f64>, String> {
-    for (idx, line) in block.iter().enumerate() {
-        if line.starts_with("Frequencies") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let n = parts
-                .last()
-                .ok_or_else(|| format!("Malformed Frequencies line: {}", line))?;
-            let nfreq = parse_usize(n)?;
-
-            let mut out: Vec<f64> = Vec::with_capacity(nfreq);
-            let mut j = idx + 1;
-            while j < block.len() && out.len() < nfreq {
-                if block[j].starts_with("ZeroEnergy") || block[j].starts_with("ElectronicLevels") {
-                    break;
-                }
-                for tok in block[j].split_whitespace() {
-                    if out.len() == nfreq {
-                        break;
-                    }
-                    if let Ok(v) = parse_f64(tok) {
-                        out.push(v);
-                    }
-                }
-                j += 1;
+/// Direct keyword/data lines of the RRHO block, excluding nested Core,
+/// Tunneling, ILT, and other blocks. Barrier and Well collectors can include
+/// headers around the RRHO block, so locate its actual opener first.
+fn direct_rrho_lines(block: &[String]) -> Vec<String> {
+    let Some(start) = block.iter().position(|line| first_token(line) == Some("RRHO")) else {
+        return Vec::new();
+    };
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for line in &block[start..] {
+        let token = first_token(line).unwrap_or("");
+        if token == "End" {
+            if depth <= 1 {
+                break;
             }
-            if out.len() != nfreq {
-                return Err(format!(
-                    "Expected {} frequencies, got {} while parsing",
-                    nfreq,
-                    out.len()
-                ));
-            }
-            return Ok(out);
+            depth -= 1;
+            continue;
+        }
+        let starter = is_block_starter(token);
+        if depth == 1 && !starter {
+            out.push(line.clone());
+        }
+        if starter {
+            depth += 1;
         }
     }
-    Err("Missing Frequencies[1/cm] block".into())
+    out
+}
+
+fn parse_frequencies(block: &[String]) -> Result<Vec<f64>, String> {
+    let direct = direct_rrho_lines(block);
+    let headers: Vec<usize> = direct
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| first_token(line).is_some_and(|token| token.starts_with("Frequencies")))
+        .map(|(index, _)| index)
+        .collect();
+    if headers.is_empty() {
+        return Err("Missing Frequencies[1/cm] block".into());
+    }
+    if headers.len() != 1 {
+        return Err("Duplicate Frequencies blocks in one RRHO species".into());
+    }
+    let idx = headers[0];
+    let parts: Vec<&str> = direct[idx].split_whitespace().collect();
+    if parts.len() != 2 || parts[0] != "Frequencies[1/cm]" {
+        return Err(format!(
+            "Malformed Frequencies line (expected exactly 'Frequencies[1/cm] N'): {}",
+            direct[idx]
+        ));
+    }
+    let nfreq = parse_usize(parts[1])?;
+    let mut out: Vec<f64> = Vec::with_capacity(nfreq);
+    let mut j = idx + 1;
+    while j < direct.len() && out.len() < nfreq {
+        let line = &direct[j];
+        if line.trim().is_empty() {
+            j += 1;
+            continue;
+        }
+        for token in line.split_whitespace() {
+            let value = parse_f64(token)
+                .map_err(|_| format!("Malformed frequency data line (expected only numbers): {line}"))?;
+            if out.len() == nfreq {
+                return Err(format!("Too many frequency values; declared {nfreq}"));
+            }
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("Frequencies must be positive and finite, got {value}"));
+            }
+            out.push(value);
+        }
+        j += 1;
+    }
+    if out.len() != nfreq {
+        return Err(format!("Expected {nfreq} frequencies, got {} while parsing", out.len()));
+    }
+    if let Some(extra) = direct.get(j) {
+        let mut tokens = extra.split_whitespace();
+        if tokens.next().is_some_and(|token| parse_f64(token).is_ok())
+            && tokens.all(|token| parse_f64(token).is_ok())
+        {
+            return Err(format!("Too many frequency values; declared {nfreq}"));
+        }
+    }
+    Ok(out)
 }
 
 fn parse_symmetry_factor(block: &[String]) -> Result<f64, String> {
@@ -505,6 +586,62 @@ fn parse_symmetry_factor(block: &[String]) -> Result<f64, String> {
         }
     }
     Ok(1.0)
+}
+
+fn parse_optional_positive(block: &[String], keyword: &str, default: f64) -> Result<f64, String> {
+    let mut found = None;
+    for line in direct_rrho_lines(block) {
+        let token = first_token(&line).unwrap_or("");
+        if token.starts_with(keyword) && token != keyword {
+            return Err(format!("Malformed {keyword} line (unknown prefixed keyword): {line}"));
+        }
+        if token != keyword {
+            continue;
+        }
+        if found.is_some() {
+            return Err(format!("Duplicate {keyword} lines in one RRHO species"));
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() != 2 {
+            return Err(format!("Malformed {keyword} line (expected exactly one value): {line}"));
+        }
+        let value = parse_f64(parts[1])?;
+        if !value.is_finite() || value <= 0.0 {
+            return Err(format!("{keyword} must be positive and finite, got {value}"));
+        }
+        found = Some(value);
+    }
+    Ok(found.unwrap_or(default))
+}
+
+fn parse_zpe_frequency_basis(block: &[String]) -> Result<ZpeFrequencyBasis, String> {
+    let mut found = None;
+    for line in direct_rrho_lines(block) {
+        let token = first_token(&line).unwrap_or("");
+        if token.starts_with("ZpeFrequencyBasis") && token != "ZpeFrequencyBasis" {
+            return Err(format!("Malformed ZpeFrequencyBasis line (unknown prefixed keyword): {line}"));
+        }
+        if token != "ZpeFrequencyBasis" {
+            continue;
+        }
+        if found.is_some() {
+            return Err("Duplicate ZpeFrequencyBasis lines in one RRHO species".into());
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() != 2 {
+            return Err(format!("Malformed ZpeFrequencyBasis line (expected Scaled or Unscaled): {line}"));
+        }
+        found = Some(match parts[1] {
+            "Scaled" => ZpeFrequencyBasis::Scaled,
+            "Unscaled" => ZpeFrequencyBasis::Unscaled,
+            other => {
+                return Err(format!(
+                    "Malformed ZpeFrequencyBasis line (expected Scaled or Unscaled): {line} (got {other:?})"
+                ))
+            }
+        });
+    }
+    Ok(found.unwrap_or_default())
 }
 
 fn parse_zero_energy_cm1(block: &[String]) -> Result<f64, String> {
@@ -601,6 +738,9 @@ fn parse_fragment(block: &[String], name: &str) -> Result<MessSpeciesRrho, Strin
         geometry_symbols: Vec::new(),
         geometry_angstrom: Vec::new(),
         symmetry_factor: 1.0,
+        chirality_number: 1.0,
+        frequency_scaling_factor: 1.0,
+        zpe_frequency_basis: ZpeFrequencyBasis::default(),
         vibrational_frequencies_cm1: Vec::new(),
         zero_energy_cm1: 0.0,
         electronic_degeneracy_ground: parse_electronic_degeneracy_ground(block)?,
@@ -649,7 +789,11 @@ fn parse_rrho_species_impl(
         }
     };
     let symmetry_factor = parse_symmetry_factor(block)?;
-    let vib = if frequencies_optional && !block.iter().any(|l| l.starts_with("Frequencies")) {
+    let vib = if frequencies_optional
+        && !direct_rrho_lines(block)
+            .iter()
+            .any(|line| first_token(line).is_some_and(|token| token.starts_with("Frequencies")))
+    {
         Vec::new()
     } else {
         parse_frequencies(block)?
@@ -658,6 +802,9 @@ fn parse_rrho_species_impl(
     let electronic_degeneracy_ground = parse_electronic_degeneracy_ground(block)?;
     let electronic_levels = parse_electronic_levels(block, name)?;
     let atoms = (!symbols.is_empty()).then_some(symbols.len());
+    let chirality_number = parse_optional_positive(block, "Chirality", 1.0)?;
+    let frequency_scaling_factor = parse_optional_positive(block, "FrequencyScalingFactor", 1.0)?;
+    let zpe_frequency_basis = parse_zpe_frequency_basis(block)?;
     let internal_rotors = rotor_blocks
         .iter()
         .enumerate()
@@ -670,6 +817,9 @@ fn parse_rrho_species_impl(
         geometry_symbols: symbols,
         geometry_angstrom: coords,
         symmetry_factor,
+        chirality_number,
+        frequency_scaling_factor,
+        zpe_frequency_basis,
         vibrational_frequencies_cm1: vib,
         zero_energy_cm1,
         electronic_degeneracy_ground,
@@ -1012,6 +1162,30 @@ fn parse_list(line: &str) -> Result<Vec<f64>, String> {
     line.split_whitespace().skip(1).map(parse_f64).collect()
 }
 
+/// The single value of an editable global scalar or name. In particular, do not
+/// silently ignore a missing value or additional tokens on these lines.
+fn parse_global_value<'a>(line: &'a str, key: &str) -> Result<&'a str, String> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if parts.len() != 2 || parts[0] != key {
+        return Err(format!("Malformed {key} line (expected exactly one value): {line}"));
+    }
+    Ok(parts[1])
+}
+
+fn parse_global_scalar(line: &str, key: &str) -> Result<f64, String> {
+    parse_f64(parse_global_value(line, key)?)
+}
+
+/// Record an active editable global key. Pressure unit variants pass the same
+/// canonical key so that they cannot replace one another.
+fn mark_global_seen(seen: &mut Vec<String>, key: &str) -> Result<(), String> {
+    if seen.iter().any(|previous| previous == key) {
+        return Err(format!("Input deck: duplicate {key} lines"));
+    }
+    seen.push(key.to_string());
+    Ok(())
+}
+
 /// The MarXus `InverseLaplaceTransform ... End` block inside a barrier, if present.
 fn parse_inverse_laplace_transform(block: &[String], barrier: &str) -> Result<Option<IltSpecification>, String> {
     let Some(start) = block.iter().position(|l| first_token(l) == Some("InverseLaplaceTransform")) else {
@@ -1134,9 +1308,12 @@ fn parse_tunneling(block: &[String], barrier: &str) -> Result<Option<TunnelingSp
         return Ok(None);
     };
     let model = block[start].split_whitespace().nth(1).unwrap_or("").to_string();
-    if model != "Eckart" {
-        return Ok(Some(TunnelingSpecification::Unsupported { model }));
-    }
+    let mut implementation = match model.as_str() {
+        "Eckart" => None,
+        "ExactEckart" => Some(EckartImplementation::Exact),
+        "MessEckart" => Some(EckartImplementation::Mess),
+        _ => return Ok(Some(TunnelingSpecification::Unsupported { model })),
+    };
     let mut frequency = None;
     let mut depths = Vec::new();
     for line in &block[start + 1..] {
@@ -1144,25 +1321,46 @@ fn parse_tunneling(block: &[String], barrier: &str) -> Result<Option<TunnelingSp
         if key == "End" {
             break;
         }
-        let value = line
-            .split_whitespace()
-            .nth(1)
-            .ok_or_else(|| format!("Barrier '{barrier}', Tunneling: no value in '{line}'"))?;
-        if key.starts_with("ImaginaryFrequency") {
-            frequency = Some(parse_f64(value)?.abs());
-        } else if key.starts_with("WellDepth") {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() != 2 {
+            return Err(format!("Barrier '{barrier}', Tunneling: expected one value in '{line}'"));
+        }
+        let value = parts[1];
+        if key == "ImaginaryFrequency[1/cm]" {
+            let magnitude = parse_f64(value)?.abs();
+            if !magnitude.is_finite() || magnitude <= 0.0 {
+                return Err(format!(
+                    "Barrier '{barrier}', Tunneling Eckart: ImaginaryFrequency must be nonzero and finite"
+                ));
+            }
+            if frequency.replace(magnitude).is_some() {
+                return Err(format!("Barrier '{barrier}', Tunneling Eckart: duplicate ImaginaryFrequency"));
+            }
+        } else if key == "Implementation" {
+            implementation = Some(match value {
+                "Exact" => EckartImplementation::Exact,
+                "Mess" => EckartImplementation::Mess,
+                other => return Err(format!("Barrier '{barrier}', Tunneling Eckart: unknown Implementation '{other}' (Exact or Mess)")),
+            });
+        } else if key.starts_with("WellDepth[") {
             let unit = unit_tag(line).ok_or_else(|| format!("Barrier '{barrier}': WellDepth needs a unit"))?;
             depths.push(energy_to_cm1(parse_f64(value)?, unit)?);
+        } else {
+            return Err(format!("Barrier '{barrier}', Tunneling Eckart: unknown entry '{key}'"));
         }
     }
     let imaginary_frequency_cm1 =
         frequency.ok_or_else(|| format!("Barrier '{barrier}', Tunneling Eckart: missing ImaginaryFrequency."))?;
-    if depths.len() != 2 || depths.iter().any(|d| !(*d > 0.0)) {
+    if depths.len() != 2 || depths.iter().any(|depth| !depth.is_finite() || *depth <= 0.0) {
         return Err(format!(
-            "Barrier '{barrier}', Tunneling Eckart: two positive WellDepth values are required, got {depths:?}."
+            "Barrier '{barrier}', Tunneling Eckart: two positive, finite WellDepth values are required, got {depths:?}."
         ));
     }
-    Ok(Some(TunnelingSpecification::Eckart { imaginary_frequency_cm1, well_depths_cm1: [depths[0], depths[1]] }))
+    Ok(Some(TunnelingSpecification::Eckart {
+        imaginary_frequency_cm1,
+        well_depths_cm1: [depths[0], depths[1]],
+        implementation,
+    }))
 }
 
 fn parse_phasespace_core(block: &[String]) -> Result<Option<MessBarrierCore>, String> {
@@ -1249,6 +1447,174 @@ fn parse_phasespace_core(block: &[String]) -> Result<Option<MessBarrierCore>, St
     }))
 }
 
+#[derive(Debug)]
+struct EnergyRelaxationBlock {
+    model: MessEnergyRelaxation,
+    factor_cm1: Option<f64>,
+    power: Option<f64>,
+    exponent_cutoff: Option<f64>,
+}
+
+/// Parse `EnergyRelaxation` as a section header followed by one owned model
+/// block (`Exponential ... End` or `Stepladder ... End`). This deliberately
+/// does not accept bare model tokens elsewhere in the deck.
+fn parse_energy_relaxation_block(
+    lines: &[String],
+    start: usize,
+) -> Result<(EnergyRelaxationBlock, usize), String> {
+    let mut model_start = start + 1;
+    while model_start < lines.len() && strip_comment(&lines[model_start]).is_empty() {
+        model_start += 1;
+    }
+    let header = lines
+        .get(model_start)
+        .map(|line| strip_comment(line))
+        .ok_or_else(|| "EnergyRelaxation: missing Exponential or Stepladder model block".to_string())?;
+    let model = match first_token(header) {
+        Some("Exponential") => MessEnergyRelaxation::ExponentialDown,
+        Some("Stepladder") => MessEnergyRelaxation::Stepladder,
+        _ => {
+            return Err(format!(
+                "EnergyRelaxation: expected Exponential or Stepladder, got '{header}'"
+            ))
+        }
+    };
+    if header.split_whitespace().count() != 1 {
+        return Err(format!("Malformed EnergyRelaxation model line: {header}"));
+    }
+    let (block, next) = collect_block(lines, model_start);
+    if first_token(block.last().map(String::as_str).unwrap_or("")) != Some("End") {
+        return Err("EnergyRelaxation model block is missing its End".into());
+    }
+
+    let mut factor_cm1 = None;
+    let mut power = None;
+    let mut exponent_cutoff = None;
+    for line in &block[1..] {
+        if first_token(line) == Some("End") {
+            break;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() != 2 {
+            return Err(format!("Malformed EnergyRelaxation entry (expected one value): {line}"));
+        }
+        let value = parse_f64(parts[1])?;
+        if !value.is_finite() {
+            return Err(format!("EnergyRelaxation {} must be finite", parts[0]));
+        }
+        let slot = match parts[0] {
+            "Factor[1/cm]" => &mut factor_cm1,
+            "Power" => &mut power,
+            "ExponentCutoff" => &mut exponent_cutoff,
+            other => return Err(format!("Unknown EnergyRelaxation entry '{other}'")),
+        };
+        if slot.replace(value).is_some() {
+            return Err(format!("Duplicate EnergyRelaxation entry '{}'", parts[0]));
+        }
+    }
+    if factor_cm1.is_some_and(|value| value <= 0.0) {
+        return Err("EnergyRelaxation Factor[1/cm] must be positive".into());
+    }
+    if exponent_cutoff.is_some_and(|value| value <= 0.0) {
+        return Err("EnergyRelaxation ExponentCutoff must be positive".into());
+    }
+    Ok((
+        EnergyRelaxationBlock {
+            model,
+            factor_cm1,
+            power,
+            exponent_cutoff,
+        },
+        next,
+    ))
+}
+
+#[derive(Debug)]
+struct CollisionFrequencyBlock {
+    epsilons_cm1: (f64, f64),
+    sigmas_angstrom: (f64, f64),
+    masses_amu: (f64, f64),
+}
+
+/// Parse `CollisionFrequency` as a section header followed by one owned
+/// `LennardJones ... End` block. The three physical parameter pairs are
+/// mandatory and the block is flat: no other model or keyword is accepted.
+fn parse_collision_frequency_block(
+    lines: &[String],
+    start: usize,
+) -> Result<(CollisionFrequencyBlock, usize), String> {
+    let section = lines
+        .get(start)
+        .map(|line| strip_comment(line))
+        .ok_or_else(|| "CollisionFrequency: missing section header".to_string())?;
+    if first_token(section) != Some("CollisionFrequency") || section.split_whitespace().count() != 1 {
+        return Err(format!("Malformed CollisionFrequency section line: {section}"));
+    }
+
+    let mut model_start = start + 1;
+    while model_start < lines.len() && strip_comment(&lines[model_start]).is_empty() {
+        model_start += 1;
+    }
+    let header = lines
+        .get(model_start)
+        .map(|line| strip_comment(line))
+        .ok_or_else(|| "CollisionFrequency: missing LennardJones model block".to_string())?;
+    if first_token(header) != Some("LennardJones") {
+        return Err(format!("CollisionFrequency: expected LennardJones, got '{header}'"));
+    }
+    if header.split_whitespace().count() != 1 {
+        return Err(format!("Malformed CollisionFrequency model line: {header}"));
+    }
+
+    let (block, next) = collect_block(lines, model_start);
+    if first_token(block.last().map(String::as_str).unwrap_or("")) != Some("End") {
+        return Err("CollisionFrequency LennardJones model block is missing its End".into());
+    }
+
+    let mut epsilons_cm1 = None;
+    let mut sigmas_angstrom = None;
+    let mut masses_amu = None;
+    // Excluding the final End also makes an earlier/nested End an error rather
+    // than silently ignoring the rest of the owned block.
+    for line in &block[1..block.len() - 1] {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let key = parts.first().copied().unwrap_or("");
+        let slot = match key {
+            "Epsilons[1/cm]" => &mut epsilons_cm1,
+            "Sigmas[angstrom]" => &mut sigmas_angstrom,
+            "Masses[amu]" => &mut masses_amu,
+            other => return Err(format!("Unknown CollisionFrequency LennardJones entry '{other}'")),
+        };
+        if parts.len() != 3 {
+            return Err(format!(
+                "Malformed CollisionFrequency {key} entry (expected exactly two values): {line}"
+            ));
+        }
+        let pair = (parse_f64(parts[1])?, parse_f64(parts[2])?);
+        if !pair.0.is_finite() || !pair.1.is_finite() {
+            return Err(format!("CollisionFrequency {key} values must be finite"));
+        }
+        if pair.0 <= 0.0 || pair.1 <= 0.0 {
+            return Err(format!("CollisionFrequency {key} values must be positive"));
+        }
+        if slot.replace(pair).is_some() {
+            return Err(format!("Duplicate CollisionFrequency LennardJones entry '{key}'"));
+        }
+    }
+
+    Ok((
+        CollisionFrequencyBlock {
+            epsilons_cm1: epsilons_cm1
+                .ok_or_else(|| "CollisionFrequency LennardJones: missing Epsilons[1/cm]".to_string())?,
+            sigmas_angstrom: sigmas_angstrom
+                .ok_or_else(|| "CollisionFrequency LennardJones: missing Sigmas[angstrom]".to_string())?,
+            masses_amu: masses_amu
+                .ok_or_else(|| "CollisionFrequency LennardJones: missing Masses[amu]".to_string())?,
+        },
+        next,
+    ))
+}
+
 pub fn parse_mess_input(input: &str) -> Result<MessDeck, String> {
     let lines: Vec<String> = input.lines().map(|s| s.to_string()).collect();
 
@@ -1267,6 +1633,8 @@ pub fn parse_mess_input(input: &str) -> Result<MessDeck, String> {
         lj_sigmas_angstrom: None,
         lj_masses_amu: None,
         reactant_name: None,
+        energy_reference_name: None,
+        energy_relaxation: MessEnergyRelaxation::default(),
         excess_reactant_concentration_cm3: None,
         solution: SolutionSettings::default(),
     };
@@ -1279,7 +1647,13 @@ pub fn parse_mess_input(input: &str) -> Result<MessDeck, String> {
     let mut well_order: Vec<String> = Vec::new();
     let mut dummy_bimolecular: Vec<String> = Vec::new();
     let mut marxus_header_read = false;
+    let mut energy_relaxation_seen = false;
+    let mut collision_frequency_seen = false;
     let mut preparation_block: Option<Vec<String>> = None;
+    let mut editable_globals_seen: Vec<String> = Vec::new();
+    // TimeEvolution has its own scoped Reactant keyword. Retain it as a legacy
+    // fallback without allowing it to shadow an actual deck-global Reactant.
+    let mut time_evolution_reactant: Option<String> = None;
 
     let mut i = 0usize;
     while i < lines.len() {
@@ -1312,68 +1686,152 @@ pub fn parse_mess_input(input: &str) -> Result<MessDeck, String> {
             continue;
         }
 
-        // Global scalar parameters
-        if let Some((k, v)) = parse_key_value_whitespace(line) {
-            match k {
-                "TemperatureList[K]" => global.temperatures_kelvin = parse_list(line)?,
-                "PressureList[torr]" => global.pressures_torr = parse_list(line)?,
-                "PressureList[atm]" => {
-                    global.pressures_torr = parse_list(line)?.iter().map(|p| p * 760.0).collect()
-                }
-                // 1 bar = 1e5 Pa, 1 Torr = 101325/760 Pa.
-                "PressureList[bar]" => {
-                    global.pressures_torr = parse_list(line)?.iter().map(|p| p * 1.0e5 * 760.0 / 101_325.0).collect()
-                }
-                "ExponentCutoff" => global.exponent_cutoff = Some(parse_f64(v)?),
-                "ExcessEnergyOverTemperature" => global.excess_energy_over_temperature = Some(parse_f64(v)?),
-                "ChemicalEigenvalueMax" => {
-                    let x = parse_f64(v)?;
-                    if !(x > 0.0 && x < 1.0) {
-                        return Err(format!(
-                            "ChemicalEigenvalueMax {x}: MarXus accepts 0 < value < 1, read as the relaxational projection \
-                             1 - F_ne <= value (MESS direct method; the default), or with `ChemicalSubspaceCriterion \
-                             EigenvalueRatio` in the MarXus block as Lambda <= value x Lambda_(N+1). MESS reads a value > 1 \
-                             as Lambda_(N+1)/Lambda >= value: give EigenvalueRatio with 1/value. Values below 0 are not \
-                             implemented."
-                        ));
-                    }
-                    global.chemical_eigenvalue_max = Some(x);
-                }
-                "WellProjectionThreshold" => global.well_projection_threshold = Some(parse_f64(v)?),
-                "EnergyStepOverTemperature" => {
-                    global.energy_step_over_temperature = Some(parse_f64(v)?)
-                }
-                "ModelEnergyLimit[kcal/mol]" => {
-                    global.model_energy_limit_kcal_mol = Some(parse_f64(v)?)
-                }
-                "Reactant" => global.reactant_name = Some(v.to_string()),
-                "ExcessReactantConcentration[molecule/cm^3]" => {
-                    global.excess_reactant_concentration_cm3 = Some(parse_f64(v)?)
-                }
-                "Factor[1/cm]" => global.alpha_factor_cm1 = Some(parse_f64(v)?),
-                "Power" => global.alpha_power = Some(parse_f64(v)?),
-                _ => {}
+        // TimeEvolution owns its Reactant keyword; it is not a second deck-global
+        // Reactant. Consume the block so none of its scoped keywords leak into the
+        // editable globals, while retaining the two legacy values read below.
+        if first_token(line) == Some("TimeEvolution") {
+            let (block, next) = collect_block(&lines, i);
+            if first_token(block.last().map(String::as_str).unwrap_or("")) != Some("End") {
+                return Err("TimeEvolution block is missing its End".into());
             }
+            for scoped_line in &block[1..block.len() - 1] {
+                let key = first_token(scoped_line).unwrap_or("");
+                match key {
+                    "Reactant" => {
+                        let value = parse_global_value(scoped_line, key)?;
+                        if time_evolution_reactant.is_some() {
+                            return Err("Input deck: duplicate TimeEvolution Reactant lines".into());
+                        }
+                        time_evolution_reactant = Some(value.to_string());
+                    }
+                    "ExcessReactantConcentration[molecule/cm^3]" => {
+                        mark_global_seen(&mut editable_globals_seen, key)?;
+                        global.excess_reactant_concentration_cm3 = Some(parse_global_scalar(scoped_line, key)?);
+                    }
+                    _ => {}
+                }
+            }
+            i = next;
+            continue;
         }
 
-        // Lennard-Jones model lines (3-list)
-        if line.starts_with("Epsilons[1/cm]") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 {
-                global.lj_epsilons_cm1 = Some((parse_f64(parts[1])?, parse_f64(parts[2])?));
+        // Model -> EnergyRelaxation section header and its single owned model block.
+        if first_token(line) == Some("EnergyRelaxation") {
+            if energy_relaxation_seen {
+                return Err("Input deck: duplicate EnergyRelaxation sections".into());
             }
+            let (relaxation, next) = parse_energy_relaxation_block(&lines, i)?;
+            global.energy_relaxation = relaxation.model;
+            global.alpha_factor_cm1 = relaxation.factor_cm1;
+            global.alpha_power = relaxation.power;
+            global.exponent_cutoff = relaxation.exponent_cutoff;
+            energy_relaxation_seen = true;
+            i = next;
+            continue;
         }
-        if line.starts_with("Sigmas[angstrom]") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 {
-                global.lj_sigmas_angstrom = Some((parse_f64(parts[1])?, parse_f64(parts[2])?));
-            }
+        if matches!(first_token(line), Some("Exponential") | Some("Stepladder")) {
+            return Err("Input deck: Exponential/Stepladder is only valid inside EnergyRelaxation".into());
         }
-        if line.starts_with("Masses[amu]") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 {
-                global.lj_masses_amu = Some((parse_f64(parts[1])?, parse_f64(parts[2])?));
+
+        // Model -> CollisionFrequency section header and its single owned LJ block.
+        if first_token(line) == Some("CollisionFrequency") {
+            if collision_frequency_seen {
+                return Err("Input deck: duplicate CollisionFrequency sections".into());
             }
+            let (collision, next) = parse_collision_frequency_block(&lines, i)?;
+            global.lj_epsilons_cm1 = Some(collision.epsilons_cm1);
+            global.lj_sigmas_angstrom = Some(collision.sigmas_angstrom);
+            global.lj_masses_amu = Some(collision.masses_amu);
+            collision_frequency_seen = true;
+            i = next;
+            continue;
+        }
+        if first_token(line) == Some("LennardJones") {
+            return Err(
+                "Input deck: LennardJones is only valid as the single owned model block of CollisionFrequency".into(),
+            );
+        }
+        if first_token(line).is_some_and(|token| {
+            token.starts_with("Epsilons[") || token.starts_with("Sigmas[") || token.starts_with("Masses[")
+        }) {
+            return Err("Input deck: LennardJones parameter pairs are only valid inside CollisionFrequency".into());
+        }
+
+        let key = first_token(line).unwrap_or("");
+        // Reactant and EnergyReference are optional deck-wide singletons, but a
+        // present line must have exactly one value and may not be repeated.
+        if key == "Reactant" || key == "EnergyReference" {
+            mark_global_seen(&mut editable_globals_seen, key)?;
+            let value = parse_global_value(line, key)?;
+            if key == "Reactant" {
+                global.reactant_name = Some(value.to_string());
+            } else {
+                global.energy_reference_name = Some(value.to_string());
+            }
+            i += 1;
+            continue;
+        }
+
+        // Editable global scalar/list parameters. Direct-in-Model occurrences
+        // remain accepted for raw-deck compatibility and share these same checks.
+        let mut editable_global = true;
+        match key {
+            "TemperatureList[K]" => {
+                mark_global_seen(&mut editable_globals_seen, key)?;
+                global.temperatures_kelvin = parse_list(line)?;
+            }
+            "PressureList[torr]" | "PressureList[atm]" | "PressureList[bar]" => {
+                mark_global_seen(&mut editable_globals_seen, "PressureList")?;
+                let values = parse_list(line)?;
+                global.pressures_torr = match key {
+                    "PressureList[torr]" => values,
+                    "PressureList[atm]" => values.iter().map(|p| p * 760.0).collect(),
+                    // 1 bar = 1e5 Pa, 1 Torr = 101325/760 Pa.
+                    "PressureList[bar]" => {
+                        values.iter().map(|p| p * 1.0e5 * 760.0 / 101_325.0).collect()
+                    }
+                    _ => unreachable!(),
+                };
+            }
+            "ExcessEnergyOverTemperature" => {
+                mark_global_seen(&mut editable_globals_seen, key)?;
+                global.excess_energy_over_temperature = Some(parse_global_scalar(line, key)?);
+            }
+            "ChemicalEigenvalueMax" => {
+                mark_global_seen(&mut editable_globals_seen, key)?;
+                let x = parse_global_scalar(line, key)?;
+                if !(x > 0.0 && x < 1.0) {
+                    return Err(format!(
+                        "ChemicalEigenvalueMax {x}: MarXus accepts 0 < value < 1, read as the relaxational projection \
+                         1 - F_ne <= value (MESS direct method; the default), or with `ChemicalSubspaceCriterion \
+                         EigenvalueRatio` in the MarXus block as Lambda <= value x Lambda_(N+1). MESS reads a value > 1 \
+                         as Lambda_(N+1)/Lambda >= value: give EigenvalueRatio with 1/value. Values below 0 are not \
+                         implemented."
+                    ));
+                }
+                global.chemical_eigenvalue_max = Some(x);
+            }
+            "WellProjectionThreshold" => {
+                mark_global_seen(&mut editable_globals_seen, key)?;
+                global.well_projection_threshold = Some(parse_global_scalar(line, key)?);
+            }
+            "EnergyStepOverTemperature" => {
+                mark_global_seen(&mut editable_globals_seen, key)?;
+                global.energy_step_over_temperature = Some(parse_global_scalar(line, key)?);
+            }
+            "ModelEnergyLimit[kcal/mol]" => {
+                mark_global_seen(&mut editable_globals_seen, key)?;
+                global.model_energy_limit_kcal_mol = Some(parse_global_scalar(line, key)?);
+            }
+            "ExcessReactantConcentration[molecule/cm^3]" => {
+                mark_global_seen(&mut editable_globals_seen, key)?;
+                global.excess_reactant_concentration_cm3 = Some(parse_global_scalar(line, key)?);
+            }
+            _ => editable_global = false,
+        }
+        if editable_global {
+            i += 1;
+            continue;
         }
 
         // Species blocks
@@ -1551,11 +2009,23 @@ pub fn parse_mess_input(input: &str) -> Result<MessDeck, String> {
         i += 1;
     }
 
+    if global.reactant_name.is_none() {
+        global.reactant_name = time_evolution_reactant;
+    }
+
     if global.temperatures_kelvin.is_empty() || global.temperatures_kelvin.iter().any(|t| !(*t > 0.0)) {
         return Err("Input deck: TemperatureList[K] missing or not positive.".into());
     }
     if global.pressures_torr.is_empty() || global.pressures_torr.iter().any(|p| !(*p > 0.0)) {
         return Err("Input deck: PressureList[torr | atm | bar] missing or not positive.".into());
+    }
+    if let Some(reference) = &global.energy_reference_name {
+        let exists = wells.contains_key(reference)
+            || bimolecular.contains_key(reference)
+            || barriers.iter().any(|barrier| &barrier.name == reference);
+        if !exists {
+            return Err(format!("EnergyReference '{reference}' is not a well, barrier, or non-Dummy bimolecular species"));
+        }
     }
 
     Ok(MessDeck {
@@ -2345,6 +2815,7 @@ Potential[kcal/mol] 2\n          0. 2.45";
             Some(super::TunnelingSpecification::Eckart {
                 imaginary_frequency_cm1: 1500.0,
                 well_depths_cm1: [20.0 / kcal, 25.0 / kcal],
+                implementation: None,
             })
         );
         assert_eq!(parsed.barriers[1].rrho.vibrational_frequencies_cm1, vec![300.0]);
@@ -2405,6 +2876,326 @@ Well W1
   End
 End
 "#;
+
+    #[test]
+    fn editable_global_headers_are_unique_and_exact_arity() {
+        let base = r#"TemperatureList[K] 300
+PressureList[torr] 760
+EnergyStepOverTemperature 0.2
+ExcessEnergyOverTemperature 40
+ModelEnergyLimit[kcal/mol] 300
+ExcessReactantConcentration[molecule/cm^3] 1e6
+Model
+End
+"#;
+        // Every duplicate is direct in Model: legacy placement remains readable,
+        // but it cannot replace the active top-level value.
+        for (line, key) in [
+            ("TemperatureList[K] 400", "TemperatureList"),
+            ("PressureList[torr] 500", "PressureList"),
+            ("PressureList[atm] 1", "PressureList"),
+            ("PressureList[bar] 1", "PressureList"),
+            ("EnergyStepOverTemperature 0.3", "EnergyStepOverTemperature"),
+            ("ExcessEnergyOverTemperature 50", "ExcessEnergyOverTemperature"),
+            ("ModelEnergyLimit[kcal/mol] 400", "ModelEnergyLimit"),
+            (
+                "ExcessReactantConcentration[molecule/cm^3] 2e6",
+                "ExcessReactantConcentration",
+            ),
+        ] {
+            let deck = base.replacen("Model\n", &format!("Model\n  {line}\n"), 1);
+            let error = parse_mess_input(&deck).unwrap_err();
+            assert!(
+                error.contains("duplicate") && error.contains(key),
+                "expected a duplicate {key} error for '{line}', got: {error}"
+            );
+        }
+
+        let names = r#"TemperatureList[K] 300
+PressureList[torr] 760
+Reactant R
+EnergyReference R
+Model
+End
+"#;
+        for key in ["Reactant", "EnergyReference"] {
+            let deck = names.replacen("Model\n", &format!("Model\n  {key} R\n"), 1);
+            let error = parse_mess_input(&deck).unwrap_err();
+            assert!(
+                error.contains("duplicate") && error.contains(key),
+                "expected a duplicate {key} error, got: {error}"
+            );
+        }
+        for malformed in ["Reactant", "Reactant R extra"] {
+            let deck = names.replace("Reactant R", malformed);
+            let error = parse_mess_input(&deck).unwrap_err();
+            assert!(
+                error.contains("Reactant") && error.contains("exactly one value"),
+                "expected exact Reactant arity for '{malformed}', got: {error}"
+            );
+        }
+        for malformed in ["EnergyStepOverTemperature", "EnergyStepOverTemperature 0.2 0.3"] {
+            let deck = base.replace("EnergyStepOverTemperature 0.2", malformed);
+            let error = parse_mess_input(&deck).unwrap_err();
+            assert!(error.contains("exactly one value"), "{malformed}: {error}");
+        }
+
+        // A single legacy direct-in-Model set is still accepted for raw decks.
+        let legacy = r#"Model
+  TemperatureList[K] 300 400
+  PressureList[atm] 1
+  EnergyStepOverTemperature 0.2
+  ExcessEnergyOverTemperature 40
+  ModelEnergyLimit[kcal/mol] 300
+  ExcessReactantConcentration[molecule/cm^3] 1e6
+  Reactant R
+End
+"#;
+        let parsed = parse_mess_input(legacy).expect("single legacy in-Model globals should parse");
+        assert_eq!(parsed.global.temperatures_kelvin, vec![300.0, 400.0]);
+        assert_eq!(parsed.global.pressures_torr, vec![760.0]);
+        assert_eq!(parsed.global.energy_step_over_temperature, Some(0.2));
+        assert_eq!(parsed.global.excess_energy_over_temperature, Some(40.0));
+        assert_eq!(parsed.global.model_energy_limit_kcal_mol, Some(300.0));
+        assert_eq!(parsed.global.excess_reactant_concentration_cm3, Some(1e6));
+        assert_eq!(parsed.global.reactant_name.as_deref(), Some("R"));
+    }
+
+    #[test]
+    fn nested_preparation_and_time_evolution_keywords_do_not_shadow_globals() {
+        let deck = r#"TemperatureList[K] 300
+PressureList[torr] 760
+Reactant Global
+Preparation
+  InitialPopulation
+    Distribution Thermal
+      EnergyReference Absolute
+      Reactant NestedPreparation
+      TemperatureList[K] 999
+    End
+  End
+End
+TimeEvolution
+  Reactant Scoped
+  ExcessReactantConcentration[molecule/cm^3] 2e6
+End
+Model
+End
+"#;
+        let parsed = parse_mess_input(deck).expect("nested scoped keywords should not become globals");
+        assert_eq!(parsed.global.reactant_name.as_deref(), Some("Global"));
+        assert_eq!(parsed.global.energy_reference_name, None);
+        assert_eq!(parsed.global.temperatures_kelvin, vec![300.0]);
+        assert_eq!(parsed.global.excess_reactant_concentration_cm3, Some(2e6));
+        assert!(parsed.preparation_block.is_some());
+
+        // Raw decks that used the TimeEvolution value as the only Reactant retain
+        // the old fallback, but it cannot override an explicit global value.
+        let fallback = r#"TemperatureList[K] 300
+PressureList[torr] 760
+TimeEvolution
+  Reactant Legacy
+End
+Model
+End
+"#;
+        assert_eq!(
+            parse_mess_input(fallback).unwrap().global.reactant_name.as_deref(),
+            Some("Legacy")
+        );
+    }
+
+    #[test]
+    fn collision_frequency_is_scoped_complete_and_unique() {
+        let parsed = parse_mess_input(ONE_WELL_DECK).expect("valid LennardJones section should parse");
+        assert_eq!(parsed.global.lj_epsilons_cm1, Some((417.0, 33.4)));
+        assert_eq!(parsed.global.lj_sigmas_angstrom, Some((6.5, 3.9)));
+        assert_eq!(parsed.global.lj_masses_amu, Some((149.0, 28.0)));
+
+        let second_section = r#"  CollisionFrequency
+    LennardJones
+      Epsilons[1/cm] 100 200
+      Sigmas[angstrom] 3 4
+      Masses[amu] 20 30
+    End
+"#;
+        let duplicate = ONE_WELL_DECK.replacen("Well W1\n", &format!("{second_section}Well W1\n"), 1);
+        let error = parse_mess_input(&duplicate).unwrap_err();
+        assert!(error.contains("duplicate CollisionFrequency"), "{error}");
+    }
+
+    #[test]
+    fn collision_frequency_rejects_malformed_duplicate_and_out_of_section_data() {
+        for (deck, expected) in [
+            (
+                ONE_WELL_DECK.replace(
+                    "Epsilons[1/cm] 417.0 33.4",
+                    "Epsilons[1/cm] 417.0 33.4\n      Epsilons[1/cm] 417.0 33.4",
+                ),
+                "Duplicate CollisionFrequency",
+            ),
+            (
+                ONE_WELL_DECK.replace("Sigmas[angstrom] 6.5 3.9", ""),
+                "missing Sigmas[angstrom]",
+            ),
+            (
+                ONE_WELL_DECK.replace("Epsilons[1/cm] 417.0 33.4", "Epsilons[1/cm] 417.0 33.4 1"),
+                "expected exactly two values",
+            ),
+            (
+                ONE_WELL_DECK.replace("Masses[amu] 149 28", "Masses[amu] 149"),
+                "expected exactly two values",
+            ),
+            (
+                ONE_WELL_DECK.replace("Sigmas[angstrom] 6.5 3.9", "Sigmas[angstrom] NaN 3.9"),
+                "must be finite",
+            ),
+            (
+                ONE_WELL_DECK.replace("Masses[amu] 149 28", "Masses[amu] 149 0"),
+                "must be positive",
+            ),
+            (
+                ONE_WELL_DECK.replace("Masses[amu] 149 28", "Masses[amu] 149 28\n      Unknown 1 2"),
+                "Unknown CollisionFrequency",
+            ),
+            (
+                ONE_WELL_DECK.replace("LennardJones", "HardSphere"),
+                "expected LennardJones",
+            ),
+            (
+                ONE_WELL_DECK.replace("CollisionFrequency", "CollisionFrequency extra"),
+                "Malformed CollisionFrequency",
+            ),
+        ] {
+            let error = parse_mess_input(&deck).unwrap_err();
+            assert!(error.contains(expected), "expected '{expected}', got: {error}\n{deck}");
+        }
+
+        let missing_end = r#"TemperatureList[K] 300
+PressureList[torr] 760
+Model
+  CollisionFrequency
+    LennardJones
+      Epsilons[1/cm] 417 33.4
+      Sigmas[angstrom] 6.5 3.9
+      Masses[amu] 149 28"#;
+        assert!(parse_mess_input(missing_end).unwrap_err().contains("missing its End"));
+
+        let outside_model = ONE_WELL_DECK.replacen(
+            "Well W1\n",
+            "  LennardJones\n    End\nWell W1\n",
+            1,
+        );
+        assert!(parse_mess_input(&outside_model)
+            .unwrap_err()
+            .contains("only valid as the single owned model block"));
+        let outside_pair = ONE_WELL_DECK.replacen(
+            "Well W1\n",
+            "  Epsilons[1/cm] 1 2\nWell W1\n",
+            1,
+        );
+        assert!(parse_mess_input(&outside_pair)
+            .unwrap_err()
+            .contains("parameter pairs are only valid inside CollisionFrequency"));
+    }
+
+    #[test]
+    fn energy_unit_tags_are_exact_and_normalized() {
+        for tag in ["1/cm", "cm-1", " 1/CM ", "CM-1"] {
+            assert_eq!(super::energy_to_cm1(123.0, tag).unwrap(), 123.0, "{tag}");
+        }
+        for tag in ["kcal/mol", " KCAL / MOL "] {
+            assert!((super::energy_to_cm1(1.0, tag).unwrap() - 1.0 / CM1_TO_KCAL).abs() < 1e-12);
+        }
+        for tag in ["kJ/mol", " kj / mol "] {
+            assert!(
+                (super::energy_to_cm1(1.0, tag).unwrap() - 1.0 / (CM1_TO_KCAL * 4.184)).abs() < 1e-12
+            );
+        }
+        for tag in ["cm^3", "notkcal", "kcal", "kj", "cm", "1/cm^3", "kcal/moljunk"] {
+            let error = super::energy_to_cm1(1.0, tag).unwrap_err();
+            assert!(error.contains("Unsupported energy unit tag"), "{tag}: {error}");
+        }
+
+        let cm_alias = ONE_WELL_DECK.replace("ZeroEnergy[1/cm]", "ZeroEnergy[CM-1]");
+        assert_eq!(parse_mess_input(&cm_alias).unwrap().wells["W1"].zero_energy_cm1, 0.0);
+        for bad_tag in ["cm^3", "notkcal"] {
+            let deck = ONE_WELL_DECK.replace("ZeroEnergy[1/cm]", &format!("ZeroEnergy[{bad_tag}]"));
+            let error = parse_mess_input(&deck).unwrap_err();
+            assert!(error.contains("Unsupported energy unit tag"), "{bad_tag}: {error}");
+        }
+    }
+
+    #[test]
+    fn workbench_species_and_global_extensions_are_validated_and_parsed() {
+        let deck = ONE_WELL_DECK
+            .replacen("Model\n", "Reactant W1\nEnergyReference W1\nModel\n", 1)
+            .replacen("    Exponential\n", "    Stepladder\n", 1)
+            .replacen(
+                "      Frequencies[1/cm] 1\n",
+                "      Chirality 2.0\n      FrequencyScalingFactor 0.95\n      ZpeFrequencyBasis Scaled\n      Frequencies[1/cm] 1\n",
+                1,
+            );
+        let parsed = parse_mess_input(&deck).expect("workbench extensions should parse");
+        assert_eq!(parsed.global.reactant_name.as_deref(), Some("W1"));
+        assert_eq!(parsed.global.energy_reference_name.as_deref(), Some("W1"));
+        assert_eq!(parsed.global.energy_relaxation, super::MessEnergyRelaxation::Stepladder);
+        let well = &parsed.wells["W1"];
+        assert_eq!(well.chirality_number, 2.0);
+        assert_eq!(well.frequency_scaling_factor, 0.95);
+        assert_eq!(well.zpe_frequency_basis, super::ZpeFrequencyBasis::Scaled);
+
+        let bad_reference = deck.replace("EnergyReference W1", "EnergyReference missing");
+        assert!(parse_mess_input(&bad_reference).unwrap_err().contains("EnergyReference 'missing'"));
+        let bad_scale = deck.replace("FrequencyScalingFactor 0.95", "FrequencyScalingFactor 0");
+        assert!(parse_mess_input(&bad_scale).unwrap_err().contains("FrequencyScalingFactor"));
+        let bad_basis = deck.replace("ZpeFrequencyBasis Scaled", "ZpeFrequencyBasis Sometimes");
+        assert!(parse_mess_input(&bad_basis).unwrap_err().contains("ZpeFrequencyBasis"));
+        for malformed in ["EnergyReference", "EnergyReference W1 extra"] {
+            let bad = deck.replace("EnergyReference W1", malformed);
+            assert!(parse_mess_input(&bad).unwrap_err().contains("EnergyReference"));
+        }
+        let duplicate_reference = deck.replacen("Model\n", "EnergyReference W1\nModel\n", 1);
+        assert!(parse_mess_input(&duplicate_reference).unwrap_err().contains("duplicate EnergyReference"));
+    }
+
+    #[test]
+    fn relaxation_model_selection_is_block_scoped_and_fail_closed() {
+        let unknown = ONE_WELL_DECK.replacen("    Exponential\n", "    Steplldder\n", 1);
+        assert!(parse_mess_input(&unknown).unwrap_err().contains("expected Exponential or Stepladder"));
+        let duplicate = ONE_WELL_DECK.replacen(
+            "  CollisionFrequency\n",
+            "    Stepladder\n    End\n  CollisionFrequency\n",
+            1,
+        );
+        assert!(parse_mess_input(&duplicate).unwrap_err().contains("only valid inside EnergyRelaxation"));
+        let outside = ONE_WELL_DECK.replacen("Model\n", "Model\n  Stepladder\n    End\n", 1);
+        assert!(parse_mess_input(&outside).unwrap_err().contains("only valid inside EnergyRelaxation"));
+        let duplicate_section = ONE_WELL_DECK.replacen(
+            "  CollisionFrequency\n",
+            "  EnergyRelaxation\n    Stepladder\n    End\n  CollisionFrequency\n",
+            1,
+        );
+        assert!(parse_mess_input(&duplicate_section).unwrap_err().contains("duplicate EnergyRelaxation"));
+    }
+
+    #[test]
+    fn frequency_rows_and_rrho_keywords_cannot_be_silently_reinterpreted() {
+        let missing = ONE_WELL_DECK.replace(
+            "Frequencies[1/cm] 1\n      100.0",
+            "Frequencies[1/cm] 2\n      100.0\n      Chirality 2",
+        );
+        assert!(parse_mess_input(&missing).unwrap_err().contains("Malformed frequency data line"));
+        let nonnumeric = ONE_WELL_DECK.replace("      100.0", "      100.0 nope");
+        assert!(parse_mess_input(&nonnumeric).unwrap_err().contains("Malformed frequency data line"));
+        let wrong_unit = ONE_WELL_DECK.replace("Frequencies[1/cm]", "Frequencies[cm-1]");
+        assert!(parse_mess_input(&wrong_unit).unwrap_err().contains("Frequencies[1/cm] N"));
+        let duplicate_scale = ONE_WELL_DECK.replace(
+            "      Frequencies[1/cm] 1",
+            "      FrequencyScalingFactor 0.9\n      FrequencyScalingFactor 0.8\n      Frequencies[1/cm] 1",
+        );
+        assert!(parse_mess_input(&duplicate_scale).unwrap_err().contains("Duplicate FrequencyScalingFactor"));
+    }
 
     #[test]
     fn fragment_wells_and_energy_partitionings_are_read() {

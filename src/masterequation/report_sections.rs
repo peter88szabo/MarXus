@@ -34,7 +34,7 @@ use super::cse_time_evolution::CseTimeComparison;
 use super::prepared_time_integration::{
     EffectiveCoefficientAccumulator, Preparation, ProjectionNote, TransientPoint, TransientResult,
 };
-use super::mess_input::{MessBarrier, MessBarrierCore, MessDeck, TunnelingSpecification};
+use super::mess_input::{EckartImplementation, MessBarrier, MessBarrierCore, MessDeck, TunnelingSpecification};
 use super::report_tables::{
     sci, write_labelled_table, write_table, write_tables_by_pressure, write_tables_by_temperature,
     write_temperature_pressure_tables, Quantity, QuantityGroup,
@@ -154,7 +154,14 @@ fn barrier_model(barrier: &MessBarrier) -> String {
         }
     };
     match &barrier.tunneling {
-        Some(TunnelingSpecification::Eckart { .. }) => model.push_str(", Eckart tunneling"),
+        Some(TunnelingSpecification::Eckart { implementation, .. }) => {
+            model.push_str(", Eckart tunneling");
+            match implementation {
+                Some(EckartImplementation::Exact) => model.push_str(" (exact)"),
+                Some(EckartImplementation::Mess) => model.push_str(" (MESS)"),
+                None => {}
+            }
+        }
         Some(TunnelingSpecification::Unsupported { model: m }) => {
             model.push_str(&format!(", tunneling {m}"))
         }
@@ -167,11 +174,24 @@ fn barrier_model(barrier: &MessBarrier) -> String {
 /// energy G, lowest barrier D out of the well), bimolecular species (ground energy) and barriers (ZeroEnergy
 /// of the barrier in the deck).
 pub fn write_energetics<W: Write>(out: &mut W, deck: &MessDeck) -> std::io::Result<()> {
-    let reference = deck
-        .global
-        .reactant_name
-        .as_ref()
-        .and_then(|r| deck.bimolecular.get(r).map(|b| (r, b.ground_energy_cm1)));
+    let reference = if let Some(name) = &deck.global.energy_reference_name {
+        deck.wells
+            .get(name)
+            .map(|well| (name, well.zero_energy_cm1))
+            .or_else(|| deck.bimolecular.get(name).map(|pair| (name, pair.ground_energy_cm1)))
+            .or_else(|| {
+                deck.barriers
+                    .iter()
+                    .find(|barrier| &barrier.name == name)
+                    .map(|barrier| (name, barrier.rrho.zero_energy_cm1))
+            })
+    } else {
+        // Historical default: only a bimolecular Reactant shifts the report.
+        deck.global
+            .reactant_name
+            .as_ref()
+            .and_then(|r| deck.bimolecular.get(r).map(|b| (r, b.ground_energy_cm1)))
+    };
     let zero = reference.map_or(0.0, |(_, e)| e);
     let kcal = |e_cm1: f64| format!("{:.2}", (e_cm1 - zero) * CM1_TO_KCAL);
     match reference {
@@ -3035,5 +3055,30 @@ mod tests {
         let values: Vec<f64> = row.split_whitespace().skip(1).map(|v| v.parse().unwrap()).collect();
         let (parts, sum) = values.split_at(values.len() - 1);
         assert!((parts.iter().sum::<f64>() - sum[0]).abs() <= 1e-5 * sum[0].abs(), "{row}");
+    }
+
+    #[test]
+    fn an_explicit_printed_energy_reference_does_not_change_deck_energies() {
+        use crate::masterequation::chemical_activation_from_mess_input::tests::DECK;
+        use crate::masterequation::mess_input::parse_mess_input;
+
+        let historical = parse_mess_input(DECK).unwrap();
+        let original_w1_zero = historical.wells["W1"].zero_energy_cm1;
+        let mut out = Vec::new();
+        write_energetics(&mut out, &historical).unwrap();
+        let historical = String::from_utf8(out).unwrap();
+        assert!(historical.contains("relative to R"), "{historical}");
+
+        let deck = DECK.replacen("Reactant                      R", "Reactant                      R\nEnergyReference               W1", 1);
+        let parsed = parse_mess_input(&deck).unwrap();
+        assert_eq!(parsed.wells["W1"].zero_energy_cm1, original_w1_zero);
+        let mut out = Vec::new();
+        write_energetics(&mut out, &parsed).unwrap();
+        let report = String::from_utf8(out).unwrap();
+        assert!(report.contains("relative to W1"), "{report}");
+        let w1_row = report.lines().find(|line| line.trim_start().starts_with("W1 ")).unwrap();
+        assert!(w1_row.split_whitespace().nth(1) == Some("0.00"), "{w1_row}");
+        let r_row = report.lines().find(|line| line.trim_start().starts_with("R ")).unwrap();
+        assert!(r_row.split_whitespace().nth(1) == Some("30.00"), "{r_row}");
     }
 }

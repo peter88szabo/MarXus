@@ -114,6 +114,8 @@ pub enum TransitionStateModel {
         pst_core: PhaseSpaceTheoryModel,
         vibrational_frequencies_cm1: Vec<f64>,
         electronic_degeneracy: f64,
+        /// Enantiomer count multiplying the PST/RRHO statistical weight.
+        chirality_number: f64,
         /// Excited electronic levels (energy above the ground level in cm-1, degeneracy).
         excited_electronic_levels: Vec<(f64, f64)>,
     },
@@ -209,9 +211,13 @@ pub(crate) fn transition_state_sum_of_states(
             pst_core,
             vibrational_frequencies_cm1,
             electronic_degeneracy,
+            chirality_number,
             excited_electronic_levels,
         } => {
             let d_e = grain_width_cm1;
+            if !d_e.is_finite() || d_e <= 0.0 {
+                return Err("TS grain width must be positive and finite.".into());
+            }
             let n_ebin = grains.saturating_sub(1);
 
             // Start from the PST core cumulative states N(E) on the same energy grid.
@@ -221,22 +227,33 @@ pub(crate) fn transition_state_sum_of_states(
                 w[i] = pst_core.cumulative_states_at_energy_cm1(e_cm1)?;
             }
 
-            // RRHO-style electronic degeneracy is a simple multiplication.
+            // RRHO-style electronic degeneracy and chirality are simple multiplications.
             if *electronic_degeneracy <= 0.0 || !electronic_degeneracy.is_finite() {
                 return Err("TS electronic_degeneracy must be positive and finite.".into());
             }
+            if *chirality_number <= 0.0 || !chirality_number.is_finite() {
+                return Err("TS chirality_number must be positive and finite.".into());
+            }
             for x in &mut w {
-                *x *= *electronic_degeneracy;
+                *x *= *electronic_degeneracy * *chirality_number;
             }
 
             // Harmonic conserved modes added to the core sum of states by direct count, for each
             // frequency (in whole grains): W[e] += W[e - bin] for e >= bin (Beyer, Swinehart,
             // Commun. ACM 16, 379 (1973)).
-            let freq_bins: Vec<usize> = vibrational_frequencies_cm1
-                .iter()
-                .filter(|w| w.is_finite() && **w > 0.0)
-                .map(|w| ((*w / d_e) + 0.5).floor().max(1.0) as usize)
-                .collect();
+            let mut freq_bins: Vec<usize> = Vec::with_capacity(vibrational_frequencies_cm1.len());
+            for frequency in vibrational_frequencies_cm1 {
+                if !frequency.is_finite() || *frequency <= 0.0 {
+                    return Err(format!(
+                        "TS vibrational frequencies must be positive and finite, got {frequency}"
+                    ));
+                }
+                let bin = (*frequency / d_e + 0.5).floor();
+                if !bin.is_finite() || bin < 0.0 || bin > usize::MAX as f64 {
+                    return Err(format!("TS vibrational frequency {frequency} has an invalid cell index"));
+                }
+                freq_bins.push(bin.max(1.0) as usize);
+            }
             convolve_vibrational_sum_states_in_place(&mut w, &freq_bins);
 
             Ok(convolve_electronic_levels(w, *electronic_degeneracy, excited_electronic_levels, d_e))
@@ -413,6 +430,7 @@ mod tests {
             pst_core: pst(),
             vibrational_frequencies_cm1: vec![1580.0],
             electronic_degeneracy: 6.0,
+            chirality_number: 1.0,
             excited_electronic_levels: excited,
         };
         let base = transition_state_sum_of_states(3000, 1.0, &ts(vec![])).unwrap();
@@ -420,6 +438,73 @@ mod tests {
         for i in [0, 249, 250, 1000, 2999] {
             let expected = base[i] + if i >= 250 { 3.0 / 6.0 * base[i - 250] } else { 0.0 };
             assert!((with[i] - expected).abs() <= 1e-12 * expected.abs(), "cell {i}");
+        }
+    }
+
+    #[test]
+    fn chirality_is_independent_of_symmetry_and_scales_the_state_count() {
+        let ordinary = species(vec![]);
+        let mut chiral = ordinary.clone();
+        chiral.chirality_number = 2.0;
+        let base = rrho_density_of_states(2000, 1.0, &ordinary).unwrap();
+        let doubled = rrho_density_of_states(2000, 1.0, &chiral).unwrap();
+        for (index, (base, doubled)) in base.iter().zip(&doubled).enumerate() {
+            assert!((doubled - 2.0 * base).abs() <= 1e-12 * doubled.abs().max(1.0), "cell {index}");
+        }
+        let ts = |chirality_number| TransitionStateModel::TightRRHO {
+            species: SpeciesMicroModel { chirality_number, ..ordinary.clone() },
+        };
+        let base = transition_state_sum_of_states(2000, 1.0, &ts(1.0)).unwrap();
+        let doubled = transition_state_sum_of_states(2000, 1.0, &ts(2.0)).unwrap();
+        for (index, (base, doubled)) in base.iter().zip(&doubled).enumerate() {
+            assert!((doubled - 2.0 * base).abs() <= 1e-12 * doubled.abs().max(1.0), "TS cell {index}");
+        }
+    }
+
+    #[test]
+    fn pst_conserved_modes_and_chirality_are_numerical_and_validated() {
+        use crate::barrierless::phasespace::types::{
+            CaptureFragment, CaptureFragmentRotorModel, PhaseSpaceTheoryInput, PstTstLevel,
+        };
+        let pst = || {
+            PhaseSpaceTheoryModel::new(PhaseSpaceTheoryInput {
+                fragment_a: CaptureFragment {
+                    mass_amu: Some(1.0),
+                    rotor: CaptureFragmentRotorModel::Atom,
+                },
+                fragment_b: CaptureFragment {
+                    mass_amu: Some(32.0),
+                    rotor: CaptureFragmentRotorModel::LinearRigidRotor {
+                        rotational_constant_cm1: 1.44,
+                    },
+                },
+                symmetry_operations: 1.0,
+                potential_prefactor_au: 37.0,
+                potential_power_exponent: 6.0,
+                tst_level: PstTstLevel::E,
+            })
+            .unwrap()
+        };
+        let ts = |frequencies: Vec<f64>, chirality_number| {
+            TransitionStateModel::PhaseSpaceTheoryRRHO {
+                pst_core: pst(),
+                vibrational_frequencies_cm1: frequencies,
+                electronic_degeneracy: 2.0,
+                chirality_number,
+                excited_electronic_levels: Vec::new(),
+            }
+        };
+        let core = transition_state_sum_of_states(400, 10.0, &ts(Vec::new(), 1.0)).unwrap();
+        let mut expected = core;
+        convolve_vibrational_sum_states_in_place(&mut expected, &[10]);
+        let mode = transition_state_sum_of_states(400, 10.0, &ts(vec![100.0], 1.0)).unwrap();
+        let chiral = transition_state_sum_of_states(400, 10.0, &ts(vec![100.0], 2.0)).unwrap();
+        for index in 0..mode.len() {
+            assert!((mode[index] - expected[index]).abs() <= 1e-12 * expected[index].abs().max(1.0));
+            assert!((chiral[index] - 2.0 * mode[index]).abs() <= 1e-12 * chiral[index].abs().max(1.0));
+        }
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(transition_state_sum_of_states(400, 10.0, &ts(vec![invalid], 1.0)).is_err());
         }
     }
 }

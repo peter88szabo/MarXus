@@ -32,7 +32,7 @@ fn main() -> Result<(), String> {
     let deck = parse_mess_input_file(&path)?;
     println!("barrier,T[K],kappa,kappa_mess");
     for barrier in &deck.barriers {
-        if let Some(TunnelingSpecification::Eckart { imaginary_frequency_cm1, well_depths_cm1 }) = &barrier.tunneling {
+        if let Some(TunnelingSpecification::Eckart { imaginary_frequency_cm1, well_depths_cm1, .. }) = &barrier.tunneling {
             let mess = MessEckartTunneling::new(*imaginary_frequency_cm1, *well_depths_cm1)?;
             for &t in &temperatures {
                 let kt = KB_CM1_PER_K * t;

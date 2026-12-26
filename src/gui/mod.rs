@@ -7,12 +7,16 @@ mod project;
 mod results;
 mod results_view;
 mod runner;
+mod species;
+mod species_ui;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Stroke, StrokeKind};
+
+use crate::masterequation::mess_input::parse_mess_input;
 
 use project::{
     validate_deck_snapshot, DeckSummary, DeckSnapshot, Project, RunSettings, ValidatedDeck,
@@ -21,6 +25,8 @@ use project::{
 };
 use results_view::ResultsView;
 use runner::{RunEvent, RunHandle, RunOutcome, RunRequest, RunStatus};
+use species::SpeciesEditor;
+use species_ui::{SpeciesUi, SpeciesUiOutcome, SpeciesUiTab};
 
 const MAX_LOG_BYTES: usize = 2_000_000;
 const LOG_KEEP_BYTES: usize = 1_000_000;
@@ -28,6 +34,7 @@ const LOG_KEEP_BYTES: usize = 1_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Deck,
+    Global,
     Species,
     Channels,
     Conditions,
@@ -36,8 +43,9 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 6] = [
+    const ALL: [(Tab, &'static str); 7] = [
         (Tab::Deck, "Deck"),
+        (Tab::Global, "Global"),
         (Tab::Species, "Species"),
         (Tab::Channels, "Channels"),
         (Tab::Conditions, "Conditions"),
@@ -98,6 +106,27 @@ impl RunDisplay {
     }
 }
 
+fn ensure_reactant_override_exists(deck_text: &str, reactant_override: &str) -> Result<(), String> {
+    let reactant_override = reactant_override.trim();
+    if reactant_override.is_empty() {
+        return Ok(());
+    }
+    let deck = parse_mess_input(deck_text)?;
+    let exists = deck.wells.contains_key(reactant_override)
+        || deck.bimolecular.contains_key(reactant_override)
+        || deck
+            .dummy_bimolecular
+            .iter()
+            .any(|name| name == reactant_override);
+    if exists {
+        Ok(())
+    } else {
+        Err(format!(
+            "The Run Settings reactant override '{reactant_override}' would reference a deleted or unknown species"
+        ))
+    }
+}
+
 struct Workbench {
     project: Project,
     tab: Tab,
@@ -118,11 +147,14 @@ struct Workbench {
     stop_requested: bool,
     results: ResultsView,
     conditions_pending: bool,
+    species_ui: Option<SpeciesUi>,
+    species_ui_error: Option<String>,
     input_revision: u64,
     run_revision: Option<u64>,
     run_input_stale: bool,
     close_prompt: bool,
     close_after_stop: bool,
+    close_confirmed: bool,
 }
 
 impl Workbench {
@@ -152,11 +184,14 @@ impl Workbench {
             stop_requested: false,
             results: ResultsView::default(),
             conditions_pending: false,
+            species_ui: None,
+            species_ui_error: None,
             input_revision: 0,
             run_revision: None,
             run_input_stale: false,
             close_prompt: false,
             close_after_stop: false,
+            close_confirmed: false,
         };
         if let Some(path) = initial_deck {
             app.open_path = path.display().to_string();
@@ -190,6 +225,30 @@ impl Workbench {
         Ok(())
     }
 
+    fn rebuild_species_ui(&mut self) -> Result<(), String> {
+        if self.project.deck_text.trim().is_empty() {
+            self.species_ui = None;
+            self.species_ui_error = None;
+            return Ok(());
+        }
+        match SpeciesUi::from_deck(&self.project.deck_text) {
+            Ok(editor) => {
+                self.species_ui = Some(editor);
+                self.species_ui_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.species_ui = None;
+                self.species_ui_error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    fn species_ui_pending(&self) -> bool {
+        self.species_ui.as_ref().is_some_and(SpeciesUi::pending)
+    }
+
     fn after_open(&mut self) {
         self.tab = Tab::Deck;
         self.summary_stale = false;
@@ -208,10 +267,11 @@ impl Workbench {
         self.run_log.clear();
         self.stop_requested = false;
         self.results.clear();
+        let _ = self.rebuild_species_ui();
     }
 
     fn has_unsaved_changes(&self) -> bool {
-        self.conditions_pending || self.project.is_dirty()
+        self.conditions_pending || self.species_ui_pending() || self.project.is_dirty()
     }
 
     fn request_open(&mut self, action: PendingOpen) {
@@ -258,6 +318,10 @@ impl Workbench {
     }
 
     fn save_deck(&mut self, save_as: bool) {
+        if self.species_ui_pending() {
+            self.set_message("Apply or discard the Global/Species editor drafts before saving the deck", true);
+            return;
+        }
         if self.conditions_pending {
             self.set_message("Apply the condition-list edits before saving the deck", true);
             return;
@@ -285,6 +349,10 @@ impl Workbench {
     }
 
     fn save_project(&mut self, save_as: bool) {
+        if self.species_ui_pending() {
+            self.set_message("Apply or discard the Global/Species editor drafts before saving the project", true);
+            return;
+        }
         if self.conditions_pending {
             self.set_message("Apply the condition-list edits before saving the project", true);
             return;
@@ -335,8 +403,21 @@ impl Workbench {
     }
 
     fn mark_deck_changed(&mut self) {
+        self.mark_deck_changed_inner(true);
+    }
+
+    fn mark_deck_changed_from_form(&mut self) {
+        self.mark_deck_changed_inner(false);
+    }
+
+    fn mark_deck_changed_inner(&mut self, external: bool) {
         self.mark_input_changed();
         self.summary_stale = true;
+        if external {
+            if let Some(editor) = &mut self.species_ui {
+                editor.mark_external_deck(&self.project.deck_text);
+            }
+        }
         if !self.conditions_pending {
             let _ = self.project.refresh_condition_texts();
         }
@@ -350,6 +431,12 @@ impl Workbench {
 
     fn begin_validation(&mut self, ctx: &egui::Context, run_after: bool) {
         if self.validation.is_some() {
+            return;
+        }
+        if self.species_ui_pending() {
+            self.validation_ok = Some(false);
+            self.validation_message = "Apply or discard the Global/Species editor drafts before validation".into();
+            self.set_message(self.validation_message.clone(), true);
             return;
         }
         if self.conditions_pending {
@@ -434,6 +521,7 @@ impl Workbench {
                     || self.project.settings != worker.settings
                     || self.project.base_dir() != worker.base_dir
                     || self.conditions_pending
+                    || self.species_ui_pending()
                 {
                     self.validation_ok = Some(false);
                     self.validation_summary = None;
@@ -636,7 +724,9 @@ impl Workbench {
                 if ui.button("Save project").clicked() {
                     self.save_project(false);
                 }
-                if self.conditions_pending {
+                if self.species_ui_pending() {
+                    ui.label(RichText::new("● Global/Species edits not applied").color(Color32::LIGHT_YELLOW));
+                } else if self.conditions_pending {
                     ui.label(RichText::new("● condition edits not applied").color(Color32::LIGHT_YELLOW));
                 } else {
                     let deck_dirty = self.project.deck_is_dirty();
@@ -726,12 +816,16 @@ impl Workbench {
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
         let requested = ctx.input(|input| input.viewport().close_requested());
+        if consume_confirmed_close(requested, &mut self.close_confirmed) {
+            return;
+        }
         if self.close_after_stop {
             if requested {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
             if self.run_handle.is_none() {
                 self.close_after_stop = false;
+                self.close_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             return;
@@ -759,7 +853,7 @@ impl Workbench {
                     ui.label("A calculation is still running. Closing without stopping can orphan its process.");
                 }
                 if self.has_unsaved_changes() {
-                    ui.label("The deck, project, or condition editors have unsaved changes.");
+                    ui.label("The deck, project, condition lists, or Global/Species form drafts have unsaved changes.");
                 }
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
@@ -801,6 +895,7 @@ impl Workbench {
                 }
                 self.set_message("Stopping the calculation and waiting for all child processes before closing…", false);
             } else {
+                self.close_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -810,6 +905,7 @@ impl Workbench {
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Deck => self.ui_deck(ui),
+            Tab::Global => self.ui_global(ui),
             Tab::Species => self.ui_species(ui),
             Tab::Channels => self.ui_channels(ui),
             Tab::Conditions => self.ui_conditions(ui),
@@ -865,63 +961,139 @@ impl Workbench {
         }
     }
 
+    fn ui_global(&mut self, ui: &mut egui::Ui) {
+        self.show_species_ui(ui, SpeciesUiTab::Global);
+    }
+
     fn ui_species(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().id_salt("species-scroll").show(ui, |ui| {
-            ui.heading("Species and bimolecular asymptotes");
-            ui.label("Parsed read-only summary · edit molecular data in the Deck tab");
-            if self.summary_stale {
-                ui.label(RichText::new("Summary is stale").color(Color32::LIGHT_YELLOW));
-            }
-            let Some(summary) = self.project.summary.clone() else {
-                ui.label(self.project.summary_error.clone().unwrap_or_else(|| "Parse a deck to see species".into()));
-                return;
-            };
-            ui.label(format!(
-                "Reactant: {} · deck method: {} · Preparation: {}",
-                summary.reactant.as_deref().unwrap_or("not set"),
-                summary.deck_method,
-                if summary.has_preparation { "yes" } else { "no" }
-            ));
-            ui.add_space(8.0);
-            ui.strong(format!("Wells ({})", summary.wells.len()));
-            egui::ScrollArea::horizontal().id_salt("well-table").show(ui, |ui| {
-                egui::Grid::new("well-grid").num_columns(8).striped(true).min_col_width(80.0).show(ui, |ui| {
-                    for header in ["Name", "Atoms", "Frequencies", "Rotors", "Symmetry", "ZPE [kcal/mol]", "Electronic levels", ""] {
-                        ui.strong(header);
-                    }
-                    ui.end_row();
-                    for well in &summary.wells {
-                        ui.label(&well.name);
-                        ui.label(well.atoms.to_string());
-                        ui.label(well.frequencies.to_string());
-                        ui.label(well.rotors.to_string());
-                        ui.label(format!("{:.4}", well.symmetry));
-                        ui.label(format!("{:.6}", well.zero_energy_kcal_mol));
-                        ui.label(well.electronic_levels.to_string());
-                        ui.label("");
-                        ui.end_row();
-                    }
-                });
+        self.show_species_ui(ui, SpeciesUiTab::Species);
+    }
+
+    fn show_species_ui(&mut self, ui: &mut egui::Ui, tab: SpeciesUiTab) {
+        if self.species_ui.is_none() {
+            ui.heading(match tab {
+                SpeciesUiTab::Global => "Global master-equation settings",
+                SpeciesUiTab::Species => "Species and transition states",
             });
-            ui.add_space(10.0);
-            ui.strong(format!("Bimolecular species ({})", summary.bimolecular.len()));
-            egui::Grid::new("bimolecular-grid").num_columns(4).striped(true).min_col_width(120.0).show(ui, |ui| {
-                for header in ["Name", "Fragments", "Ground energy [kcal/mol]", "Special model"] {
-                    ui.strong(header);
+            if let Some(error) = &self.species_ui_error {
+                ui.label(RichText::new(error).color(Color32::LIGHT_RED));
+                ui.label("Fix the raw deck or reload the forms. Advanced blocks are never discarded by this editor.");
+                if ui.button("Reload forms").clicked() {
+                    match self.rebuild_species_ui() {
+                        Ok(()) => self.set_message("Forms reloaded from the current deck", false),
+                        Err(error) => self.set_message(error, true),
+                    }
                 }
-                ui.end_row();
-                for species in &summary.bimolecular {
-                    ui.label(&species.name);
-                    ui.label(&species.fragments);
-                    ui.label(format!("{:.6}", species.ground_energy_kcal_mol));
-                    ui.label(&species.special);
-                    ui.end_row();
+            } else if self.project.deck_text.trim().is_empty() {
+                ui.label("Create a starter deck, then add species and connections in the Species tab.");
+                if ui.button("Create starter deck").clicked() {
+                    self.install_starter_deck();
                 }
-            });
-            if !summary.dummy_bimolecular.is_empty() {
-                ui.label(format!("Dummy products: {}", summary.dummy_bimolecular.join(", ")));
+            } else {
+                ui.label("Open a valid MESS/MarXus deck to use the form editors, or edit the raw deck first.");
+                if ui.button("Reload forms from the current deck").clicked() {
+                    match self.rebuild_species_ui() {
+                        Ok(()) => self.set_message("Forms reloaded from the current deck", false),
+                        Err(error) => self.set_message(error, true),
+                    }
+                }
             }
+            return;
+        }
+
+        let current_deck = self.project.deck_text.clone();
+        let apply_block = self.conditions_pending.then(|| {
+            "Apply or discard the condition-list drafts before applying Global/Species forms".to_string()
         });
+        self.species_ui
+            .as_mut()
+            .expect("editor presence checked")
+            .set_apply_block(apply_block);
+        let outcome = self
+            .species_ui
+            .as_mut()
+            .expect("editor presence checked")
+            .show(ui, tab, &current_deck);
+        match outcome {
+            SpeciesUiOutcome::None => {}
+            SpeciesUiOutcome::Dirty => {
+                // Drafts are not execution input. Keep the current run/results
+                // and any previous validation; pending() blocks Save/Validate.
+                self.validation_message =
+                    "Global/Species drafts are not applied; Apply or Discard them before validation".into();
+                self.set_message("Apply or discard the Global/Species editor drafts before Save, Validate, or Run", true);
+            }
+            SpeciesUiOutcome::Applied(candidate) => self.apply_species_candidate(candidate),
+            SpeciesUiOutcome::Discarded => {
+                self.validation_message = if self.validation_ok == Some(true) {
+                    "Editor drafts discarded; the previous deck validation remains valid".into()
+                } else {
+                    "Editor drafts discarded; validate the current deck before running".into()
+                };
+                self.set_message("Global/Species editor drafts discarded", false);
+            }
+        }
+    }
+
+    fn install_starter_deck(&mut self) {
+        let candidate = SpeciesEditor::default_template();
+        match SpeciesUi::from_deck(&candidate) {
+            Ok(editor) => {
+                self.project.deck_text = candidate;
+                self.species_ui = Some(editor);
+                self.species_ui_error = None;
+                self.mark_deck_changed_from_form();
+                match self.project.refresh_summary() {
+                    Ok(()) => self.summary_stale = false,
+                    Err(_) => self.summary_stale = true,
+                }
+                self.set_message("Starter deck created; add species and apply the forms before validation", false);
+            }
+            Err(error) => self.set_message(format!("Cannot create starter deck: {error}"), true),
+        }
+    }
+
+    fn validate_species_candidate(&self, candidate: &str) -> Result<SpeciesUi, String> {
+        let editor = SpeciesUi::from_deck(candidate)?;
+        ensure_reactant_override_exists(candidate, &self.project.settings.reactant)?;
+        Ok(editor)
+    }
+
+    fn apply_species_candidate(&mut self, candidate: String) {
+        // Construct the next editor before mutating the project. If its source
+        // scanner rejects an advanced construction, the old project and drafts
+        // remain untouched and the candidate is not partially applied.
+        match self.validate_species_candidate(&candidate) {
+            Ok(editor) => {
+                if candidate == self.project.deck_text {
+                    // Reverted/display-only edits still rebase and clear the
+                    // pending latch, but are not execution-input changes.
+                    self.species_ui = Some(editor);
+                    self.species_ui_error = None;
+                    self.validation_message = if self.validation_ok == Some(true) {
+                        "No deck changes; the previous validation and run results remain valid".into()
+                    } else {
+                        "No deck changes; validate the current deck before running".into()
+                    };
+                    self.set_message("No deck changes were necessary", false);
+                    return;
+                }
+                self.project.deck_text = candidate;
+                self.species_ui = Some(editor);
+                self.species_ui_error = None;
+                self.mark_deck_changed_from_form();
+                match self.project.refresh_summary() {
+                    Ok(()) => self.summary_stale = false,
+                    Err(_) => self.summary_stale = true,
+                }
+                self.invalidate_validation("Editor changes applied; validate the revised deck before running");
+                self.set_message("Global/Species editor changes applied to the deck", false);
+            }
+            Err(error) => self.set_message(
+                format!("The candidate deck was not applied because its editor state could not be reloaded: {error}"),
+                true,
+            ),
+        }
     }
 
     fn ui_channels(&mut self, ui: &mut egui::Ui) {
@@ -961,31 +1133,60 @@ impl Workbench {
         let mut settings = self.project.settings.clone();
         let mut condition_edit_changed = false;
         let mut conditions_applied = false;
+        let condition_inputs_enabled = !self.species_ui_pending();
         egui::ScrollArea::vertical().id_salt("conditions-scroll").show(ui, |ui| {
             ui.heading("Conditions and run settings");
             ui.group(|ui| {
                 ui.strong("Deck condition lists");
-                ui.label("Spaces or commas are accepted. Pressure edits are written in Torr; other deck bytes are preserved.");
+                ui.label("Spaces or commas are accepted. Pressure edits are written in Torr; other deck bytes are preserved. Grid, collision, and energy-reference settings are in the Global tab.");
                 if self.conditions_pending {
                     ui.label(RichText::new("Unapplied editor changes: Apply them before Save, Validate, or Run.").color(Color32::LIGHT_YELLOW));
                 }
+                if self.species_ui_pending() {
+                    ui.label(RichText::new("Apply or discard the Global/Species drafts before using this duplicate condition-list editor.").color(Color32::LIGHT_YELLOW));
+                }
                 ui.horizontal(|ui| {
                     ui.label("TemperatureList[K]");
-                    condition_edit_changed |= ui.add(egui::TextEdit::singleline(&mut self.project.temperatures_text).desired_width(420.0)).changed();
+                    condition_edit_changed |= ui
+                        .add_enabled(
+                            condition_inputs_enabled,
+                            egui::TextEdit::singleline(&mut self.project.temperatures_text).desired_width(420.0),
+                        )
+                        .changed();
                 });
                 ui.horizontal(|ui| {
                     ui.label("PressureList[Torr]");
-                    condition_edit_changed |= ui.add(egui::TextEdit::singleline(&mut self.project.pressures_torr_text).desired_width(420.0)).changed();
+                    condition_edit_changed |= ui
+                        .add_enabled(
+                            condition_inputs_enabled,
+                            egui::TextEdit::singleline(&mut self.project.pressures_torr_text).desired_width(420.0),
+                        )
+                        .changed();
                 });
-                if ui.add_enabled(self.validation.is_none(), egui::Button::new("Apply condition lists to deck")).clicked() {
+                if ui
+                    .add_enabled(
+                        self.validation.is_none() && !self.species_ui_pending(),
+                        egui::Button::new("Apply condition lists to deck"),
+                    )
+                    .clicked()
+                {
                     match self.project.apply_conditions() {
                         Ok(()) => {
                             conditions_applied = true;
                             self.conditions_pending = false;
+                            // This button is disabled while form drafts are
+                            // pending, so rebasing here cannot discard work.
+                            let form_reload = self.rebuild_species_ui();
                             self.mark_deck_changed();
                             self.summary_stale = false;
                             self.invalidate_validation("Conditions updated; validate the revised deck");
-                            self.set_message("Condition lists updated in the deck", false);
+                            match form_reload {
+                                Ok(()) => self.set_message("Condition lists updated in the deck", false),
+                                Err(error) => self.set_message(
+                                    format!("Condition lists updated, but the forms need reloading: {error}"),
+                                    true,
+                                ),
+                            }
                         }
                         Err(error) => {
                             self.conditions_pending = true;
@@ -1222,6 +1423,15 @@ impl Workbench {
     }
 }
 
+fn consume_confirmed_close(requested: bool, confirmed: &mut bool) -> bool {
+    if requested && *confirmed {
+        *confirmed = false;
+        true
+    } else {
+        false
+    }
+}
+
 impl eframe::App for Workbench {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_close_request(ctx);
@@ -1230,6 +1440,7 @@ impl eframe::App for Workbench {
         self.poll_results();
         if self.close_after_stop && self.run_handle.is_none() {
             self.close_after_stop = false;
+            self.close_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.validation.is_some()
@@ -1531,6 +1742,47 @@ mod tests {
         std::fs::write(&outcome.report_path, "complete\n").unwrap();
         std::fs::remove_file(&outcome.tables_csv_path).unwrap();
         assert_eq!(enforce_output_contract(outcome).status, RunStatus::Failed);
+    }
+
+    #[test]
+    fn reactant_override_cannot_reference_a_deleted_species() {
+        let deck = r#"TemperatureList[K] 300
+PressureList[torr] 760
+Model
+  Well W
+    Species
+      RRHO
+        Geometry[angstrom] 1
+        H 0 0 0
+        Core RigidRotor
+          SymmetryFactor 1
+        End
+        Frequencies[1/cm] 0
+        ZeroEnergy[1/cm] 0
+      End
+  End
+End
+"#;
+        ensure_reactant_override_exists(deck, "W").unwrap();
+        ensure_reactant_override_exists(deck, "").unwrap();
+        let error = ensure_reactant_override_exists(deck, "deleted").unwrap_err();
+        assert!(error.contains("deleted"), "{error}");
+    }
+
+    #[test]
+    fn confirmed_close_is_consumed_once_instead_of_reopening_the_prompt() {
+        let mut confirmed = false;
+        assert!(!consume_confirmed_close(true, &mut confirmed));
+
+        confirmed = true;
+        assert!(!consume_confirmed_close(false, &mut confirmed));
+        assert!(confirmed, "a close request has not arrived yet");
+        assert!(consume_confirmed_close(true, &mut confirmed));
+        assert!(!confirmed);
+        assert!(
+            !consume_confirmed_close(true, &mut confirmed),
+            "a later fresh request must be confirmed again"
+        );
     }
 
     #[test]

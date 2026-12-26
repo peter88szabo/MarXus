@@ -64,8 +64,9 @@ use super::collisional_relaxation::CollisionIntegral;
 use super::energy_graining::{average_over_grains, FineCellData, GrainGrid};
 use super::fragment_partition::{prior_remainder, ExcessPartner, FragmentKernel};
 use super::mess_input::{
-    rotational_constants_from_geometry_cm1, FragmentEnergySpecification, IltDirection, MessBarrier, MessBarrierCore,
-    MessBimolecular, MessDeck, MessSpeciesRrho, TunnelingSpecification,
+    rotational_constants_from_geometry_cm1, EckartImplementation, FragmentEnergySpecification, IltDirection,
+    MessBarrier, MessBarrierCore, MessBimolecular, MessDeck, MessEnergyRelaxation, MessSpeciesRrho,
+    TunnelingSpecification,
 };
 use super::microcanonical_builder::{
     rrho_density_of_states, rrho_sum_of_states, transition_state_sum_of_states, SpeciesMicroModel,
@@ -79,6 +80,42 @@ use crate::rrkm::internal_rotor::{rotational_constant_cm1, HinderedRotor, Reduce
 const CM1_TO_KELVIN: f64 = 1.438_776_877;
 /// Reference temperature of the energy-transfer Factor in this input format, K.
 const ENERGY_TRANSFER_REFERENCE_TEMPERATURE: f64 = 300.0;
+/// Maximum cells in one Eckart tunneling state vector (about 160 MiB per f64
+/// vector). Normal chemical grids are many orders of magnitude smaller.
+const MAX_ECKART_STATE_CELLS: usize = 20_000_000;
+
+/// Validate Eckart inputs before any rotor levels or state vectors are built.
+/// The exact model needs the shallower depth in cells; the MESS cutoff never
+/// exceeds it, so this is also a conservative early guard for that model.
+fn validate_eckart_barrier_before_construction(barrier: &MessBarrier, cell_cm1: f64) -> Result<(), String> {
+    let Some(TunnelingSpecification::Eckart {
+        imaginary_frequency_cm1,
+        well_depths_cm1,
+        ..
+    }) = &barrier.tunneling
+    else {
+        return Ok(());
+    };
+    if !imaginary_frequency_cm1.is_finite()
+        || *imaginary_frequency_cm1 <= 0.0
+        || well_depths_cm1
+            .iter()
+            .any(|depth| !depth.is_finite() || *depth <= 0.0)
+    {
+        return Err(format!(
+            "Barrier '{}': Eckart frequency and well depths must be positive and finite",
+            barrier.name
+        ));
+    }
+    let cells = (well_depths_cm1[0].min(well_depths_cm1[1]) / cell_cm1 + 0.5).floor();
+    if !cells.is_finite() || cells < 0.0 || cells > MAX_ECKART_STATE_CELLS as f64 {
+        return Err(format!(
+            "Barrier '{}': Eckart tunneling needs too many cells; increase the cell width or reduce the well depths",
+            barrier.name
+        ));
+    }
+    Ok(())
+}
 
 /// Boltzmann-weight convention used on the master-equation grains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -303,6 +340,9 @@ pub fn chemical_activation_model_from_mess(
     };
     let grid = GrainGrid::new(settings.cell_width_cm1, requested_grain)?;
     let cell = grid.cell_width_cm1;
+    for barrier in &deck.barriers {
+        validate_eckart_barrier_before_construction(barrier, cell)?;
+    }
 
     // Top of the grids: the highest barrier or asymptote plus ExcessEnergyOverTemperature kT at the
     // highest temperature (the master-equation top of the input format), otherwise ModelEnergyLimit.
@@ -389,7 +429,20 @@ pub fn chemical_activation_model_from_mess(
         reference_temperature_kelvin: ENERGY_TRANSFER_REFERENCE_TEMPERATURE,
         temperature_exponent: global.alpha_power.ok_or("Input deck: missing Exponential Power.")?,
     };
-    let cutoff = global.exponent_cutoff.ok_or("Input deck: missing Exponential ExponentCutoff.")?;
+    let collision_model = match global.energy_relaxation {
+        MessEnergyRelaxation::ExponentialDown => {
+            let cutoff = global
+                .exponent_cutoff
+                .ok_or("Input deck: missing Exponential ExponentCutoff.")?;
+            if !cutoff.is_finite() || cutoff <= 0.0 {
+                return Err("Input deck: Exponential ExponentCutoff must be positive and finite.".into());
+            }
+            CollisionModel::ExponentialDown {
+                cutoff_in_mean_down: cutoff,
+            }
+        }
+        MessEnergyRelaxation::Stepladder => CollisionModel::Stepladder,
+    };
     // A well with its own MarXus block: each given pair or value replaces the global one.
     let collision_of = |name: &str| -> (LennardJonesPair, EnergyTransferParameters) {
         let Some(o) = deck.well_collision.get(name) else {
@@ -669,8 +722,9 @@ pub fn chemical_activation_model_from_mess(
                 let n = cells_from(threshold, &format!("Barrier '{name}'"))?;
                 let ts = TransitionStateModel::PhaseSpaceTheoryRRHO {
                     pst_core,
-                    vibrational_frequencies_cm1: barrier.rrho.vibrational_frequencies_cm1.clone(),
+                    vibrational_frequencies_cm1: scaled_frequencies_cm1(&barrier.rrho),
                     electronic_degeneracy: barrier.rrho.electronic_degeneracy_ground,
+                    chirality_number: barrier.rrho.chirality_number,
                     excited_electronic_levels: excited_levels(&barrier.rrho),
                 };
                 let w_cells = transition_state_sum_of_states(n, cell, &ts).map_err(|e| format!("Barrier '{name}': {e}"))?;
@@ -680,12 +734,50 @@ pub fn chemical_activation_model_from_mess(
             let n = cells_from(threshold, &format!("Barrier '{name}'"))?;
             let model = species_model(&barrier.rrho)?;
             match (&barrier.tunneling, settings.ignore_tunneling) {
-                (Some(TunnelingSpecification::Eckart { imaginary_frequency_cm1, well_depths_cm1 }), false) => {
-                    let (below, w_cells) = match settings.eckart_tunneling {
+                (Some(TunnelingSpecification::Eckart { imaginary_frequency_cm1, well_depths_cm1, implementation }), false) => {
+                    let implementation = match implementation {
+                        Some(EckartImplementation::Exact) => EckartTunnelingModel::Exact,
+                        Some(EckartImplementation::Mess) => EckartTunnelingModel::Mess,
+                        None => settings.eckart_tunneling,
+                    };
+                    if !imaginary_frequency_cm1.is_finite()
+                        || *imaginary_frequency_cm1 <= 0.0
+                        || well_depths_cm1
+                            .iter()
+                            .any(|depth| !depth.is_finite() || *depth <= 0.0)
+                    {
+                        return Err(format!(
+                            "Barrier '{name}': Eckart frequency and well depths must be positive and finite"
+                        ));
+                    }
+                    let tunneling_cells = |energy_cm1: f64| -> Result<usize, String> {
+                        let cells = (energy_cm1 / cell + 0.5).floor();
+                        if !cells.is_finite()
+                            || cells < 0.0
+                            || cells > MAX_ECKART_STATE_CELLS as f64
+                        {
+                            return Err(format!(
+                                "Barrier '{name}': Eckart tunneling needs too many cells; increase the cell width or reduce the well depths"
+                            ));
+                        }
+                        Ok(cells as usize)
+                    };
+                    let state_cells = |extra: usize| -> Result<usize, String> {
+                        let total = n.checked_add(extra).ok_or_else(|| {
+                            format!("Barrier '{name}': Eckart state-cell index overflow")
+                        })?;
+                        if total > MAX_ECKART_STATE_CELLS {
+                            return Err(format!(
+                                "Barrier '{name}': Eckart state vector exceeds the {MAX_ECKART_STATE_CELLS}-cell safety limit"
+                            ));
+                        }
+                        Ok(total)
+                    };
+                    let (below, w_cells) = match implementation {
                         EckartTunnelingModel::Exact => {
                             // N‡ is needed m cells beyond the top (contract of eckart_tunneling_sum_of_states).
-                            let m = (well_depths_cm1[0].min(well_depths_cm1[1]) / cell + 0.5).floor() as usize;
-                            let ts_states = rrho_sum_of_states(n + m, cell, &model)?;
+                            let m = tunneling_cells(well_depths_cm1[0].min(well_depths_cm1[1]))?;
+                            let ts_states = rrho_sum_of_states(state_cells(m)?, cell, &model)?;
                             let (below, w_cells) = eckart_tunneling_sum_of_states(
                                 &ts_states,
                                 cell,
@@ -700,8 +792,8 @@ pub fn chemical_activation_model_from_mess(
                             // Same contract, with the MESS cutoff energy E_c (m = round(E_c / cell)).
                             let tunnel = MessEckartTunneling::new(*imaginary_frequency_cm1, *well_depths_cm1)
                                 .map_err(|e| format!("Barrier '{name}': {e}"))?;
-                            let m = (tunnel.cutoff_cm1() / cell).round() as usize;
-                            let ts_states = rrho_sum_of_states(n + m, cell, &model)?;
+                            let m = tunneling_cells(tunnel.cutoff_cm1())?;
+                            let ts_states = rrho_sum_of_states(state_cells(m)?, cell, &model)?;
                             mess_eckart_tunneling_sum_of_states(&ts_states, cell, *well_depths_cm1, *imaginary_frequency_cm1)
                                 .map_err(|e| format!("Barrier '{name}': {e}"))?
                         }
@@ -1003,7 +1095,7 @@ pub fn chemical_activation_model_from_mess(
         network,
         temperatures_kelvin: global.temperatures_kelvin.clone(),
         pressures_torr: global.pressures_torr.clone(),
-        collision_model: CollisionModel::ExponentialDown { cutoff_in_mean_down: cutoff },
+        collision_model,
         entrance_channels,
     })
 }
@@ -1026,8 +1118,17 @@ pub(crate) fn deck_species_model(
     species_model(species, &RotorContext { reduced_moment, energy_range_cm1 })
 }
 
-/// RRHO counting model of a species of the deck (chirality 1; the deck's SymmetryFactor and ground
-/// electronic degeneracy enter as g_e/sigma), with its internal rotors: B given in the deck, or from the reduced
+/// Apply the deck's frequency scale exactly once when constructing a counting model.
+fn scaled_frequencies_cm1(species: &MessSpeciesRrho) -> Vec<f64> {
+    species
+        .vibrational_frequencies_cm1
+        .iter()
+        .map(|frequency| frequency * species.frequency_scaling_factor)
+        .collect()
+}
+
+/// RRHO counting model of a species of the deck (SymmetryFactor, Chirality and ground
+/// electronic degeneracy enter as chirality*g_e/sigma), with its internal rotors: B given in the deck, or from the reduced
 /// moment of the geometry; levels up to the energy range of `rotors`.
 fn species_model(species: &MessSpeciesRrho, rotors: &RotorContext) -> Result<SpeciesMicroModel, String> {
     let rotational_constants_cm1 = if species.atom_mass_amu.is_some() {
@@ -1069,10 +1170,10 @@ fn species_model(species: &MessSpeciesRrho, rotors: &RotorContext) -> Result<Spe
         .collect::<Result<Vec<_>, String>>()?;
     Ok(SpeciesMicroModel {
         name: species.name.clone(),
-        vibrational_frequencies_cm1: species.vibrational_frequencies_cm1.clone(),
+        vibrational_frequencies_cm1: scaled_frequencies_cm1(species),
         rotational_constants_cm1,
         symmetry_number: species.symmetry_factor,
-        chirality_number: 1.0,
+        chirality_number: species.chirality_number,
         electronic_degeneracy: species.electronic_degeneracy_ground,
         internal_rotors,
         excited_electronic_levels: excited_levels(species),
@@ -2141,5 +2242,149 @@ End
         assert!(report.contains("T = 1500 K"), "{report}");
         assert!(report.contains("constructed once"), "{report}");
         assert_eq!(spec.bath.unwrap().len(), 2, "the input spec must not be mutated");
+    }
+
+    #[test]
+    fn workbench_frequency_scale_and_chirality_reach_the_counting_model_once() {
+        let deck = DECK.replacen(
+            "        ZeroEnergy[kcal/mol] -30",
+            "        FrequencyScalingFactor 0.5\n        Chirality 2.0\n        ZpeFrequencyBasis Scaled\n        ZeroEnergy[kcal/mol] -30",
+            1,
+        );
+        let parsed = parse_mess_input(&deck).unwrap();
+        let well = &parsed.wells["W1"];
+        let raw = [250.0, 400.0, 600.0, 900.0, 1000.0, 1100.0, 1400.0, 1800.0, 2900.0];
+        assert_eq!(well.vibrational_frequencies_cm1, raw, "the parser must retain raw frequencies");
+        let model = species_model(well, &RotorContext::default()).unwrap();
+        let expected: Vec<f64> = raw.iter().map(|frequency| frequency * 0.5).collect();
+        assert_eq!(model.vibrational_frequencies_cm1, expected);
+        assert_eq!(model.chirality_number, 2.0);
+        assert_eq!(well.zpe_frequency_basis, crate::masterequation::mess_input::ZpeFrequencyBasis::Scaled);
+    }
+
+    #[test]
+    fn workbench_stepladder_selection_reaches_the_collision_operator_model() {
+        let deck = DECK
+            .replacen("    Exponential\n", "    Stepladder\n", 1)
+            .replace("      ExponentCutoff          15\n", "");
+        assert!(!deck.contains("ExponentCutoff"));
+        let model = build(&deck, &resolved_grid_settings()).unwrap();
+        assert!(matches!(model.collision_model, CollisionModel::Stepladder));
+    }
+
+    #[test]
+    fn a_barrier_eckart_implementation_overrides_the_global_default() {
+        let deck = deck_with_tunneling().replacen(
+            "      Tunneling Eckart\n",
+            "      Tunneling Eckart\n        Implementation Mess\n",
+            1,
+        );
+        let parsed = parse_mess_input(&deck).unwrap();
+        let barrier = parsed.barriers.iter().find(|barrier| barrier.name == "B12").unwrap();
+        assert!(matches!(
+            &barrier.tunneling,
+            Some(TunnelingSpecification::Eckart { implementation: Some(EckartImplementation::Mess), .. })
+        ));
+
+        let override_mess = build(&deck, &MessNetworkSettings::default()).unwrap();
+        let settings = MessNetworkSettings {
+            eckart_tunneling: EckartTunnelingModel::Mess,
+            ..Default::default()
+        };
+        let global_mess = build(&deck_with_tunneling(), &settings).unwrap();
+        let w1 = override_mess.network.wells.iter().position(|well| well.name == "W1").unwrap();
+        fn rate(model: &MessChemicalActivationModel, w1: usize) -> &Vec<f64> {
+            &model.network.wells[w1]
+                .channels
+                .iter()
+                .find(|channel| channel.name == "B12")
+                .unwrap()
+                .rate_constant_s_inv
+        }
+        assert_same_values(rate(&override_mess, w1), rate(&global_mess, w1), "per-barrier MESS Eckart override");
+
+        let exact_deck = deck_with_tunneling().replacen(
+            "      Tunneling Eckart\n",
+            "      Tunneling Eckart\n        Implementation Exact\n",
+            1,
+        );
+        let override_exact = build(&exact_deck, &settings).unwrap();
+        let global_exact = build(&deck_with_tunneling(), &MessNetworkSettings::default()).unwrap();
+        assert_same_values(
+            rate(&override_exact, w1),
+            rate(&global_exact, w1),
+            "per-barrier exact Eckart override",
+        );
+    }
+
+    #[test]
+    fn pst_deck_frequency_scaling_matches_an_explicitly_scaled_deck() {
+        let start = DECK.find("      InverseLaplaceTransform").unwrap();
+        let end = start + DECK[start..].find("      End\n").unwrap() + "      End\n".len();
+        let base = format!("{}{}", &DECK[..start], &DECK[end..]);
+        let original = "      Frequencies[1/cm] 4\n      1080 1868 2434 1580";
+        let scaled = base.replacen(
+            original,
+            "      FrequencyScalingFactor 0.5\n      Chirality 2.0\n      Frequencies[1/cm] 4\n      1080 1868 2434 1580",
+            1,
+        );
+        let explicit = base.replacen(
+            original,
+            "      Chirality 2.0\n      Frequencies[1/cm] 4\n      540 934 1217 790",
+            1,
+        );
+        assert_ne!(scaled, base);
+        assert_ne!(explicit, base);
+        let scaled = build(&scaled, &MessNetworkSettings::default()).unwrap();
+        let explicit = build(&explicit, &MessNetworkSettings::default()).unwrap();
+        let a = scaled.entrance_high_pressure_rate.as_ref().unwrap();
+        let b = explicit.entrance_high_pressure_rate.as_ref().unwrap();
+        for temperature in [300.0, 500.0] {
+            let x = a.rate_cm3_s(temperature);
+            let y = b.rate_cm3_s(temperature);
+            assert!((x - y).abs() <= 1e-12 * x.abs().max(y.abs()), "{temperature} K: {x:e} vs {y:e}");
+        }
+    }
+
+    #[test]
+    fn eckart_rejects_invalid_parameters_and_unbounded_state_grids() {
+        for implementation in ["Exact", "Mess"] {
+            let with_implementation = |deck: String| {
+                deck.replacen(
+                    "      Tunneling Eckart\n",
+                    &format!("      Tunneling Eckart\n        Implementation {implementation}\n"),
+                    1,
+                )
+            };
+            for (old, new) in [
+                ("ImaginaryFrequency[1/cm] 1500", "ImaginaryFrequency[1/cm] 0"),
+                ("ImaginaryFrequency[1/cm] 1500", "ImaginaryFrequency[1/cm] NaN"),
+                ("ImaginaryFrequency[1/cm] 1500", "ImaginaryFrequency[1/cm] inf"),
+                ("WellDepth[kcal/mol] 25", "WellDepth[kcal/mol] inf"),
+                ("WellDepth[kcal/mol] 20", "WellDepth[kcal/mol] NaN"),
+            ] {
+                let deck = with_implementation(deck_with_tunneling().replace(old, new));
+                assert!(parse_mess_input(&deck).is_err(), "{implementation}: accepted {new}");
+            }
+
+            let huge = with_implementation(
+                deck_with_tunneling()
+                    .replace("WellDepth[kcal/mol] 25", "WellDepth[kcal/mol] 1e300")
+                    .replace("WellDepth[kcal/mol] 20", "WellDepth[kcal/mol] 1e300"),
+            );
+            let error = build(&huge, &MessNetworkSettings::default()).unwrap_err();
+            assert!(error.contains("too many cells") || error.contains("safety limit"), "{error}");
+        }
+    }
+
+    #[test]
+    fn tunneling_cannot_capture_rrho_frequency_scaling_keywords() {
+        let deck = deck_with_tunneling().replacen(
+            "        ImaginaryFrequency[1/cm] 1500",
+            "        FrequencyScalingFactor 0.125\n        ImaginaryFrequency[1/cm] 1500",
+            1,
+        );
+        let error = parse_mess_input(&deck).unwrap_err();
+        assert!(error.contains("unknown entry 'FrequencyScalingFactor'"), "{error}");
     }
 }
