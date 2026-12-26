@@ -1,3 +1,3 @@
 fn main() -> Result<(), String> {
-    MarXus::deck_cli::main_entry()
+    MarXus::app_entry::main_entry()
 }

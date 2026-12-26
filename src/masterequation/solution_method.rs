@@ -124,6 +124,20 @@ pub enum Solution {
     TimeIntegration(TimeIntegrationPlan),
 }
 
+/// Require a Preparation block when time integration includes a CSE comparison.
+pub(crate) fn ensure_cse_comparison_has_preparation(solution: Solution, prepared: bool) -> Result<(), String> {
+    if matches!(
+        solution,
+        Solution::TimeIntegration(plan) if plan.cse_comparison_tolerance.is_some()
+    ) && !prepared
+    {
+        return Err(
+            "CompareWithCse requires a Preparation block: without prepared sources there is no prepared time integration to compare with the CSE description. Remove CompareWithCse/--compare-with-cse or add a Preparation block.".into(),
+        );
+    }
+    Ok(())
+}
+
 /// The resolved solution and notes on the given settings that it does not use.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedSolution {
@@ -807,6 +821,47 @@ mod tests {
         let error = inverse.resolve().unwrap_err();
         assert!(error.contains("CompareWithCse needs a full decomposition"), "{error}");
         assert!(error.contains("Lapack or FullDecomposition"), "{error}");
+    }
+
+    #[test]
+    fn cse_comparison_requires_preparation_only_for_time_integration() {
+        for eigen_solver in [
+            None,
+            Some(EigenSolver::FullDecomposition),
+            Some(EigenSolver::FullDecompositionLapack),
+        ] {
+            let resolved = SolutionSettings {
+                eigen_solver,
+                cse_comparison_tolerance: Some(1.0e-3),
+                ..with(SolutionMethod::TimeIntegration)
+            }
+            .resolve()
+            .unwrap();
+            let error = ensure_cse_comparison_has_preparation(resolved.solution, false).unwrap_err();
+            assert_eq!(
+                error,
+                "CompareWithCse requires a Preparation block: without prepared sources there is no prepared time integration to compare with the CSE description. Remove CompareWithCse/--compare-with-cse or add a Preparation block."
+            );
+            assert!(ensure_cse_comparison_has_preparation(resolved.solution, true).is_ok());
+        }
+
+        let without_comparison = with(SolutionMethod::TimeIntegration)
+            .resolve()
+            .unwrap()
+            .solution;
+        assert!(ensure_cse_comparison_has_preparation(without_comparison, false).is_ok());
+
+        for method in [
+            SolutionMethod::SteadyStateOlzmann,
+            SolutionMethod::SteadyStateAbsorbingBarrier,
+            SolutionMethod::ChemicallySignificantEigenvalues,
+        ] {
+            let solution = with(method).resolve().unwrap().solution;
+            assert!(
+                ensure_cse_comparison_has_preparation(solution, false).is_ok(),
+                "{method:?}"
+            );
+        }
     }
 
     #[test]

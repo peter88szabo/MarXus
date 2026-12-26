@@ -1,7 +1,9 @@
 //! Master-equation calculation for an input deck in the MESS input format.
 //!
-//!   cargo run --release --example chemical_activation_from_deck -- [deck.inp] [reactant]
+//!   cargo run --release -- --input deck.inp [--reactant NAME]
 //!       [--method steady-state-olzmann|steady-state-absorbing-barrier|cse|time-integration] [--barrier-kt X]
+//!   cargo run --release                 # open the graphical Workbench (default `gui` feature)
+//!   cargo run --release --example chemical_activation_from_deck -- [deck.inp] [reactant]  # legacy example entry
 //!       [--eigen-solver inverse|full|lapack] [--sum-rule-tolerance X] [--tunneling exact-eckart|mess-eckart]
 //!       [--csv FILE] [--ncore N] [--integrator rodas4|rodas3|ros4|ros3|ros2] [--initial pulse|continuous]
 //!       [--time-range T1 T2] [--times-per-decade N] [--integration-tolerance X]
@@ -31,6 +33,8 @@
 //!    (`direct_time_integration.rs`).
 //!
 //! Options (deck keyword in the MarXus block in brackets):
+//! --input FILE           deck path for the unified CLI (`marxus --input FILE`); cannot be combined with positional input
+//! --reactant NAME        Bimolecular Reactant override; alternative to the legacy second positional argument
 //! --method               `steady-state-olzmann`, `steady-state-absorbing-barrier`, `cse` or `time-integration`;
 //!                        required here or in the deck [Method SteadyStateOlzmann | SteadyStateAbsorbingBarrier |
 //!                        CSE | TimeIntegration]
@@ -148,6 +152,7 @@ use crate::masterequation::report_sections::{
 };
 use crate::masterequation::report_tables::{write_group_csv, Quantity, QuantityGroup};
 use crate::numeric::lapack_interface::set_blas_threads;
+use crate::utils::csv_label;
 use crate::utils::provenance::{bytes_sha256, write_header as write_provenance_header, RunProvenance};
 
 /// Stream groups with `section: ` before their titles, without cloning their quantity values.
@@ -187,6 +192,7 @@ fn write_direct_time_evolution_machine<W: Write>(
     let mut header = vec!["t[s]".to_string()];
     header.extend(network.wells.iter().map(|w| format!("N({})", w.name)));
     header.extend(evolution.exits.iter().cloned());
+    let header: Vec<String> = header.iter().map(|field| csv_label(field)).collect();
     writeln!(machine, "{}", header.join(","))?;
     for point in &evolution.points {
         let mut row = vec![format!("{:.6e}", point.time_s)];
@@ -203,8 +209,10 @@ fn write_direct_time_evolution_machine<W: Write>(
 }
 
 use crate::masterequation::solution_method::{
-    chemical_subspace_criterion_from_keyword, collision_integral_from_keyword, eigen_solver_from_keyword, rotor_reduced_moment_from_keyword, initial_state_from_keyword, integrator_from_keyword, Solution,
-    SolutionMethod, SolutionSettings, STEADY_STATE_KEYWORD_REPLACED,
+    chemical_subspace_criterion_from_keyword, collision_integral_from_keyword,
+    eigen_solver_from_keyword, ensure_cse_comparison_has_preparation, initial_state_from_keyword,
+    integrator_from_keyword, rotor_reduced_moment_from_keyword, Solution, SolutionMethod,
+    SolutionSettings, STEADY_STATE_KEYWORD_REPLACED,
 };
 
 const STEADY_STATE_LINEAR_SOLVER: LinearSolver = LinearSolver::BandedCholesky;
@@ -304,19 +312,6 @@ fn cse_result_estimate(network: &ChemicalActivationNetwork, spec: Option<&Prepar
 /// original public fields, so the shared driver retains this choice in SolutionSettings and passes it to execution.
 fn selected_cse_comparison_eigen_solver(settings: &SolutionSettings) -> EigenSolver {
     settings.eigen_solver.unwrap_or(DEFAULT_CSE_COMPARISON_EIGEN_SOLVER)
-}
-
-fn ensure_cse_comparison_has_preparation(solution: Solution, prepared: bool) -> Result<(), String> {
-    if matches!(
-        solution,
-        Solution::TimeIntegration(plan) if plan.cse_comparison_tolerance.is_some()
-    ) && !prepared
-    {
-        return Err(
-            "CompareWithCse requires a Preparation block: without prepared sources there is no prepared time integration to compare with the CSE description. Remove CompareWithCse/--compare-with-cse or add a Preparation block.".into(),
-        );
-    }
-    Ok(())
 }
 
 /// Numerical choices that are fixed by this driver rather than contained in `Solution`.
@@ -833,6 +828,8 @@ fn run(
 ) -> Result<(), String> {
     // Positional arguments: deck, reactant; options: see the module documentation.
     let mut positional = Vec::new();
+    let mut input_path: Option<String> = None;
+    let mut reactant_override: Option<String> = None;
     let mut command_line = SolutionSettings::default();
     let mut settings = MessNetworkSettings::default();
     let mut csv_path: Option<String> = None;
@@ -843,6 +840,18 @@ fn run(
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         let number = |v: String| v.parse::<f64>().map_err(|_| format!("{arg}: invalid number '{v}'"));
         match arg.as_str() {
+            "--input" => {
+                if input_path.is_some() {
+                    return Err("--input was given more than once".into());
+                }
+                input_path = Some(value()?);
+            }
+            "--reactant" => {
+                if reactant_override.is_some() {
+                    return Err("--reactant was given more than once".into());
+                }
+                reactant_override = Some(value()?);
+            }
             "--method" => command_line.method = Some(SolutionMethod::from_keyword(&value()?)?),
             "--steady-state" => {
                 return Err(format!(
@@ -909,9 +918,19 @@ fn run(
                     other => return Err(format!("--tunneling: unknown model '{other}' (exact-eckart, mess-eckart)")),
                 }
             }
+            other if other.starts_with("--input=") => {
+                if input_path.is_some() {
+                    return Err("--input was given more than once".into());
+                }
+                let path = &other["--input=".len()..];
+                if path.is_empty() {
+                    return Err("--input needs a nonempty deck path".into());
+                }
+                input_path = Some(path.to_string());
+            }
             other if other.starts_with("--") => {
                 return Err(format!(
-                    "unknown option '{other}' (--method, --barrier-kt, --eigen-solver, --sum-rule-tolerance, \
+                    "unknown option '{other}' (--input, --reactant, --method, --barrier-kt, --eigen-solver, --sum-rule-tolerance, \
                      --integrator, --initial, --time-range, --times-per-decade, --integration-tolerance, \
                      --compare-with-cse, --csv, \
                      --ncore, --condition-result-mib, --tunneling, --collision-integral, --rotor-reduced-moment, \
@@ -922,14 +941,25 @@ fn run(
         }
     }
     output.configure_csv(csv_path.as_deref())?;
-    let path = positional.first().cloned().unwrap_or_else(|| "examples/c2h3_chemical_activation.inp".to_string());
+    if input_path.is_some() && !positional.is_empty() {
+        return Err("--input cannot be combined with positional deck/reactant arguments; use --reactant NAME for an override".into());
+    }
+    if positional.len() > 2 {
+        return Err("too many positional arguments; expected [deck] [reactant], or use --input deck.inp".into());
+    }
+    if reactant_override.is_some() && positional.get(1).is_some() {
+        return Err("Reactant was given both positionally and with --reactant".into());
+    }
+    let path = input_path
+        .or_else(|| positional.first().cloned())
+        .unwrap_or_else(|| "examples/c2h3_chemical_activation.inp".to_string());
     let deck_text = std::fs::read_to_string(&path)
         .map_err(|e| format!("Failed to read MESS input file {path}: {e}"))?;
     let deck_sha256 = bytes_sha256(deck_text.as_bytes());
     let mut deck = parse_mess_input(&deck_text)?;
-    // Optional second positional argument: the Bimolecular species that forms the wells (overrides `Reactant`).
-    if let Some(reactant) = positional.get(1) {
-        deck.global.reactant_name = Some(reactant.clone());
+    // Explicit --reactant or the legacy second positional argument overrides the deck.
+    if let Some(reactant) = reactant_override.or_else(|| positional.get(1).cloned()) {
+        deck.global.reactant_name = Some(reactant);
     }
     let merged = deck.global.solution.overridden_by(&command_line);
     // CSE species merging (MESS header keywords ChemicalEigenvalueMax, WellProjectionThreshold; MarXus block
@@ -1572,6 +1602,7 @@ fn run(
                         header.push(format!("k({reactant}->sink of {})", well.name));
                     }
                 }
+                let header: Vec<String> = header.iter().map(|field| csv_label(field)).collect();
                 writeln!(output.machine, "{}", header.join(",")).map_err(io)?;
                 for r in &results {
                     let k = k_inf_rate.rate_cm3_s(r.conditions.temperature_kelvin);
@@ -1687,8 +1718,9 @@ fn run(
                 .map_err(io)?;
                 writeln!(
                     output.machine,
-                    "T[K],P[Torr],k_inf_assoc[cm3/s],k_inf_diss[1/s],k_uni[1/s],k({reactant}->{})",
-                    network.wells[*w].name
+                    "T[K],P[Torr],k_inf_assoc[cm3/s],k_inf_diss[1/s],k_uni[1/s],k({}->{})",
+                    csv_label(reactant),
+                    csv_label(&network.wells[*w].name)
                 )
                 .map_err(io)?;
                 let association = |r: &ThermalConditionResult| {
@@ -1838,6 +1870,7 @@ fn run(
                     }
                     header.push("t_inc".to_string());
                     header.extend(network.wells.iter().map(|w| format!("Z({})", w.name)));
+                    let header: Vec<String> = header.iter().map(|field| csv_label(field)).collect();
                     writeln!(machine, "{}", header.join(",")).map_err(io)?;
                     let times: Vec<f64> = result.points.iter().map(|p| p.time_s).collect();
                     let mut effective = EffectiveCoefficientAccumulator::new(&times, labels.len());
@@ -1899,6 +1932,7 @@ fn run(
                                 header.push(format!("Y({b})_direct"));
                                 header.push(format!("Y({b})_CSE"));
                             }
+                            let header: Vec<String> = header.iter().map(|field| csv_label(field)).collect();
                             writeln!(machine, "{}", header.join(",")).map_err(io)?;
                             for k in 0..c.times_s.len() {
                                 let mut row = vec![format!("{:.6e}", c.times_s[k]), format!("{:.6e}", c.deviation[k]), format!("{:.6e}", c.relative_deviation[k])];
@@ -2653,41 +2687,6 @@ mod tests {
         assert_eq!(std::fs::read(main.join("keep")).unwrap(), b"old main\n");
         assert_eq!(std::fs::read(tables).unwrap(), expected_tables(&provenance));
         assert_output_files_only(&directory);
-    }
-
-    #[test]
-    fn cse_comparison_requires_a_preparation_for_each_full_solver_choice() {
-        for eigen_solver in [
-            None,
-            Some(EigenSolver::FullDecomposition),
-            Some(EigenSolver::FullDecompositionLapack),
-        ] {
-            let settings = SolutionSettings {
-                method: Some(SolutionMethod::TimeIntegration),
-                eigen_solver,
-                cse_comparison_tolerance: Some(1.0e-2),
-                ..SolutionSettings::default()
-            };
-            let resolved = settings.resolve().unwrap();
-            let error = ensure_cse_comparison_has_preparation(resolved.solution, false)
-                .unwrap_err();
-            assert!(error.contains("requires a Preparation block"), "{error}");
-            assert!(ensure_cse_comparison_has_preparation(resolved.solution, true).is_ok());
-        }
-
-        let inverse = SolutionSettings {
-            method: Some(SolutionMethod::TimeIntegration),
-            eigen_solver: Some(EigenSolver::InverseIteration),
-            cse_comparison_tolerance: Some(1.0e-2),
-            ..SolutionSettings::default()
-        };
-        assert!(inverse.resolve().unwrap_err().contains("full decomposition"));
-
-        let steady = SolutionSettings {
-            method: Some(SolutionMethod::SteadyStateOlzmann),
-            ..SolutionSettings::default()
-        };
-        assert!(ensure_cse_comparison_has_preparation(steady.resolve().unwrap().solution, false).is_ok());
     }
 
     #[test]

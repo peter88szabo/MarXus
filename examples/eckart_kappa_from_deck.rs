@@ -16,6 +16,7 @@
 use MarXus::masterequation::mess_input::{parse_mess_input_file, TunnelingSpecification};
 use MarXus::tunneling::mess_eckart_tunneling::MessEckartTunneling;
 use MarXus::tunneling::tunneling::eckart;
+use MarXus::utils::csv_label;
 
 /// Boltzmann constant in cm-1/K (CODATA 2018: 0.695 034 800 cm-1/K).
 const KB_CM1_PER_K: f64 = 0.695_034_800;
@@ -39,7 +40,7 @@ fn main() -> Result<(), String> {
                 // steps of 0.1 cm-1 (Simpson rule).
                 let e_max = well_depths_cm1[0].max(well_depths_cm1[1]) + 40.0 * kt;
                 let kappa = eckart(1.0 / kt, *imaginary_frequency_cm1, well_depths_cm1[0], well_depths_cm1[1], 0.1, e_max)?;
-                println!("{},{},{:.6e},{:.6e}", barrier.name, t, kappa, mess.canonical_factor(kt));
+                println!("{},{},{:.6e},{:.6e}", csv_label(&barrier.name), t, kappa, mess.canonical_factor(kt));
             }
         }
     }

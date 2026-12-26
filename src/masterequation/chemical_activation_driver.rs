@@ -34,6 +34,7 @@
 use std::io::Write;
 
 use crate::constants::KB_CM;
+use crate::utils::csv_label;
 
 use super::chemical_activation_eigen::{thermal_rate_coefficients, EigenSolver, ThermalRateCoefficients};
 use super::chemically_significant_eigenvalues::{phenomenological_rate_coefficients_with_sources, CseMerging, PhenomenologicalRates};
@@ -192,30 +193,29 @@ pub fn write_results_table<W: Write>(
     results: &[ConditionResult],
     out: &mut W,
 ) -> std::io::Result<()> {
-    let label = |text: &str| text.replace(',', ";");
     let mut header = vec!["T[K]".to_string(), "P[Torr]".to_string()];
     for well in &network.wells {
         for channel in &well.channels {
             if matches!(channel.destination, ChannelDestination::Products { .. }) {
-                header.push(format!("Phi({}:{})", label(&well.name), label(&channel.name)));
+                header.push(format!("Phi({}:{})", csv_label(&well.name), csv_label(&channel.name)));
             }
         }
     }
     for well in &network.wells {
-        header.push(format!("Phi_stab({})", label(&well.name)));
-        header.push(format!("Phi_sink({})", label(&well.name)));
+        header.push(format!("Phi_stab({})", csv_label(&well.name)));
+        header.push(format!("Phi_sink({})", csv_label(&well.name)));
     }
     for well in &network.wells {
         for channel in &well.channels {
-            header.push(format!("k_ca({}:{})[1/s]", label(&well.name), label(&channel.name)));
+            header.push(format!("k_ca({}:{})[1/s]", csv_label(&well.name), csv_label(&channel.name)));
         }
     }
     header.push("k_tot[1/s]".into());
     for well in &network.wells {
-        header.push(format!("fpop({})", label(&well.name)));
+        header.push(format!("fpop({})", csv_label(&well.name)));
     }
     for well in &network.wells {
-        header.push(format!("<E>({})[cm-1]", label(&well.name)));
+        header.push(format!("<E>({})[cm-1]", csv_label(&well.name)));
     }
     header.push("mass_balance".into());
     header.push("residual".into());
@@ -375,7 +375,6 @@ pub fn write_thermal_table<W: Write>(
             )?;
         }
     }
-    let label = |text: &str| text.replace(',', ";");
     let mut header: Vec<String> = [
         "T[K]",
         "P[Torr]",
@@ -391,15 +390,15 @@ pub fn write_thermal_table<W: Write>(
     for prefix in ["k_th", "k_inf"] {
         for well in &network.wells {
             for channel in &well.channels {
-                header.push(format!("{prefix}({}:{})[1/s]", label(&well.name), label(&channel.name)));
+                header.push(format!("{prefix}({}:{})[1/s]", csv_label(&well.name), csv_label(&channel.name)));
             }
         }
     }
     for well in &network.wells {
-        header.push(format!("k_sink({})[1/s]", label(&well.name)));
+        header.push(format!("k_sink({})[1/s]", csv_label(&well.name)));
     }
     for well in &network.wells {
-        header.push(format!("fpop({})", label(&well.name)));
+        header.push(format!("fpop({})", csv_label(&well.name)));
     }
     writeln!(out, "{}", header.join(","))?;
     for r in results {
@@ -510,7 +509,6 @@ const PHENOMENOLOGICAL_TABLE_EXPLANATION: &str = "\
 /// MESS-style species tables of the phenomenological rate coefficients, one block per condition.
 pub fn write_phenomenological_tables<W: Write>(results: &[PhenomenologicalConditionResult], out: &mut W) -> std::io::Result<()> {
     write!(out, "{PHENOMENOLOGICAL_TABLE_EXPLANATION}")?;
-    let label = |text: &str| text.replace(',', ";");
     let join = |values: &[f64]| values.iter().map(|v| format!("{v:.4e}")).collect::<Vec<_>>().join(", ");
     for r in results {
         let x = &r.rates;
@@ -549,11 +547,11 @@ pub fn write_phenomenological_tables<W: Write>(results: &[PhenomenologicalCondit
             writeln!(out, "# warning: {warning}")?;
         }
         let mut header = vec!["From\\To".to_string()];
-        header.extend(x.wells.iter().map(|w| label(w)));
-        header.extend(x.bimolecular.iter().map(|b| label(b)));
+        header.extend(x.wells.iter().map(|w| csv_label(w)));
+        header.extend(x.bimolecular.iter().map(|b| csv_label(b)));
         writeln!(out, "{}", header.join(","))?;
         for (i, well) in x.wells.iter().enumerate() {
-            let mut row = vec![label(well)];
+            let mut row = vec![csv_label(well)];
             row.extend(x.well_to_well_s_inv[i].iter().map(|k| format!("{k:.6e}")));
             row.extend(x.well_to_bimolecular_s_inv[i].iter().map(|k| format!("{k:.6e}")));
             writeln!(out, "{}", row.join(","))?;
@@ -561,7 +559,7 @@ pub fn write_phenomenological_tables<W: Write>(results: &[PhenomenologicalCondit
         // The rows of the reactant and of the products (cm3 s-1); diagonal: the net reaction, capture - return.
         for source in x.reactant.iter().chain(&x.products) {
             let own = x.bimolecular.iter().position(|b| *b == source.name).unwrap();
-            let mut row = vec![label(&source.name)];
+            let mut row = vec![csv_label(&source.name)];
             row.extend(source.to_well_cm3_s.iter().map(|k| format!("{k:.6e}")));
             for (nu, k) in source.to_bimolecular_cm3_s.iter().enumerate() {
                 let value = if nu == own { source.capture_cm3_s - k } else { *k };
@@ -576,10 +574,10 @@ pub fn write_phenomenological_tables<W: Write>(results: &[PhenomenologicalCondit
             x.kappa_sum_rule_max_deviation
         )?;
         let mut header = vec!["W\\P".to_string()];
-        header.extend(x.bimolecular.iter().map(|b| label(b)));
+        header.extend(x.bimolecular.iter().map(|b| csv_label(b)));
         writeln!(out, "{}", header.join(","))?;
         for (well, row) in x.network_wells.iter().zip(&x.kappa) {
-            let mut line = vec![label(well)];
+            let mut line = vec![csv_label(well)];
             line.extend(row.iter().map(|k| format!("{k:.6e}")));
             writeln!(out, "{}", line.join(","))?;
         }
@@ -670,8 +668,12 @@ mod tests {
 
     #[test]
     fn results_table_has_a_header_and_one_row_per_condition() {
-        let network = network_with_entrance();
+        let mut network = network_with_entrance();
         let results = run_chemical_activation(&network, &run_spec(vec![1.0, 100.0])).unwrap();
+        network.wells[0].name.push_str(",alternate");
+        for channel in &mut network.wells[0].channels {
+            channel.name.push_str(",alternate");
+        }
         let mut out = Vec::new();
         write_results_table(&network, &results, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -684,7 +686,7 @@ mod tests {
         for line in &lines[1..] {
             assert_eq!(line.split(',').count(), columns);
         }
-        assert!(lines[0].starts_with("T[K],P[Torr],Phi(A:A-products)"));
+        assert!(lines[0].starts_with("T[K],P[Torr],Phi(A;alternate:A-products;alternate)"));
     }
 
     #[test]

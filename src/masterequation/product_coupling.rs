@@ -9,6 +9,7 @@
 use std::io::Write;
 
 use crate::constants::KB_CM;
+use crate::utils::csv_label;
 
 use super::chemical_activation_driver::{
     run_chemical_activation, run_chemical_activation_with_product_spectra, ChemicalActivationRun,
@@ -472,8 +473,8 @@ pub fn write_product_spectra_csv<W: Write>(
                     "{:.17e},{:.17e},{},{},{},{:.17e},{:.17e},{:.17e},{}",
                     conditions.temperature_kelvin,
                     conditions.pressure_torr,
-                    spectrum.well_name,
-                    spectrum.channel_name,
+                    csv_label(&spectrum.well_name),
+                    csv_label(&spectrum.channel_name),
                     grain,
                     spectrum.energy_above_well_bottom_cm1(grain),
                     flux,
@@ -930,15 +931,22 @@ mod tests {
             }
         }
 
-        let resolved = EnergyResolvedConditionResult {
+        let mut resolved = EnergyResolvedConditionResult {
             condition: coupled[0].first.clone(),
             product_spectra: vec![coupled[0].product_spectrum.clone()],
         };
+        resolved.product_spectra[0].well_name = "A,alternate".into();
+        resolved.product_spectra[0].channel_name = "A-products,alternate".into();
         let mut csv = Vec::new();
         write_product_spectra_csv(&mut csv, &[resolved]).unwrap();
         let csv = String::from_utf8(csv).unwrap();
         assert!(csv.contains("Reactive-event spectra"));
         assert!(csv.contains("normalized_probability"));
         assert_eq!(csv.lines().count(), 452, "comment, header, and 450 grain rows");
+        let field_count = csv.lines().nth(1).unwrap().split(',').count();
+        assert_eq!(field_count, 9);
+        let first_data = csv.lines().nth(2).unwrap();
+        assert!(first_data.contains(",A;alternate,A-products;alternate,"), "{first_data}");
+        assert!(csv.lines().skip(2).all(|line| line.split(',').count() == field_count));
     }
 }

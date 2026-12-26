@@ -56,7 +56,7 @@ The master-equation, tunneling, ILT and numerical code cites the source of each 
 | [Prepared experiments](docs/features/prepared_experiments.md) (`Preparation` block of the deck): non-thermal initial populations, time-profiled source channels and piecewise-constant bath histories | implemented, tested. TimeIntegration integrates all of it, with impulses as exact jumps and bath changes as events; the steady-state methods take the shape of the sources; CSE projects every source onto prompt products and post-relaxation species populations (Georgievskii et al. 2013, eqs. 13, 14, 24, 37–41). Diagnostics: flux coefficients r(t) and k^e (Barker, Frenklach, Golden 2015), incubation and vibrational relaxation times (Barker, King 1995), and the CSE description propagated in time against the time integration (`CompareWithCse`). C₂H₃ shock heating: τ_inc = 12.47 ns, converged to 0.09% in the grain width (`validation/c2h3_mess_example/`, Section 4.9) |
 | [Fragment wells and lumped reactant states](docs/features/fragment_wells_and_lumped_reactants.md): a dissociation into a fragment well with a partner in excess and an energy-partitioning kernel (prior, modified prior, two-piece Gaussian; Green, Robertson 2014; Shannon et al. 2024); the bimolecular reactant as one thermal state (Miller et al. 2016, SI-VI) | implemented, tested: detailed balance for any kernel, equilibrium [C]/[B] = K_c[A] reached in time, the lumped state's initial loss rate equal to k∞(T)[X] within 7.5·10⁻⁴; OH + glyoxal validation in preparation |
 
-The latest constrained all-target runs passed **596 tests** with default/OpenBLAS features (512 library and 84 legacy-demo) and **592 tests** with `--no-default-features` (510 library and 82 legacy-demo), with no failures and one explicitly enabled ignored performance benchmark in each library leg. These runs include the [exit-product ME1→ME2 coupling](docs/features/product_coupling.md), whose document records the focused and full-suite evidence. Counts differ because some tests are feature-gated. The earlier 572/568 totals and the [Stage-4A](docs/stage4_solver_cli_output_fixes.md), [Stage-4B](docs/stage4_fft_convolution.md), and [Stage-4C](docs/stage4_condition_memory_checkpoint.md) records are historical baselines in their own reports.
+The latest constrained all-target runs passed **642 tests** with default/OpenBLAS features (557 library and 85 legacy-demo) and **596 tests** with `--no-default-features` (513 library and 83 legacy-demo), with no failures and one explicitly enabled ignored performance benchmark in each library leg. These runs include the [exit-product ME1→ME2 coupling](docs/features/product_coupling.md) and the [MarXus Workbench](docs/features/marxus_workbench.md). A real 1000 K/760 Torr smoke deck also completed through both the CLI and the isolated `glow` GUI workflow with `mass_balance = 1.000000000000` and `residual = 3.572e-16`; the GUI run's deck/project/command snapshots and CSV outputs were checked, and a standard `WM_DELETE_WINDOW` close exited cleanly. Counts differ because some tests are feature-gated. The earlier 572/568 and 596/592 totals and the [Stage-4A](docs/stage4_solver_cli_output_fixes.md), [Stage-4B](docs/stage4_fft_convolution.md), and [Stage-4C](docs/stage4_condition_memory_checkpoint.md) records are historical baselines in their own reports.
 
 ---
 
@@ -394,14 +394,22 @@ since all eigenvalues of $`𝐉`$ are positive. This is exactly the yield of the
 
 ---
 
-## Usage example: master equation from a deck
+## Usage: two entry modes
+
+The default `marxus` executable has exactly two primary modes:
 
 ```
-cargo run --release -- deck.inp REACTANT \
+# Command-line calculation (the deck is mandatory with --input)
+cargo run --release --bin marxus -- --input deck.inp \
     --method steady-state-olzmann --ncore 4 --csv out.csv > out.report
+
+# Native graphical Workbench (default features include `gui`)
+cargo run --release --bin marxus
 ```
 
-The existing example entry point remains equivalent: `cargo run --release --example chemical_activation_from_deck -- ...`. The former hard-coded RRKM/water demonstration is still available explicitly as `cargo run --release --bin marxus-legacy-demo`.
+Installed binaries can be called as `marxus --input deck.inp [options]` and `marxus`. The uppercase `MarXus` executable is a compatibility alias. A positional deck is not accepted by the unified entry point. Builds with `--no-default-features` are CLI-only and report that the no-argument GUI requires the `gui` feature.
+
+The [MarXus Workbench guide](docs/features/marxus_workbench.md) describes deck/project editing, exact input snapshots, isolated background runs, logs, result tables/plots, and current limitations. The existing example entry point remains available as `cargo run --release --example chemical_activation_from_deck -- ...`. The former hard-coded RRKM/water demonstration is still available explicitly as `cargo run --release --bin marxus-legacy-demo`.
 
 The method and its settings can be given in the deck header, in a `MarXus ... End` block (a MarXus extension of the MESS format). `Method` is required (in the deck or on the command line); the other keywords are optional. The command-line option in the second column overrides the deck:
 

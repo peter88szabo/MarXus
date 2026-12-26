@@ -3,13 +3,17 @@ name = "MarXus"
 version = "0.1.0"
 edition = "2021"
 autobins = false
-default-run = "MarXus"
+default-run = "marxus"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [[bin]]
-name = "MarXus"
+name = "marxus"
 path = "src/bin/marxus.rs"
+
+[[bin]]
+name = "MarXus"
+path = "src/bin/marxus_compat.rs"
 
 [[bin]]
 name = "marxus-legacy-demo"
@@ -18,8 +22,13 @@ path = "src/main.rs"
 [dependencies]
 rayon = "1"
 rustfft = "6.4"
+eframe = { version = "0.36.2", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+rfd = { version = "0.17.2", optional = true }
+serde = { version = "1", optional = true, features = ["derive"] }
+serde_json = { version = "1", optional = true }
 
 [features]
-default = ["openblas"]
+default = ["openblas", "gui"]
 # LAPACK/BLAS from the system OpenBLAS (numeric/lapack_interface.rs).
 openblas = []
+gui = ["dep:eframe", "dep:rfd", "dep:serde", "dep:serde_json"]

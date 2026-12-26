@@ -1,0 +1,74 @@
+//! Unified `marxus` entry point: `--input …` selects the CLI; no arguments
+//! opens the graphical Workbench in GUI-enabled builds.
+
+/// Process entry shared by the lowercase executable and the compatibility alias.
+pub fn main_entry() -> Result<(), String> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.is_empty() {
+        #[cfg(feature = "gui")]
+        {
+            return crate::gui::run(None).map_err(|error| error.to_string());
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            return Err(
+                "no input given; use 'marxus --input deck.inp' (the no-argument GUI requires the default 'gui' feature)"
+                    .into(),
+            );
+        }
+    }
+    if arguments.len() == 1 && matches!(arguments[0].as_str(), "--help" | "-h") {
+        print_usage();
+        return Ok(());
+    }
+    if !has_explicit_input(&arguments) {
+        return Err("no input deck given; use 'marxus --input deck.inp [options]'".into());
+    }
+    crate::deck_cli::main_entry()
+}
+
+fn has_explicit_input(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .any(|argument| argument == "--input" || argument.starts_with("--input="))
+}
+
+#[cfg(feature = "gui")]
+fn print_usage() {
+    println!(
+        "MarXus master-equation solver\n\n\
+         Usage:\n  marxus --input deck.inp [options]   Run a calculation from the CLI\n  marxus                       Open the graphical Workbench\n  marxus --help                Show this help\n\n\
+         The deck is supplied with --input. Method and Reactant may be given in the deck;\n\
+         explicit CLI options override them. Use --reactant NAME to override Reactant.\n\
+         The uppercase MarXus executable is a compatibility alias of marxus."
+    );
+}
+
+#[cfg(not(feature = "gui"))]
+fn print_usage() {
+    println!(
+        "MarXus master-equation solver (CLI-only build)\n\n\
+         Usage:\n  marxus --input deck.inp [options]   Run a calculation from the CLI\n  marxus --help                Show this help\n\n\
+         The deck is supplied with --input. Method and Reactant may be given in the deck;\n\
+         explicit CLI options override them. Use --reactant NAME to override Reactant.\n\
+         Build with the default 'gui' feature to open the no-argument graphical Workbench."
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_explicit_input;
+
+    fn arguments(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).into()).collect()
+    }
+
+    #[test]
+    fn unified_entry_requires_an_explicit_input_option() {
+        assert!(!has_explicit_input(&arguments(&["deck.inp"])));
+        assert!(!has_explicit_input(&arguments(&["--method", "cse"])));
+        assert!(!has_explicit_input(&arguments(&["--input-file", "deck.inp"])));
+        assert!(has_explicit_input(&arguments(&["--input", "deck.inp"])));
+        assert!(has_explicit_input(&arguments(&["--input=deck.inp"])));
+    }
+}

@@ -11,6 +11,8 @@
 
 use std::io::Write;
 
+use crate::utils::csv_label;
+
 /// Largest number of quantity columns in one table.
 pub const MAX_COLUMNS: usize = 8;
 
@@ -238,7 +240,7 @@ pub fn write_group_csv<W: Write>(
     let names: Vec<String> = group
         .quantities
         .iter()
-        .map(|q| q.name.replace(',', ";"))
+        .map(|q| csv_label(&q.name))
         .collect();
     writeln!(out, "T[K],P[Torr],{}", names.join(","))?;
     for (t, &temperature) in temperatures.iter().enumerate() {
@@ -419,6 +421,19 @@ mod tests {
         assert_eq!(lines[2], "300,10,0.000000e0,1.000000e-1");
         // Missing condition (t = 1, p = 0): empty fields.
         assert_eq!(lines[5], "400,10,,");
+    }
+
+    #[test]
+    fn csv_quantity_names_cannot_create_extra_fields() {
+        let mut g = group(2);
+        g.quantities[0].name = "G0,alternate".into();
+        g.quantities[1].name = "G1,alternate".into();
+        let t = text(|o| write_groups_csv(o, &[300.0], &[10.0], &[g]));
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(lines[1], "T[K],P[Torr],G0;alternate,G1;alternate");
+        let field_count = lines[1].split(',').count();
+        assert_eq!(field_count, 4);
+        assert_eq!(lines[2].split(',').count(), field_count);
     }
 
     #[test]

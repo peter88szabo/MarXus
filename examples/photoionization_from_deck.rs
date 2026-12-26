@@ -19,6 +19,7 @@
 use MarXus::photoion::deck::{parse_photoionization_deck_file, ChannelRate, PhotoionizationDeck};
 use MarXus::photoion::energy_distributions::EV_TO_CM1;
 use MarXus::photoion::model::{BreakdownRow, PhotoionizationModel};
+use MarXus::utils::csv_label;
 use std::io::Write;
 
 fn main() -> Result<(), String> {
@@ -98,7 +99,8 @@ fn print_report(path: &str, deck: &PhotoionizationDeck, model: &PhotoionizationM
 
 fn write_csv(path: &str, model: &PhotoionizationModel, curves: &[BreakdownRow]) -> std::io::Result<()> {
     let mut f = std::fs::File::create(path)?;
-    writeln!(f, "photon_energy_eV,{}", model.ions.join(","))?;
+    let ions: Vec<String> = model.ions.iter().map(|ion| csv_label(ion)).collect();
+    writeln!(f, "photon_energy_eV,{}", ions.join(","))?;
     for row in curves {
         let values: Vec<String> = row.abundances.iter().map(|a| format!("{a:.10e}")).collect();
         writeln!(f, "{},{}", row.photon_energy_ev, values.join(","))?;
