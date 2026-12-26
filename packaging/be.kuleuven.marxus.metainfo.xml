@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>be.kuleuven.marxus</id>
+  <launchable type="desktop-id">marxus.desktop</launchable>
+  <developer id="be.kuleuven">
+    <name>Peter Szabo</name>
+  </developer>
+  <url type="homepage">https://github.com/peter88szabo/MarXus</url>
+  <name>MarXus</name>
+  <summary>Chemical master-equation solver for reaction kinetics</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0</project_license>
+  <icon type="stock">marxus</icon>
+  <description>
+    <p>
+      MarXus computes energy-resolved microcanonical rate coefficients and
+      solves energy-grained master equations for pressure- and
+      temperature-dependent gas-phase reaction kinetics.
+    </p>
+    <p>Included capabilities:</p>
+    <ul>
+      <li>RRKM rate coefficients, exact Eckart tunneling, and phase-space theory</li>
+      <li>Multiwell chemical activation with four master-equation solution methods</li>
+      <li>Thermochemistry, partition functions, and equilibrium constants</li>
+      <li>MESS-compatible input decks and a native graphical Workbench</li>
+    </ul>
+  </description>
+  <categories>
+    <category>Science</category>
+    <category>Chemistry</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-26">
+      <description><p>Initial Ubuntu 24.04 package with the modern MarXus icon.</p></description>
+    </release>
+  </releases>
+</component>

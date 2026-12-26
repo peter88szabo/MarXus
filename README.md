@@ -1,5 +1,12 @@
 # MarXus
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/marxus-modern-logo-dark.svg">
+    <img src="assets/marxus-modern-logo.svg" alt="MarXus — Chemical Master Equation in many flavors" width="720">
+  </picture>
+</p>
+
 **Author:** Peter Szabo  
 **Email:** peter88szabo@gmail.com  
 
@@ -556,6 +563,8 @@ It also uses MESS's clamps ($`|S| > 100`$), its cutoff at the smaller well depth
 ## Installation and dependencies
 
 The default build needs **one system library (OpenBLAS)** besides the Rust toolchain. A `--no-default-features` build uses the in-house eigensolvers instead, subject to the CSE restrictions below. Rust dependencies are resolved from `Cargo.lock`, which must be included in commits.
+
+**Ubuntu 24.04 AMD64 package.** Run `./reinstall.sh` to rebuild MarXus from the current source and reinstall it system-wide with the modern applications-menu icon. The build is limited to four cores and 8 GiB; sudo is used only for the final APT installation. To build the package without installing it, run `./packaging/build-deb.sh`; the result is `target/deb/marxus_0.1.0_amd64.deb`. The package provides both `marxus` and `MarXus`, and can be removed with `sudo apt remove marxus`. See [the packaging guide](packaging/README.md) for build-only, reinstall, and installed-file details.
 
 ### 1. Rust toolchain and lockfile (required)
 
