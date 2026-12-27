@@ -45,6 +45,78 @@ impl Example {
         format!("{stem}_copy.{suffix}")
     }
 
+    /// These two systems have a single five-well topology each. Group
+    /// solver choices and the two intentional B4P5 perturbations under
+    /// that system so they cannot masquerade as additional networks.
+    pub fn gamma_family(self) -> Option<Example> {
+        use Example::*;
+        match self {
+            CaseOne | LowOne | HighOne | RatesOne => Some(CaseOne),
+            CaseTwo | LowTwo | HighTwo | RatesTwo => Some(CaseTwo),
+            _ => None,
+        }
+    }
+
+    /// The product assignments are shared across both five-well scans
+    /// and rate calculations, irrespective of how a family was selected.
+    pub fn gamma_products(self) -> bool {
+        self.gamma_family().is_some()
+    }
+
+    /// Unedited kinetic input for inspection. Keep it physically separate
+    /// from the runnable adapter so legacy MESS output filenames never
+    /// become writes in the user's working directory. Both perturbations
+    /// of the November model use the same unaltered 12.7 source.
+    pub fn original_mess(self) -> Option<&'static str> {
+        use Example::*;
+        Some(match self {
+            CaseOne | RatesOne => include_str!("../../examples/workbench/references/zz_case1.mess"),
+            LowOne => include_str!("../../examples/workbench/references/zz_case1_low.mess"),
+            HighOne => include_str!("../../examples/workbench/references/zz_case1_high.mess"),
+            CaseTwo | RatesTwo | LowTwo | HighTwo => {
+                include_str!("../../examples/workbench/references/zz_case2.mess")
+            }
+            _ => return None,
+        })
+    }
+
+    /// Match the exact deck digest and numerical settings in *both* CSV
+    /// documents before offering an original MESS overlay. A barrier edit,
+    /// a changed kernel or a different solver makes this a new experiment.
+    /// Never match by species names, user titles or directory structure.
+    pub fn matching_gamma(
+        main: &super::results::CsvDocument,
+        extra: &super::results::CsvDocument,
+    ) -> Option<Example> {
+        let signature = &main.model_settings;
+        if signature.len() != 5
+            || *signature != extra.model_settings
+            || !signature
+                .iter()
+                .any(|s| s.starts_with("setting.deck-sha256: "))
+            || signature
+                .iter()
+                .enumerate()
+                .any(|(i, s)| signature[..i].contains(s))
+        {
+            return None;
+        }
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|x| x.gamma_products())
+            .find(|x| {
+                let sample = x.info().sample.unwrap();
+                let header = sample
+                    .primary
+                    .split_once("\n\n")
+                    .map_or(sample.primary, |(h, _)| h);
+                signature
+                    .iter()
+                    .all(|field| header.lines().any(|l| l.strip_prefix("# ") == Some(field)))
+            })
+    }
+
     /// Group only calculations which vary the advertised physical input.
     /// The three t = 0 distributions have the same integrated amount,
     /// not necessarily the same initial flux. An exit may be a return.
@@ -71,10 +143,15 @@ impl Example {
                 cases: &[Rotor, Levels],
                 checkpoint: "At 1000 K and 1 atm, the artificial levels change k_uni from 1.450 × 10⁸ to 1.377 × 10⁸ s⁻¹. Both models omit tunneling.",
             },
-            PhaseSpace | Inverse => Study {
-                title: "Capture models",
-                cases: &[PhaseSpace, Inverse],
-                checkpoint: "At 300 K and 760 Torr the R capture coefficients are 3.443 × 10⁻¹¹ (PST) and 3.433 × 10⁻¹¹ (ILT) cm³ molecule⁻¹ s⁻¹. Both models omit tunneling.",
+            CaseOne | LowOne | HighOne => Study {
+                title: "Case 1 · B4P5 scan",
+                cases: &[CaseOne, LowOne, HighOne],
+                checkpoint: "At 300 K and 760 Torr, the final P5 yield falls from 0.776% to 0.256% to 0.0817% as B4P5 rises from 10.5 to 11.5 to 12.5 kcal/mol above G2. The supplied Eckart depths stay fixed.",
+            },
+            CaseTwo | LowTwo | HighTwo => Study {
+                title: "Case 2 · B4P5 scan",
+                cases: &[CaseTwo, LowTwo, HighTwo],
+                checkpoint: "At 300 K and 760 Torr, the final P5 yield falls from 6.12% to 2.46% to 0.846% as B4P5 rises from 11.7 to 12.7 to 13.7 kcal/mol above G2. The supplied Eckart depths stay fixed.",
             },
             _ => return None,
         })
@@ -117,7 +194,12 @@ impl Example {
         if !root.trim().is_empty() {
             project.settings.run_root = root.to_owned();
         }
-        if !cfg!(feature = "openblas") && matches!(self, Self::Branches | Self::Raised) {
+        if !cfg!(feature = "openblas")
+            && matches!(
+                self,
+                Self::Branches | Self::Raised | Self::RatesOne | Self::RatesTwo
+            )
+        {
             project.settings.eigen_solver = "full".into();
         }
         project.saved_settings = project.settings.clone();
@@ -130,6 +212,60 @@ mod tests {
     use super::super::project::validate_deck_snapshot;
     use super::*;
     use std::collections::HashSet;
+
+    /// Verify every geometry, frequency, symmetry, electronic level,
+    /// tunneling block, collision parameter, well, product and endpoint.
+    /// Restore the MESS spelling of the exponential kernel and its
+    /// implicit E-level PST convention before comparing complete lines.
+    /// Whitespace at line ends is immaterial. The two new November scans
+    /// intentionally replace just the B4P5 saddle above G2.
+    #[test]
+    fn gamma_models_match_the_original_species_and_barrier_records() {
+        use Example::*;
+        for &case in Example::ALL.iter().filter(|x| x.gamma_products()) {
+            let original = case.original_mess().unwrap();
+            let body = |s: &str| {
+                s.split_once("\nModel\n")
+                    .unwrap()
+                    .1
+                    .trim_end()
+                    .lines()
+                    .map(str::trim_end)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let mut reference = body(original);
+            if matches!(case, LowTwo | HighTwo) {
+                let key = "ZeroEnergy[kcal/mol]                       12.7";
+                assert_eq!(reference.matches(key).count(), 1);
+                let height = if case == LowTwo { "11.7" } else { "13.7" };
+                reference = reference.replace(key, &key.replace("12.7", height));
+            }
+            let input = case.info().input;
+            let model = body(input);
+            assert_eq!(model.matches("MessExponential").count(), 1);
+            assert_eq!(
+                model.matches("TSTLevel E").count(),
+                if case.gamma_family() == Some(CaseOne) {
+                    1
+                } else {
+                    2
+                }
+            );
+            let restored = model
+                .lines()
+                .filter(|s| s.trim() != "TSTLevel E")
+                .map(|s| s.replace("MessExponential", "Exponential"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(reference == restored, "{case:?} contains a model change");
+            let original_lines = original.lines().skip(2).take(5).map(str::trim_end);
+            assert!(input.lines().skip(8).take(5).eq(original_lines));
+            let summary = case.summary().unwrap();
+            assert_eq!(summary.wells.len(), 5);
+            assert_eq!(summary.barriers.len(), 9);
+        }
+    }
 
     /// Isolate the edited parameter. A change to a second rate parameter
     /// would invalidate the corresponding controlled comparison.
@@ -272,7 +408,8 @@ mod tests {
                     Branches | Raised => 80.,
                     Pulse => 15.,
                     Acetyl => 12.,
-                    PhaseSpace | Inverse | Gamma => 20.,
+
+                    c if c.gamma_products() => 38.,
                     _ => 40.,
                 },
                 "{case:?}"
@@ -281,9 +418,11 @@ mod tests {
                 s.condition_count,
                 match case {
                     Pressure => 9,
-                    Branches | Raised | Grid | Eckart | PhaseSpace | Inverse | Gamma => 15,
+                    Branches | Raised | Grid | Eckart => 15,
                     Rotor | Levels => 3,
                     Acetyl => 7,
+
+                    c if c.gamma_products() => 21,
                     _ => 1,
                 },
                 "{case:?}"

@@ -44,7 +44,7 @@ use super::chemical_activation_network::{
     CollisionModel, Conditions, SteadyState, Well,
 };
 use super::collision_kernels::{
-    exponential_down_kernel_with_log_weights, stepladder_kernel_with_log_weights, CollisionKernel,
+    exponential_down_kernel_with_log_weights, mess_exponential_kernel, stepladder_kernel_with_log_weights, CollisionKernel,
 };
 use super::collisional_relaxation::lennard_jones_collision_frequency_s_inv;
 
@@ -317,7 +317,8 @@ fn well_collision_kernel(
         return Err(format!("Well '{}': non-finite thermal energy or mean energy transfer.", well.name));
     }
     let kernel = match collision_model {
-        CollisionModel::ExponentialDown { cutoff_in_mean_down } => {
+        CollisionModel::ExponentialDown { cutoff_in_mean_down }
+        | CollisionModel::MessExponential { cutoff_in_mean_down } => {
             if !cutoff_in_mean_down.is_finite() || cutoff_in_mean_down <= 0.0 {
                 return Err("The exponential-down cutoff must be positive and finite.".into());
             }
@@ -332,13 +333,20 @@ fn well_collision_kernel(
             } else {
                 band_ratio.ceil() as usize
             };
-            exponential_down_kernel_with_log_weights(
-                &well.density_of_states,
-                log_weight,
-                grain_width_cm1,
-                mean_down,
-                band,
-            )
+            if matches!(collision_model, CollisionModel::MessExponential { .. }) {
+                // In MESS the array length includes the zero gap. The
+                // largest allowed jump is ceil(cutoff / dE) - 1.
+                let last = if band_ratio > full_band as f64 { full_band } else { band.saturating_sub(1) };
+                mess_exponential_kernel(log_weight, grain_width_cm1, mean_down, last)
+            } else {
+                exponential_down_kernel_with_log_weights(
+                    &well.density_of_states,
+                    log_weight,
+                    grain_width_cm1,
+                    mean_down,
+                    band,
+                )
+            }
         }
         // Step size dE_SL = <dE_down> (GO10, text before eq. 16; PO14: "the step size, dE_SL, which
         // corresponds to the average energy transferred per down collision").
@@ -739,7 +747,12 @@ pub fn assemble_operator(
     let mut stabilization: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     for (c, &(w, j)) in states.iter().enumerate() {
         let well = &network.wells[w];
-        let omega = wells[w].collision_frequency_s_inv;
+        // The common event rate recovers the continuous-time generator
+        // for MESS exponential transfer. Other kernels have unit scale.
+        let omega = wells[w].collision_frequency_s_inv * kernels[w].frequency_scale;
+        if !omega.is_finite() {
+            return Err(format!("Well '{}': non-finite collision event frequency.", well.name));
+        }
         let reservoir = reservoirs[w].as_ref().filter(|r| r.state == c);
         let mut diagonal = 0.0;
 
@@ -1853,6 +1866,39 @@ pub(crate) mod tests {
         network.wells[1].channels.last_mut().unwrap().rate_constant_s_inv = k;
         let error = assemble_operator(&network, &conditions(), &options).unwrap_err();
         assert!(error.contains("inconsistent"), "{error}");
+    }
+
+    /// Use a reactive ground grain and an independently soluble three-grain
+    /// kernel. Check the physical generator J in s⁻¹, including the scale
+    /// factor, collision column cancellation and chemical loss. The strict
+    /// cutoff excludes a jump of exactly two grains, but retains one.
+    #[test]
+    fn mess_grid_preserves_reactive_grains_and_restores_the_event_rate() {
+        let bath = conditions();
+        let mut w = test_well("A", 3, 0, 0);
+        let alpha = D_E / std::f64::consts::LN_2;
+        w.energy_transfer.mean_down_at_reference_cm1 = alpha;
+        let kt = KB_CM * bath.temperature_kelvin;
+        w.density_of_states = [1., 16., 64.].iter().enumerate()
+            .map(|(i, weight)| weight * (i as f64 * D_E / kt).exp()).collect();
+        let net = ChemicalActivationNetwork { grain_width_cm1: D_E, wells: vec![w] };
+        let build = |cutoff| assemble_operator(&net, &bath, &ChemicalActivationOptions {
+            steady_state: SteadyState::Final,
+            collision_model: CollisionModel::MessExponential { cutoff_in_mean_down: cutoff },
+        }).unwrap();
+        let op = build(15.);
+        let omega = op.wells[0].collision_frequency_s_inv;
+        assert_eq!(op.wells[0].reservoir_grains, 0);
+        assert_eq!(op.states.len(), 3);
+        assert!((element(&op, 1, 0) / omega + 16. / 19.).abs() < 1e-12);
+        assert!((element(&op, 2, 0) / omega + 64. / 79.).abs() < 1e-12);
+        for j in 0..3 {
+            let loss: f64 = (0..3).map(|i| element(&op, i, j)).sum();
+            assert!((loss - net.wells[0].channels[0].rate_constant_s_inv[j]).abs() < omega * 1e-12);
+        }
+        let limited = build(2. * D_E / alpha);
+        assert_eq!(element(&limited, 2, 0), 0.);
+        assert!(element(&limited, 1, 0) < 0.);
     }
 
     #[test]

@@ -10,7 +10,7 @@ The repository contains three different kinds of evidence, which must not be con
 2. **Historical external comparisons:** stored MESS/MESMER outputs and comparison CSVs. Unless their metadata say otherwise, the MarXus commit, dirty-tree state, and toolchain are **`unknown`**. Dates in a README do not identify a code revision.
 3. **Current predictive validation:** a new model-matched run with recorded code/reference versions, decks, numerical settings, convergence evidence, and exclusions. No new MESS or MESMER simulation was run for this Stage-3 audit, so this document does not promote the historical comparisons to current predictive validation.
 
-References to `reports/*.md` are historical, untracked references: `reports/` is absent and gitignored. The tracked validation READMEs and CSV files are the evidence used below. Missing historical provenance is left `unknown`; it is not backfilled from filenames or dates.
+References to `reports/*.md` in the historical audit are untracked. The `reports/` directory is gitignored. The tracked validation READMEs and CSV files are the evidence used below. Missing historical provenance is left `unknown`; it is not backfilled from filenames or dates.
 
 ## 2. Acetyl + O₂ against stored MESMER results
 
@@ -43,6 +43,8 @@ Thus this is not a single-MESMER-7.1 benchmark. Model input equivalence and exec
 - Therefore “MarXus reproduces MESMER's partition functions within 0.001%” is incorrect. The 0.001% statement concerns selected MESMER `qtot` values versus closed forms, not general MarXus/MESMER or MarXus/exact agreement.
 
 ## 3. ZZ-allyl + O₂ Case 2: model matching matters
+
+**Which model to compare.** The evidence in this section refers to the historical September four-well calculation. The Workbench uses the April 2026 Case 1 and November 2025 Case 2 five-well inputs. See the [five-well comparison](../validation/ZZAllyl+O2_Gamma_five_wells/README.md) for the original MESS records, the separate G13 replays, the distinction between spreadsheet branching and net reaction, and the direct integration and grid checks. The CSE projection fails its validity criteria on both baseline grids. The comparison of overall product yields uses the full-grain final steady state.
 
 Evidence: [`validation/ZZAllyl+O2_Gamma_Case2/README.md`](../validation/ZZAllyl+O2_Gamma_Case2/README.md) and its tracked comparison CSVs.
 

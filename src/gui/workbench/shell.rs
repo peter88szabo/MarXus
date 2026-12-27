@@ -112,9 +112,27 @@ impl Workbench {
         } else if key(Modifiers::NONE, Key::F1) {
             self.help_dialog = true;
         } else if key(Modifiers::NONE, Key::F5) {
-            self.begin_validation(ctx, true);
+            if self.tab == Tab::Examples {
+                if let Some(case) = self.gallery.runnable_selection() {
+                    self.request_open(PendingOpen::RunExample(case, ctx.clone()));
+                } else {
+                    self.set_message("Choose one ready-to-run example before pressing F5.", false);
+                }
+            } else if self.tab == Tab::Home
+                && self.project.deck_text.is_empty()
+                && self.project.deck_path.is_none()
+                && self.featured.info().sample.is_some()
+            {
+                self.request_open(PendingOpen::RunExample(self.featured, ctx.clone()));
+            } else {
+                self.begin_validation(ctx, true);
+            }
         } else if key(Modifiers::NONE, Key::F6) {
-            self.begin_validation(ctx, false);
+            if self.tab == Tab::Examples {
+                self.set_message("Use Load example to check an editable copy.", false);
+            } else {
+                self.begin_validation(ctx, false);
+            }
         } else {
             for ((tab, _), k) in Tab::ALL.into_iter().zip([
                 Key::Num1,
@@ -487,6 +505,18 @@ impl Workbench {
                             Tab::Source
                         });
                     }
+                } else if self.tab == Tab::Home
+                    && !opened
+                    && !self.busy()
+                    && self.featured.info().sample.is_some()
+                {
+                    if ui
+                        .add(theme::primary("Run example   F5"))
+                        .on_hover_text(self.featured.label())
+                        .clicked()
+                    {
+                        self.request_open(PendingOpen::RunExample(self.featured, ctx.clone()));
+                    }
                 } else if self.busy() {
                     ui.label(if self.results.is_loading() {
                         "Loading output"
@@ -625,7 +655,7 @@ impl Workbench {
                 theme::section(ui, "Working with MarXus");
                 egui::ScrollArea::vertical().id_salt("marxus-help").max_height((ctx.content_rect().height() - 170.).max(156.)).auto_shrink([false, true]).show(ui, |ui| {
                     ui.strong("Browse examples");
-                    ui.label("Use Alt+0 to find an example. View stored results or compare a study without replacing your input. Open an editable copy when you want to run it.");
+                    ui.label("Use Alt+0 to find an example. View stored results or compare a study without replacing your input. Load example opens an editable copy. Run example checks and starts a fresh calculation.");
                     ui.strong("Build and run");
                     ui.label("Open a MESS input or try Branching study on Start. Inspect a level in Network & PES. Apply species and condition edits before saving or running.");
                     ui.label("Check builds the network. Run checks it again and writes a new folder. Review conservation and solver warnings before interpreting the numbers.");

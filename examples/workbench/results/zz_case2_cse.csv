@@ -1,0 +1,784 @@
+# marxus-provenance: 1
+# capture-mode: runtime-execution-tree-and-toolchain
+# package-version: 0.1.0
+# source-revision: 638a7b8f0b255a14f0946f8ce7cc704cfe1f0631
+# source-dirty: true
+# execution-toolchain: rustc 1.98.0 (88d9e12ae 2026-08-18)
+# setting.deck: zz_case2_cse.inp
+# setting.deck-sha256: 34f6b0773823c11d7c84037c3156e056262a2f3e30e3322a2e87692bcb111350
+# setting.prepared-input-count: 0
+# setting.solution: ChemicallySignificantEigenvalues { eigen_solver: FullDecompositionLapack }
+# setting.method: CSE: chemically significant eigenvalues (MK06; G13), all eigenpairs by FullDecompositionLapack
+# setting.network-settings: MessNetworkSettings { grain_width_cm1: None, cell_width_cm1: 1.0, grain_weight_model: FineCellSums, top_energy_cm1: None, ignore_tunneling: false, eckart_tunneling: Mess, collision_integral: Neufeld1972, rotor_reduced_moment: Pitzer }
+# setting.collision-model: MessExponential { cutoff_in_mean_down: 15.0 }
+# setting.cse-merging: CseMerging { chemical_eigenvalue_max: 0.2, well_projection_threshold: 0.2, criterion: RelaxationProjection }
+# setting.grain-width-cm1: 3.80000000000000000e1
+# setting.cell-width-cm1: 1.00000000000000000e0
+# setting.grain-weight-model: FineCellSums
+# setting.cores: 2
+# setting.condition-result-budget-bytes: 268435456
+# setting.condition-result-budget-source: default
+# setting.condition-workers: 2
+# setting.condition-count: 21
+# setting.blas-threads: 1
+# setting.temperatures-kelvin: [270.0, 280.0, 290.0, 300.0, 310.0, 320.0, 330.0]
+# setting.pressures-torr: [500.0, 600.0, 760.0]
+# setting.unused-settings: []
+# setting.steady-state-linear-solver: not-used
+# setting.steady-state-relative-tolerance: not-used
+# setting.cse-comparison-eigen-solver: not-used
+# setting.cse-comparison-tolerance: not-used
+# deck zz_case2_cse.inp: grain 38.000 cm-1
+# grain weights: FineCellSums
+# solution method: CSE: chemically significant eigenvalues (MK06; G13), all eigenpairs by FullDecompositionLapack
+#   well G2       grains    407 (absolute 0 .. 406), channels: B23, B24, B12
+#   well G3       grains    429 (absolute -22 .. 406), channels: B23, B34, B36, B313
+#   well G4       grains    435 (absolute -28 .. 406), channels: B24, B34, B4P1, B4P5
+#   well G6       grains    438 (absolute -31 .. 406), channels: B36, B6P7
+#   well G13      grains    394 (absolute 13 .. 406), channels: B313
+
+# CSE analysis (FullDecompositionLapack)
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 270 K, p = 500 Torr: chemical eigenvalues [1/s]: 5.2868e2, 2.7831e3, 3.6019e4, 1.0517e6, 2.5004e7; lowest relaxation eigenvalue 3.2219e8 1/s (separation 7.760e-2); relaxational projections 1.0621e-10, 1.9056e-7, 3.9733e-5, 3.7635e-5, 1.3304e-7; loss balance deviation 5.51e-6; detailed balance deviation 6.74e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8075e-11 cm3/s, return to the reactant 2.6732e-11 cm3/s
+# product P1: capture (reverse association) 7.6156e-21 cm3/s, return 4.0569e-25 cm3/s
+# product P5: capture (reverse association) 3.7659e-32 cm3/s, return 1.5172e-33 cm3/s
+# product P7: capture (reverse association) 1.0374e-18 cm3/s, return 9.6276e-19 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 5.507e-6; detailed-balance deviation is 6.742e-2; kappa sum-rule deviation is 4.985e-6; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 2.514e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-1.333037848e-13 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: independent prompt return 4.056923988e-25 cm3 s-1 differs from the closure value 4.056895616e-25 cm3 s-1 by 2.837e-30 cm3 s-1 (relative 6.994e-6, allowed 4.133e-31). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-7.055370417e-31 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.910555457e-26 cm3 s-1, tolerance 1.037e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.051814e6,3.652506e4,1.012908e6,1.598185e-3,4.667217e-2,2.213415e3,1.091419e-3,1.667646e2,1.654823e-3,-1.706791e-9
+G3,3.121192e2,5.408331e2,2.274067e2,3.496525e-4,1.059301e0,1.919853e-1,4.609938e-7,2.905844e-2,2.686570e-2,4.202196e-13
+G4,3.222588e3,8.480971e1,2.500338e7,-1.809877e-6,1.156778e-4,2.686258e0,2.296431e-4,7.236714e1,5.085409e-6,2.500000e7
+G6,4.662741e-6,1.193775e-4,-1.657352e-6,3.601883e4,-1.967926e-6,4.617336e-9,1.295634e-13,4.995097e-9,3.601883e4,6.585803e-21
+G13,1.043993e0,2.779445e3,7.595978e-1,-1.512345e-2,2.781803e3,4.207983e-1,3.963222e-6,5.771202e-2,7.529295e-2,9.420748e-13
+R,8.068822e-12,8.190964e-14,3.075587e-12,5.769373e-21,6.841618e-17,1.134299e-11,1.070714e-17,2.498849e-13,5.978641e-18,-1.333038e-13
+P1,6.630949e-23,3.277659e-24,4.381532e-21,2.698040e-30,1.073919e-26,1.784460e-22,7.615156e-21,2.908575e-21,2.000498e-27,7.700337e-23
+P5,2.619292e-34,5.341190e-36,3.569490e-32,2.689073e-42,4.042761e-39,1.076628e-34,7.519216e-38,3.614148e-32,4.293895e-40,7.156990e-35
+P7,1.000491e-29,1.900795e-26,9.655673e-30,7.463965e-20,2.030263e-29,9.915400e-30,1.990731e-34,1.652850e-30,7.463967e-20,-7.055370e-31
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 4.99e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,3.309796e-6,-2.257572e-12,-3.101172e-7,-4.078557e-12,-2.642470e-6
+G3,-3.387810e-10,-8.884768e-16,-7.568486e-11,-9.052457e-14,5.587932e-10
+G4,-4.657615e-9,1.614349e-13,5.803978e-9,-1.486391e-14,8.788767e-9
+G6,-6.411557e-18,-1.228015e-22,-8.314232e-18,3.973307e-5,-2.836497e-18
+G13,-8.228038e-10,-7.446292e-15,-1.572688e-10,-1.075203e-10,1.658540e-10
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 270 K, p = 600 Torr: chemical eigenvalues [1/s]: 5.2869e2, 2.7978e3, 4.0252e4, 1.0538e6, 2.5004e7; lowest relaxation eigenvalue 3.8663e8 1/s (separation 6.467e-2); relaxational projections 7.8995e-11, 1.3811e-7, 3.6407e-5, 2.7225e-5, 9.2328e-8; loss balance deviation 6.89e-6; detailed balance deviation 5.55e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8075e-11 cm3/s, return to the reactant 2.6040e-11 cm3/s
+# product P1: capture (reverse association) 7.6156e-21 cm3/s, return 3.8254e-25 cm3/s
+# product P5: capture (reverse association) 3.7659e-32 cm3/s, return 1.3317e-33 cm3/s
+# product P7: capture (reverse association) 1.0374e-18 cm3/s, return 9.5398e-19 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 6.891e-6; detailed-balance deviation is 5.554e-2; kappa sum-rule deviation is 6.200e-6; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 1.827e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-1.067371514e-13 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: independent prompt return 3.825156934e-25 cm3 s-1 differs from the closure value 3.825437264e-25 cm3 s-1 by 2.803e-29 cm3 s-1 (relative 7.328e-5, allowed 3.902e-31). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: stored rate at flat index 3 is negative (-2.774585418e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P5' are InvalidRegime: stored rate at flat index 3 is negative (-3.412326375e-42 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-4.744049217e-31 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.912162357e-26 cm3 s-1, tolerance 1.037e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.053907e6,3.657245e4,1.014722e6,2.499939e-3,4.061145e-2,2.464514e3,1.048130e-3,1.474578e2,1.445652e-3,1.706791e-9
+G3,3.125250e2,5.408523e2,2.270324e2,4.461391e-4,1.065040e0,1.785130e-1,4.126151e-7,2.431857e-2,2.686868e-2,-9.805125e-13
+G4,3.229222e3,8.464941e1,2.500339e7,-2.121873e-6,9.474740e-5,2.508056e0,2.440432e-4,7.287762e1,4.123203e-6,2.500000e7
+G6,7.293641e-6,1.523198e-4,-1.942666e-6,4.025171e4,-2.474186e-6,4.564944e-9,-1.332389e-12,-6.338569e-9,4.025171e4,-8.293234e-21
+G13,9.087487e-1,2.794505e3,6.300852e-1,-1.901411e-2,2.796501e3,3.473865e-1,3.279205e-6,4.423206e-2,6.557526e-2,-1.071702e-12
+R,8.984278e-12,7.616074e-14,2.871514e-12,5.703799e-21,5.648041e-17,1.203518e-11,9.557637e-18,2.098921e-13,4.845322e-18,-1.067372e-13
+P1,6.368002e-23,2.933676e-24,4.656281e-21,-2.774585e-29,8.885704e-27,1.592883e-22,7.615179e-21,2.670726e-21,1.576092e-27,6.225957e-23
+P5,2.316065e-34,4.469925e-36,3.594668e-32,-3.412326e-42,3.098486e-39,9.043195e-35,6.904331e-38,3.632699e-32,3.244458e-40,5.372217e-35
+P7,8.740342e-30,1.901006e-26,7.828678e-30,8.341147e-20,1.768227e-29,8.035825e-30,1.568397e-34,1.248890e-30,8.341149e-20,-4.744049e-31
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 6.20e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,2.804739e-6,-1.896727e-12,-2.381268e-7,-2.993423e-12,-1.558344e-6
+G3,-2.702875e-10,-6.758773e-16,-5.279435e-11,-1.310875e-13,3.265641e-10
+G4,-3.729381e-9,1.305250e-13,4.356612e-9,-9.994533e-15,5.106614e-9
+G6,1.314416e-18,5.733613e-22,7.165624e-19,3.640661e-5,-3.722198e-18
+G13,-5.827378e-10,-5.419640e-15,-1.028836e-10,-8.036711e-11,9.307610e-11
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 270 K, p = 760 Torr: chemical eigenvalues [1/s]: 5.2869e2, 2.8140e3, 4.6346e4, 1.0561e6, 2.5004e7; lowest relaxation eigenvalue 4.8972e8 1/s (separation 5.106e-2); relaxational projections 5.4272e-11, 9.0401e-8, 3.2368e-5, 1.7916e-5, 5.7634e-8; loss balance deviation 1.93e-5; detailed balance deviation 4.32e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8075e-11 cm3/s, return to the reactant 2.5083e-11 cm3/s
+# product P1: capture (reverse association) 7.6156e-21 cm3/s, return 3.5165e-25 cm3/s
+# product P5: capture (reverse association) 3.7659e-32 cm3/s, return 1.1178e-33 cm3/s
+# product P7: capture (reverse association) 1.0374e-18 cm3/s, return 9.4136e-19 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 1.931e-5; detailed-balance deviation is 4.320e-2; kappa sum-rule deviation is 1.718e-5; well 3 has a significantly negative outgoing rate; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 7.539e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-7.927874442e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-2.857465294e-31 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.910828188e-26 cm3 s-1, tolerance 1.037e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.056236e6,3.662346e4,1.016683e6,3.868690e-4,3.373179e-2,2.804963e3,9.802191e-4,1.247034e2,1.208586e-3,3.103257e-9
+G3,3.129618e2,5.408729e2,2.266320e2,1.235503e-3,1.071366e0,1.614773e-1,3.546838e-7,1.928311e-2,2.685470e-2,-1.400732e-13
+G4,3.236210e3,8.448229e1,2.500340e7,1.573078e-8,7.348959e-5,2.280006e0,2.620103e-4,7.345864e1,3.303557e-6,2.500000e7
+G6,1.128702e-6,4.218261e-4,1.464126e-8,4.634580e4,-7.141670e-6,7.150451e-10,8.420929e-15,1.291988e-11,4.634580e4,-1.867502e-21
+G13,7.551009e-1,2.811102e3,4.951050e-1,-5.488391e-2,2.812706e3,2.689325e-1,2.529186e-6,3.106271e-2,5.403778e-2,-4.869780e-13
+R,1.022546e-11,6.889165e-14,2.610372e-12,8.935013e-22,4.372484e-17,1.299149e-11,8.167690e-18,1.659918e-13,3.678554e-18,-7.927874e-14
+P1,5.955447e-23,2.521779e-24,4.999087e-21,1.753602e-31,6.853369e-27,1.361234e-22,7.615210e-21,2.371292e-21,1.148157e-27,4.662249e-23
+P5,1.958682e-34,3.544346e-36,3.623327e-32,6.957317e-45,2.175967e-39,7.151753e-35,6.130239e-38,3.654094e-32,2.241520e-40,3.667706e-35
+P7,7.307105e-30,1.900017e-26,6.272380e-30,9.604032e-20,1.457120e-29,6.100774e-30,1.142552e-34,8.628290e-31,9.604034e-20,-2.857465e-31
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.72e-5
+W\P,R,P1,P5,P7,escape(G4)
+G2,2.250699e-6,-1.472054e-12,-1.660480e-7,-1.990822e-12,-7.850922e-7
+G3,-1.997448e-10,-4.695467e-16,-3.302049e-11,-1.701674e-13,1.626079e-10
+G4,-2.769988e-9,9.774243e-14,2.974335e-9,-6.019970e-15,2.529527e-9
+G6,2.581603e-18,1.737317e-23,2.637235e-19,3.236764e-5,-4.085945e-19
+G13,-3.687851e-10,-3.522081e-15,-5.877672e-11,-5.472798e-11,4.418652e-11
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 280 K, p = 500 Torr: chemical eigenvalues [1/s]: 7.2293e2, 5.9955e3, 7.9743e4, 1.2918e6, 2.5005e7; lowest relaxation eigenvalue 3.0304e8 1/s (separation 8.251e-2); relaxational projections 2.4810e-10, 5.7827e-7, 9.9892e-5, 7.1262e-5, 3.0727e-7; loss balance deviation 4.11e-6; detailed balance deviation 6.95e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8299e-11 cm3/s, return to the reactant 2.8525e-11 cm3/s
+# product P1: capture (reverse association) 1.1980e-20 cm3/s, return 8.1589e-25 cm3/s
+# product P5: capture (reverse association) 1.6964e-31 cm3/s, return 9.6760e-33 cm3/s
+# product P7: capture (reverse association) 2.0519e-18 cm3/s, return 1.9340e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 4.109e-6; detailed-balance deviation is 6.947e-2; kappa sum-rule deviation is 3.806e-6; well 3 has a significantly negative outgoing rate; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is inf. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 3 is negative (-1.545851864e-21 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-1.183396687e-13 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: independent prompt return 8.158953551e-25 cm3 s-1 differs from the closure value 8.158917446e-25 cm3 s-1 by 3.611e-30 cm3 s-1 (relative 4.425e-6, allowed 8.279e-31). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-2.049640649e-30 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (4.631300608e-26 cm3 s-1, tolerance 2.052e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.292036e6,4.340144e4,1.242475e6,5.862526e-3,1.168082e-1,5.745174e3,3.405197e-3,4.138437e2,4.594186e-3,0.000000e0
+G3,4.400533e2,7.409912e2,2.972565e2,6.332886e-4,2.868364e0,6.361527e-1,1.906120e-6,9.303826e-2,8.342500e-2,1.145969e-12
+G4,4.868991e3,1.151832e2,2.500519e7,-8.263982e-6,3.796615e-4,9.097387e0,8.730537e-4,1.955429e2,1.881137e-5,2.500000e7
+G6,2.221987e-5,2.367231e-4,-7.981776e-6,7.974292e4,-4.742704e-6,-4.945540e-9,6.881332e-13,2.342937e-8,7.974292e4,1.898215e-21
+G13,2.464098e0,5.986184e3,1.905138e0,-2.647697e-2,5.992281e3,1.300084e0,1.506896e-5,1.900081e-1,2.387443e-1,-6.442877e-13
+R,6.808047e-12,7.436390e-14,2.747953e-12,-1.545852e-21,7.280870e-17,9.774077e-12,1.271276e-17,2.619605e-13,6.991438e-18,-1.183397e-13
+P1,9.626611e-23,5.314994e-24,6.290246e-21,5.132665e-30,2.013305e-26,3.032805e-22,1.197917e-20,5.152279e-21,4.266374e-27,1.317640e-22
+P5,1.307778e-33,2.899892e-35,1.574812e-31,1.953406e-41,2.837602e-38,6.985550e-34,5.759167e-37,1.599624e-31,3.384237e-39,4.452822e-34
+P7,2.573772e-29,4.609613e-26,2.685886e-29,1.178655e-19,6.320990e-29,3.305185e-29,8.454418e-34,5.999642e-30,1.178655e-19,-2.049641e-30
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 3.81e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,9.610201e-6,-7.328575e-12,-7.957648e-7,-1.221981e-11,-4.953890e-6
+G3,-1.112303e-9,-3.620045e-15,-2.485595e-10,-1.549208e-14,1.176113e-9
+G4,-1.567359e-8,7.315269e-13,2.211611e-8,-5.742309e-14,2.042061e-8
+G6,-3.479711e-17,-7.966230e-22,-3.293759e-17,9.989236e-5,-3.615389e-19
+G13,-2.590230e-9,-2.753560e-14,-5.226554e-10,-3.430322e-10,4.552279e-10
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 280 K, p = 600 Torr: chemical eigenvalues [1/s]: 7.2295e2, 6.0370e3, 8.9501e4, 1.2956e6, 2.5005e7; lowest relaxation eigenvalue 3.6365e8 1/s (separation 6.876e-2); relaxational projections 1.8890e-10, 4.2230e-7, 9.2025e-5, 5.2454e-5, 2.1499e-7; loss balance deviation 5.27e-6; detailed balance deviation 5.72e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8299e-11 cm3/s, return to the reactant 2.7893e-11 cm3/s
+# product P1: capture (reverse association) 1.1980e-20 cm3/s, return 7.7444e-25 cm3/s
+# product P5: capture (reverse association) 1.6964e-31 cm3/s, return 8.5559e-33 cm3/s
+# product P7: capture (reverse association) 2.0519e-18 cm3/s, return 1.9196e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 5.268e-6; detailed-balance deviation is 5.721e-2; kappa sum-rule deviation is 4.351e-6; well 3 has a significantly negative outgoing rate; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 3.952e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 3 is negative (-1.691161114e-20 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-9.560947067e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: independent prompt return 7.744406632e-25 cm3 s-1 differs from the closure value 7.744444087e-25 cm3 s-1 by 3.746e-30 cm3 s-1 (relative 4.836e-6, allowed 7.864e-31). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: stored rate at flat index 3 is negative (-6.087219404e-30 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P5' are InvalidRegime: stored rate at flat index 3 is negative (-1.816378565e-41 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-1.383555079e-30 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (4.632729456e-26 cm3 s-1, tolerance 2.052e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.295838e6,4.347953e4,1.245555e6,9.427582e-3,1.022088e-1,6.434770e3,3.299094e-3,3.685355e2,4.039953e-3,3.972882e-9
+G3,4.408474e2,7.410371e2,2.965440e2,8.096575e-4,2.888642e0,5.950311e-1,1.721679e-6,7.834841e-2,8.345672e-2,3.646266e-13
+G4,4.882952e3,1.148644e2,2.500520e7,-9.986349e-6,3.126333e-4,8.555630e0,9.344497e-4,1.973828e2,1.625689e-5,2.500000e7
+G6,3.573101e-5,3.026499e-4,-9.621305e-6,8.950070e4,-5.984644e-6,-5.408453e-8,-8.161030e-13,-2.178565e-8,8.950070e4,-1.176893e-19
+G13,2.157116e0,6.028504e3,1.589453e0,-3.341052e-2,6.033689e3,1.083040e0,1.264735e-5,1.476557e-1,2.092438e-1,-7.381131e-13
+R,7.625364e-12,6.955551e-14,2.584244e-12,-1.691161e-20,6.065354e-17,1.040579e-11,1.145367e-17,2.221536e-13,5.690732e-18,-9.560947e-14
+P1,9.326794e-23,4.800675e-24,6.732594e-21,-6.087219e-30,1.689764e-26,2.732430e-22,1.197922e-20,4.767472e-21,3.387434e-27,1.078176e-22
+P5,1.164615e-33,2.441997e-35,1.589630e-31,-1.816379e-41,2.205113e-38,5.924043e-34,5.329033e-37,1.610825e-31,2.581428e-39,3.375341e-34
+P7,2.263295e-29,4.611366e-26,2.321140e-29,1.322892e-19,5.539938e-29,2.690280e-29,6.712675e-34,4.576406e-30,1.322892e-19,-1.383555e-30
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 4.35e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,8.226613e-6,-6.229675e-12,-6.174685e-7,-8.985574e-12,-2.948880e-6
+G3,-8.942083e-10,-2.787935e-15,-1.747783e-10,-2.063065e-13,6.912056e-10
+G4,-1.266307e-8,5.985817e-13,1.676452e-8,-3.876192e-14,1.196391e-8
+G6,1.073860e-16,1.051438e-21,1.805580e-17,9.202547e-5,-5.650766e-17
+G13,-1.855304e-9,-2.044887e-14,-3.474826e-10,-2.607187e-10,2.570396e-10
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 280 K, p = 760 Torr: chemical eigenvalues [1/s]: 7.2297e2, 6.0830e3, 1.0364e5, 1.2999e6, 2.5005e7; lowest relaxation eigenvalue 4.6061e8 1/s (separation 5.429e-2); relaxational projections 1.3416e-10, 2.7896e-7, 8.2410e-5, 3.5366e-5, 1.3556e-7; loss balance deviation 1.89e-5; detailed balance deviation 4.45e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8299e-11 cm3/s, return to the reactant 2.7012e-11 cm3/s
+# product P1: capture (reverse association) 1.1980e-20 cm3/s, return 7.1845e-25 cm3/s
+# product P5: capture (reverse association) 1.6964e-31 cm3/s, return 7.2484e-33 cm3/s
+# product P7: capture (reverse association) 2.0519e-18 cm3/s, return 1.8987e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 1.886e-5; detailed-balance deviation is 4.451e-2; kappa sum-rule deviation is 1.590e-5; well 1 has a significantly negative outgoing rate; well 3 has a significantly negative outgoing rate; maximum cancellation ratio is 3.138e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-7.183687109e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: stored rate at flat index 3 is negative (-9.482618939e-32 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P5' are InvalidRegime: stored rate at flat index 3 is negative (-2.592438964e-43 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-8.356690190e-31 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (4.632273087e-26 cm3 s-1, tolerance 2.052e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.300173e6,4.356431e4,1.248915e6,9.596683e-4,8.546060e-2,7.380105e3,3.119667e-3,3.144077e2,3.386801e-3,-2.118871e-9
+G3,4.417093e2,7.410873e2,2.957781e2,-1.971854e-3,2.911185e0,5.425078e-1,1.497203e-6,6.259357e-2,8.343037e-2,-9.376113e-13
+G4,4.897780e3,1.145307e2,2.500522e7,1.223706e-7,2.439663e-4,7.851283e0,1.012172e-3,1.995009e2,1.196623e-5,2.500000e7
+G6,3.637269e-6,-7.371479e-4,1.187286e-7,1.036447e5,2.051119e-5,6.214849e-10,-1.271357e-14,-3.109658e-10,1.036447e5,6.020901e-21
+G13,1.804559e0,6.075551e3,1.257057e0,1.145094e-1,6.079740e3,8.482360e-1,9.935972e-6,1.055262e-1,1.735868e-1,-8.723155e-13
+R,8.745758e-12,6.341441e-14,2.371430e-12,1.944345e-22,4.750384e-17,1.128672e-11,9.908056e-18,1.778898e-13,4.346072e-18,-7.183687e-14
+P1,8.819659e-23,4.174731e-24,7.292574e-21,-9.482619e-32,1.327508e-26,2.363703e-22,1.197927e-20,4.275941e-21,2.493465e-27,8.199887e-23
+P5,9.935759e-34,1.950922e-35,1.606688e-31,-2.592439e-43,1.575948e-38,4.743685e-34,4.779605e-37,1.623901e-31,1.805379e-39,2.333315e-34
+P7,1.897413e-29,4.609910e-26,1.708500e-29,1.531967e-19,4.595881e-29,2.054595e-29,4.941151e-34,3.200611e-30,1.531967e-19,-8.356690e-31
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.59e-5
+W\P,R,P1,P5,P7,escape(G4)
+G2,6.689603e-6,-4.904474e-12,-4.358986e-7,-5.988890e-12,-1.503270e-6
+G3,-6.673958e-10,-1.967225e-15,-1.103817e-10,-3.380077e-13,3.464816e-10
+G4,-9.514491e-9,4.552412e-13,1.158902e-8,-2.341225e-14,5.986448e-9
+G6,1.106088e-17,1.104226e-22,1.813169e-18,8.240990e-5,-1.205953e-18
+G13,-1.190900e-9,-1.362911e-14,-2.026311e-10,-1.793365e-10,1.229502e-10
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 290 K, p = 500 Torr: chemical eigenvalues [1/s]: 9.8472e2, 1.2224e4, 1.6347e5, 1.5880e6, 2.5008e7; lowest relaxation eigenvalue 2.8572e8 1/s (separation 8.753e-2); relaxational projections 5.7441e-10, 1.6281e-6, 2.3192e-4, 1.3384e-4, 6.9434e-7; loss balance deviation 3.45e-6; detailed balance deviation 7.12e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8517e-11 cm3/s, return to the reactant 3.0150e-11 cm3/s
+# product P1: capture (reverse association) 1.8339e-20 cm3/s, return 1.5671e-24 cm3/s
+# product P5: capture (reverse association) 6.9729e-31 cm3/s, return 5.4370e-32 cm3/s
+# product P7: capture (reverse association) 3.8729e-18 cm3/s, return 3.6961e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 3.450e-6; detailed-balance deviation is 7.118e-2; kappa sum-rule deviation is 2.627e-6; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is inf. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-1.033706056e-13 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P5' are InvalidRegime: stored rate at flat index 3 is negative (-1.462592476e-42 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.061701600e-25 cm3 s-1, tolerance 3.873e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-5.572400738e-30 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.588412e6,5.156749e4,1.522200e6,1.670872e-2,2.727388e-1,1.368461e4,9.699439e-3,9.590387e2,1.189633e-2,0.000000e0
+G3,6.134183e2,1.012520e3,3.894427e2,1.074968e-3,7.230848e0,1.911664e0,7.120559e-6,2.758451e-1,2.400462e-1,2.771419e-12
+G4,7.240377e3,1.563010e2,2.500792e7,-8.455524e-6,1.144341e-3,2.778192e1,2.991409e-3,4.956011e2,6.367763e-5,2.500000e7
+G6,8.089188e-5,4.374339e-4,-8.580193e-6,1.634694e5,-1.041696e-5,1.337022e-8,2.429991e-13,-1.168352e-9,1.634694e5,1.109218e-19
+G13,5.452542e0,1.220082e4,4.476735e0,-4.318384e-2,1.221571e4,3.690934e0,5.205380e-5,5.752387e-1,6.999732e-1,1.909944e-12
+R,5.701861e-12,6.698087e-14,2.429941e-12,1.151063e-21,7.662223e-17,8.366661e-12,1.481897e-17,2.711499e-13,8.128768e-18,-1.033706e-13
+P1,1.346803e-22,8.312375e-24,8.716634e-21,6.969423e-31,3.601209e-26,4.938282e-22,1.833757e-20,8.768348e-21,8.716763e-27,2.157190e-22
+P5,5.814748e-33,1.406096e-34,6.305677e-31,-1.462592e-42,1.737630e-37,3.945426e-33,3.828640e-36,6.429198e-31,2.330840e-38,2.447287e-33
+P7,6.228603e-29,1.056585e-25,6.996755e-29,1.767779e-19,1.825957e-28,1.021396e-28,3.286751e-33,2.012785e-29,1.767781e-19,-5.572401e-30
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.63e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,2.550103e-5,-2.167298e-11,-1.905553e-6,-3.414484e-11,-9.022089e-6
+G3,-3.297213e-9,-1.325927e-14,-7.516308e-10,7.496063e-13,2.358431e-9
+G4,-4.728706e-8,2.961256e-12,7.693882e-8,-2.028702e-13,4.568447e-8
+G6,5.476318e-17,7.766767e-22,3.255223e-17,2.319247e-4,-6.003422e-18
+G13,-7.471924e-9,-9.172930e-14,-1.590308e-9,-1.003805e-9,1.162429e-9
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 290 K, p = 600 Torr: chemical eigenvalues [1/s]: 9.8476e2, 1.2332e4, 1.8423e5, 1.5948e6, 2.5008e7; lowest relaxation eigenvalue 3.4285e8 1/s (separation 7.294e-2); relaxational projections 4.4713e-10, 1.1986e-6, 2.1475e-4, 1.0052e-4, 4.9105e-7; loss balance deviation 7.50e-6; detailed balance deviation 5.86e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8517e-11 cm3/s, return to the reactant 2.9582e-11 cm3/s
+# product P1: capture (reverse association) 1.8339e-20 cm3/s, return 1.4966e-24 cm3/s
+# product P5: capture (reverse association) 6.9729e-31 cm3/s, return 4.8438e-32 cm3/s
+# product P7: capture (reverse association) 3.8729e-18 cm3/s, return 3.6736e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 7.502e-6; detailed-balance deviation is 5.861e-2; kappa sum-rule deviation is 5.724e-6; well 3 has a significantly negative outgoing rate; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 4.763e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 3 is negative (-1.714782970e-22 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-8.427745432e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: independent prompt return 1.496605935e-24 cm3 s-1 differs from the closure value 1.496607587e-24 cm3 s-1 by 1.652e-30 cm3 s-1 (relative 1.104e-6, allowed 1.515e-30). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: stored rate at flat index 3 is negative (-2.249072105e-31 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P5': stored rate at flat index 3 is negative (-4.572299033e-43 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-3.770608409e-30 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.061676555e-25 cm3 s-1, tolerance 3.873e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.595293e6,5.169400e4,1.527325e6,7.073975e-3,2.398869e-1,1.541365e4,9.479222e-3,8.601688e2,1.045660e-2,6.847265e-10
+G3,6.149295e2,1.012634e3,3.881356e2,2.154446e-3,7.296355e0,1.798187e0,6.489063e-6,2.339097e-1,2.401057e-1,1.361399e-12
+G4,7.268739e3,1.556926e2,2.500795e7,1.305264e-6,9.480473e-4,2.631331e1,3.225151e-3,5.016492e2,5.222389e-5,2.500000e7
+G6,3.424761e-5,8.767784e-4,1.331239e-6,1.842298e5,-2.220969e-5,-1.995479e-9,-7.842361e-14,-3.654153e-10,1.842298e5,-3.373872e-20
+G13,4.798629e0,1.231135e4,3.759026e0,-9.207288e-2,1.232408e4,3.102314e0,4.429725e-5,4.532105e-1,6.147397e-1,2.596978e-12
+R,6.422499e-12,6.300291e-14,2.301396e-12,-1.714783e-22,6.440273e-17,8.934797e-12,1.346969e-17,2.320917e-13,6.642109e-18,-8.427745e-14
+P1,1.316259e-22,7.575123e-24,9.397727e-21,-2.249072e-31,3.064594e-26,4.488646e-22,1.833764e-20,8.173221e-21,6.969298e-27,1.785855e-22
+P5,5.215404e-33,1.192313e-34,6.382627e-31,-4.572299e-43,1.369025e-37,3.377102e-33,3.568782e-36,6.488519e-31,1.793613e-38,1.873724e-33
+P7,5.474928e-29,1.056847e-25,5.738144e-29,1.992319e-19,1.603616e-28,8.345942e-29,2.627850e-33,1.548865e-29,1.992320e-19,-3.770608e-30
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 5.72e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,2.204343e-5,-1.863713e-11,-1.494144e-6,-2.513518e-11,-5.429962e-6
+G3,-2.670445e-9,-1.033813e-14,-5.332005e-10,1.203608e-13,1.394933e-9
+G4,-3.855286e-8,2.451510e-12,5.890692e-8,-1.372737e-13,2.704829e-8
+G6,5.791148e-17,4.203489e-22,5.051654e-18,2.147532e-4,-7.684486e-18
+G13,-5.413414e-9,-6.953828e-14,-1.074492e-9,-7.708980e-10,6.609465e-10
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 290 K, p = 760 Torr: chemical eigenvalues [1/s]: 9.8480e2, 1.2454e4, 2.1452e5, 1.6029e6, 2.5008e7; lowest relaxation eigenvalue 4.3427e8 1/s (separation 5.759e-2); relaxational projections 3.2741e-10, 7.9963e-7, 1.9363e-4, 6.9692e-5, 3.1382e-7; loss balance deviation 2.16e-7; detailed balance deviation 4.56e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8517e-11 cm3/s, return to the reactant 2.8783e-11 cm3/s
+# product P1: capture (reverse association) 1.8339e-20 cm3/s, return 1.4001e-24 cm3/s
+# product P5: capture (reverse association) 6.9729e-31 cm3/s, return 4.1428e-32 cm3/s
+# product P7: capture (reverse association) 3.8729e-18 cm3/s, return 3.6409e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 2.163e-7; detailed-balance deviation is 4.560e-2; kappa sum-rule deviation is 2.754e-7; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 4.463e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 3 is negative (-1.041098170e-21 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-6.406446521e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: stored rate at flat index 3 is negative (-6.490389320e-31 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P5': stored rate at flat index 3 is negative (-2.428175763e-44 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-2.288993132e-30 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.061792681e-25 cm3 s-1, tolerance 3.873e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.603356e6,5.183274e4,1.532974e6,1.865903e-6,2.019436e-1,1.780870e4,9.062430e-3,7.403821e2,8.814480e-3,1.141211e-9
+G3,6.165861e2,1.012760e3,3.867232e2,3.866502e-4,7.369865e0,1.651826e0,5.707809e-6,1.884650e-1,2.401634e-1,4.375924e-13
+G4,7.299159e3,1.550531e2,2.500799e7,-2.113932e-7,7.452591e-4,2.437088e1,3.525292e-3,5.086931e2,4.108315e-5,2.500000e7
+G6,8.810746e-9,1.572397e-4,-2.135022e-7,2.145155e5,-4.433740e-7,-1.209922e-8,-2.262993e-13,-1.961662e-11,2.145155e5,2.946361e-21
+G13,4.042271e0,1.243538e4,2.995811e0,-1.837993e-3,1.244573e4,2.457675e0,3.543120e-5,3.296237e-1,5.166394e-1,2.458498e-12
+R,7.420691e-12,5.787284e-14,2.131413e-12,-1.041098e-21,5.102032e-17,9.734088e-12,1.178865e-17,1.881070e-13,5.099190e-18,-6.406447e-14
+P1,1.258414e-22,6.663062e-24,1.027230e-20,-6.490389e-31,2.451221e-26,3.928455e-22,1.833773e-20,7.402156e-21,5.180840e-27,1.378957e-22
+P5,4.489196e-33,9.606504e-35,6.472248e-31,-2.428176e-44,9.957085e-38,2.737093e-33,3.232102e-36,6.558624e-31,1.269533e-38,1.311930e-33
+P7,4.615231e-29,1.057101e-25,4.513970e-29,2.319887e-19,1.347711e-28,6.407234e-29,1.953493e-33,1.096299e-29,2.319888e-19,-2.288993e-30
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.75e-7
+W\P,R,P1,P5,P7,escape(G4)
+G2,1.815481e-5,-1.488222e-11,-1.067924e-6,-1.678647e-11,-2.807192e-6
+G3,-2.012420e-9,-7.409695e-15,-3.404038e-10,-4.317481e-13,7.046326e-10
+G4,-2.930640e-8,1.892946e-12,4.124501e-8,-8.333364e-14,1.371135e-8
+G6,4.190988e-17,4.745134e-22,5.071770e-18,1.936319e-4,-3.680832e-18
+G13,-3.525014e-9,-4.755257e-14,-6.396019e-10,-5.401292e-10,3.189187e-10
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 300 K, p = 500 Torr: chemical eigenvalues [1/s]: 1.3363e3, 2.3694e4, 3.1269e5, 1.9533e6, 2.5013e7; lowest relaxation eigenvalue 2.6999e8 1/s (separation 9.264e-2); relaxational projections 1.2975e-9, 4.2760e-6, 5.0085e-4, 2.4806e-4, 1.5393e-6; loss balance deviation 3.58e-7; detailed balance deviation 7.25e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8729e-11 cm3/s, return to the reactant 3.1609e-11 cm3/s
+# product P1: capture (reverse association) 2.7389e-20 cm3/s, return 2.8874e-24 cm3/s
+# product P5: capture (reverse association) 2.6350e-30 cm3/s, return 2.7223e-31 cm3/s
+# product P7: capture (reverse association) 7.0081e-18 cm3/s, return 6.7550e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 3.582e-7; detailed-balance deviation is 7.248e-2; kappa sum-rule deviation is 2.032e-7; maximum cancellation ratio is 9.992e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-8.875643688e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (2.313186786e-25 cm3 s-1, tolerance 7.008e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-1.425461691e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.954136e6,6.122573e4,1.860659e6,1.263390e-3,5.970737e-1,3.016538e4,2.543544e-2,2.085681e3,2.879669e-2,-4.037728e-10
+G3,8.458021e2,1.380895e3,5.113495e2,2.349451e-4,1.707696e1,5.260181e0,2.426291e-5,7.613528e-1,6.446512e-1,6.488656e-13
+G4,1.060041e4,2.119804e2,2.501207e7,3.111666e-7,3.188455e-3,7.724721e1,9.325277e-3,1.182296e3,1.970445e-4,2.500000e7
+G6,7.694179e-6,1.031328e-4,3.407255e-7,3.126892e5,2.661116e-6,2.714721e-8,2.709157e-13,1.471679e-9,3.126892e5,-2.739478e-20
+G13,1.135995e1,2.364124e4,9.901358e0,8.355633e-3,2.367573e4,9.707037e0,1.647951e-4,1.612372e0,1.908638e0,-3.688083e-13
+R,4.743015e-12,5.990056e-14,2.127557e-12,7.013816e-22,7.981079e-17,7.119221e-12,1.698743e-17,2.773981e-13,9.408119e-18,-8.875644e-14
+P1,1.821298e-22,1.257769e-23,1.169043e-20,3.185448e-31,6.170476e-26,7.735564e-22,2.738624e-20,1.438830e-20,1.713091e-26,3.391667e-22
+P5,2.324868e-32,6.144033e-34,2.307202e-30,2.697687e-42,9.397397e-37,1.966341e-32,2.239756e-35,2.362749e-30,1.420912e-37,1.199698e-32
+P7,1.419870e-28,2.300991e-25,1.701078e-28,2.531154e-19,4.920988e-28,2.949973e-28,1.179591e-32,6.285318e-29,2.531156e-19,-1.425462e-29
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.03e-7
+W\P,R,P1,P5,P7,escape(G4)
+G2,6.236986e-5,-5.887873e-11,-4.278823e-6,-8.955112e-11,-1.591698e-5
+G3,-8.903744e-9,-4.406839e-14,-2.104249e-9,4.427523e-12,4.490077e-9
+G4,-1.289603e-7,1.082194e-11,2.459082e-7,-6.605359e-13,9.870667e-8
+G6,2.371298e-16,3.479086e-21,3.746228e-17,5.008527e-4,-3.219977e-17
+G13,-1.990309e-8,-2.773694e-13,-4.461210e-9,-2.707303e-9,2.771815e-9
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 300 K, p = 600 Torr: chemical eigenvalues [1/s]: 1.3364e3, 2.3959e4, 3.5378e5, 1.9656e6, 2.5013e7; lowest relaxation eigenvalue 3.2398e8 1/s (separation 7.721e-2); relaxational projections 1.0291e-9, 3.1751e-6, 4.6603e-4, 1.9043e-4, 1.1032e-6; loss balance deviation 3.90e-6; detailed balance deviation 5.97e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8729e-11 cm3/s, return to the reactant 3.1105e-11 cm3/s
+# product P1: capture (reverse association) 2.7389e-20 cm3/s, return 2.7729e-24 cm3/s
+# product P5: capture (reverse association) 2.6350e-30 cm3/s, return 2.4435e-31 cm3/s
+# product P7: capture (reverse association) 7.0081e-18 cm3/s, return 6.7217e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 3.901e-6; detailed-balance deviation is 5.966e-2; kappa sum-rule deviation is 2.700e-6; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 5.021e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-7.303714492e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: independent prompt return 2.772935031e-24 cm3 s-1 differs from the closure value 2.772939878e-24 cm3 s-1 by 4.848e-30 cm3 s-1 (relative 1.748e-6, allowed 2.800e-30). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (2.313292850e-25 cm3 s-1, tolerance 7.008e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-9.675897816e-30 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.966457e6,6.142659e4,1.868987e6,9.978241e-3,5.279926e-1,3.415833e4,2.507088e-2,1.884083e3,2.538499e-2,8.075457e-10
+G3,8.485926e2,1.381181e3,5.090457e2,2.436798e-3,1.727180e1,4.974337e0,2.230319e-5,6.504730e-1,6.450273e-1,1.390426e-12
+G4,1.065593e4,2.108692e2,2.501214e7,2.899898e-6,2.659332e-3,7.367320e1,1.012818e-2,1.200544e3,1.634943e-4,2.500000e7
+G6,6.077344e-5,1.073934e-3,3.108394e-6,3.537812e5,-2.989624e-5,1.105282e-9,2.402528e-13,2.534614e-9,3.537812e5,4.951693e-20
+G13,1.005333e1,2.391097e4,8.372378e0,-9.386557e-2,2.394061e4,8.231202e0,1.421279e-4,1.287729e0,1.690944e0,-7.712977e-13
+R,5.371152e-12,5.664296e-14,2.028994e-12,2.898363e-23,6.767655e-17,7.623428e-12,1.557073e-17,2.395856e-13,7.714149e-18,-7.303714e-14
+P1,1.795271e-22,1.156166e-23,1.269697e-20,2.824994e-31,5.321752e-26,7.090441e-22,2.738636e-20,1.350521e-20,1.378545e-26,2.839790e-22
+P5,2.100227e-32,5.249110e-34,2.342813e-30,4.641980e-42,7.505348e-37,1.698306e-32,2.102289e-35,2.390623e-30,1.102683e-37,9.278219e-33
+P7,1.251700e-28,2.302335e-25,1.411402e-28,2.863885e-19,4.359718e-28,2.418818e-28,9.492312e-33,4.877652e-29,2.863887e-19,-9.675898e-30
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.70e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,5.442263e-5,-5.120754e-11,-3.389958e-6,-6.597948e-11,-9.699462e-6
+G3,-7.263436e-9,-3.478637e-14,-1.506950e-9,2.252232e-12,2.674335e-9
+G4,-1.061207e-7,9.061042e-12,1.901803e-7,-4.483655e-13,5.920088e-8
+G6,2.036090e-16,5.821253e-22,1.649501e-17,4.660251e-4,-2.549261e-17
+G13,-1.458816e-8,-2.147973e-13,-3.063056e-9,-2.109915e-9,1.588339e-9
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 300 K, p = 760 Torr: chemical eigenvalues [1/s]: 1.3365e3, 2.4259e4, 4.1409e5, 1.9805e6, 2.5013e7; lowest relaxation eigenvalue 4.1036e8 1/s (separation 6.095e-2); relaxational projections 7.7272e-10, 2.1405e-6, 4.2293e-4, 1.3598e-4, 7.1691e-7; loss balance deviation 5.44e-6; detailed balance deviation 4.64e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8729e-11 cm3/s, return to the reactant 3.0390e-11 cm3/s
+# product P1: capture (reverse association) 2.7389e-20 cm3/s, return 2.6142e-24 cm3/s
+# product P5: capture (reverse association) 2.6350e-30 cm3/s, return 2.1100e-31 cm3/s
+# product P7: capture (reverse association) 7.0081e-18 cm3/s, return 6.6729e-18 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 5.436e-6; detailed-balance deviation is 4.639e-2; kappa sum-rule deviation is 3.541e-6; well 3 has a significantly negative outgoing rate; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 3.041e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-5.618377338e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1': stored rate at flat index 3 is negative (-3.942166701e-33 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7': stored rate at flat index 9 is negative (-5.900599477e-30 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (2.313403399e-25 cm3 s-1, tolerance 7.008e-24): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,1.981306e6,6.164936e4,1.878276e6,1.334879e-4,4.475946e-1,3.974401e4,2.422901e-2,1.636264e3,2.147483e-2,-5.652820e-9
+G3,8.516862e2,1.381499e3,5.065429e2,3.471163e-3,1.749262e1,4.602164e0,1.983828e-5,5.289763e-1,6.453649e-1,1.297731e-12
+G4,1.071614e4,2.096957e2,2.501222e7,1.693453e-6,2.108654e-3,6.885451e1,1.117363e-2,1.222049e3,1.289229e-4,2.500000e7
+G6,8.122989e-7,1.529865e-3,1.809607e-6,4.140889e5,-4.207556e-5,3.146036e-9,-3.391779e-15,3.531652e-10,4.140889e5,-3.209431e-21
+G13,8.529744e0,2.421668e4,6.732328e0,-1.321109e-1,2.424092e4,6.594852e0,1.156800e-4,9.530131e-1,1.434277e0,-2.025920e-12
+R,6.249799e-12,5.240230e-14,1.896154e-12,8.170322e-23,5.422261e-17,8.338716e-12,1.377985e-17,1.964711e-13,5.949848e-18,-5.618377e-14
+P1,1.735056e-22,1.028378e-23,1.400756e-20,-3.942167e-33,4.331459e-26,6.274927e-22,2.738652e-20,1.234508e-20,1.034086e-26,2.225400e-22
+P5,1.824039e-32,4.268568e-34,2.384778e-30,6.491101e-43,5.554557e-37,1.392688e-32,1.921698e-35,2.423973e-30,7.893789e-38,6.580973e-33
+P7,1.058934e-28,2.303540e-25,1.112927e-28,3.352225e-19,3.697964e-28,1.865611e-28,7.120457e-33,3.491769e-29,3.352227e-19,-5.900599e-30
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 3.54e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,4.537597e-5,-4.146690e-11,-2.453070e-6,-4.412871e-11,-5.095062e-6
+G3,-5.525390e-9,-2.532623e-14,-9.734109e-10,3.075762e-13,1.362447e-9
+G4,-8.163324e-8,7.100682e-12,1.348935e-7,-2.734242e-13,3.049797e-8
+G6,1.441987e-16,2.083622e-21,1.883112e-17,4.229262e-4,-1.265061e-17
+G13,-9.638568e-9,-1.508048e-13,-1.861161e-9,-1.505171e-9,7.739682e-10
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 310 K, p = 500 Torr: chemical eigenvalues [1/s]: 1.8069e3, 4.3840e4, 5.6198e5, 2.4038e6, 2.5020e7; lowest relaxation eigenvalue 2.5568e8 1/s (separation 9.786e-2); relaxational projections 2.8305e-9, 1.0526e-5, 1.0121e-3, 4.5125e-4, 3.3546e-6; loss balance deviation 2.34e-6; detailed balance deviation 7.33e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8935e-11 cm3/s, return to the reactant 3.2909e-11 cm3/s
+# product P1: capture (reverse association) 3.9997e-20 cm3/s, return 5.1236e-24 cm3/s
+# product P5: capture (reverse association) 9.2171e-30 cm3/s, return 1.2267e-30 cm3/s
+# product P7: capture (reverse association) 1.2208e-17 cm3/s, return 1.1860e-17 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 2.342e-6; detailed-balance deviation is 7.328e-2; kappa sum-rule deviation is 1.335e-6; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 4.747e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-7.480381839e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: stored rate at flat index 3 is negative (-7.623569443e-32 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (4.812501743e-25 cm3 s-1, tolerance 1.221e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-3.448285527e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,2.405340e6,7.258334e4,2.266483e6,2.301672e-2,1.232071e0,6.199585e4,6.185926e-2,4.276250e3,6.569618e-2,1.811574e-9
+G3,1.153726e3,1.881347e3,6.726717e2,2.807746e-3,3.798926e1,1.336617e1,7.605149e-5,1.966034e0,1.626847e0,-1.606073e-12
+G4,1.528016e4,2.873145e2,2.501843e7,7.185111e-6,8.258147e-3,1.972150e2,2.666933e-2,2.663798e3,5.689854e-4,2.500000e7
+G6,1.739458e-4,1.333407e-3,8.099078e-6,5.619765e5,-4.235628e-5,1.364909e-8,-1.496852e-13,3.521836e-9,5.619765e5,-4.013983e-19
+G13,2.238928e1,4.372421e4,2.069199e1,-1.025077e-1,4.380021e4,2.381713e1,4.818681e-4,4.210281e0,4.885053e0,7.715495e-13
+R,3.921007e-12,5.322592e-14,1.845188e-12,1.152792e-22,8.234493e-17,6.025470e-12,1.917867e-17,2.807413e-13,1.084952e-17,-7.480382e-14
+P1,2.387031e-22,1.846580e-23,1.521100e-20,-7.623569e-32,1.016462e-25,1.169968e-21,3.999212e-20,2.284000e-20,3.249877e-26,5.138518e-22
+P5,8.432020e-32,2.439309e-33,7.763062e-30,9.223952e-42,4.537556e-36,8.750821e-32,1.167033e-34,7.990379e-30,7.754117e-37,5.292667e-32
+P7,3.071346e-28,4.785167e-25,3.932108e-28,3.475767e-19,1.248403e-27,8.018305e-28,3.937163e-32,1.838493e-28,3.475772e-19,-3.448286e-29
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.33e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,1.416455e-4,-1.480094e-10,-9.048704e-6,-2.216952e-10,-2.713594e-5
+G3,-2.207256e-8,-1.339893e-13,-5.481448e-9,1.789342e-11,8.087733e-9
+G4,-3.200330e-7,3.603740e-11,7.264457e-7,-1.996192e-12,2.068591e-7
+G6,7.159050e-16,1.371490e-20,1.123721e-16,1.012141e-3,-7.057704e-17
+G13,-4.927886e-8,-7.659804e-13,-1.160941e-8,-6.773046e-9,6.191108e-9
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 310 K, p = 600 Torr: chemical eigenvalues [1/s]: 1.8071e3, 4.4448e4, 6.3818e5, 2.4255e6, 2.5020e7; lowest relaxation eigenvalue 3.0680e8 1/s (separation 8.155e-2); relaxational projections 2.2764e-9, 7.8863e-6, 9.4613e-4, 3.5417e-4, 2.4419e-6; loss balance deviation 1.41e-5; detailed balance deviation 6.03e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8935e-11 cm3/s, return to the reactant 3.2467e-11 cm3/s
+# product P1: capture (reverse association) 3.9997e-20 cm3/s, return 4.9454e-24 cm3/s
+# product P5: capture (reverse association) 9.2171e-30 cm3/s, return 1.1094e-30 cm3/s
+# product P7: capture (reverse association) 1.2208e-17 cm3/s, return 1.1813e-17 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 1.412e-5; detailed-balance deviation is 6.029e-2; kappa sum-rule deviation is 7.225e-6; well 1 has a significantly negative outgoing rate; well 3 has a significantly negative outgoing rate; maximum cancellation ratio is 2.600e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 3 is negative (-3.784877019e-21 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-6.214849014e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P5' are InvalidRegime: stored rate at flat index 3 is negative (-1.154255592e-41 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (4.813487110e-25 cm3 s-1, tolerance 1.221e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-2.347706669e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,2.427008e6,7.289494e4,2.279666e6,4.804304e-2,1.095632e0,7.055502e4,6.148307e-2,3.890426e3,5.804801e-2,3.623148e-9
+G3,1.158717e3,1.882048e3,6.687794e2,-1.193620e-2,3.852614e1,1.270333e1,7.049501e-5,1.693095e0,1.628143e0,-2.676788e-12
+G4,1.538472e4,2.853767e2,2.501857e7,1.886009e-5,6.939183e-3,1.893733e2,2.918065e-2,2.714645e3,4.740155e-4,2.500000e7
+G6,3.630886e-4,-5.678290e-3,2.119213e-5,6.381841e5,2.589833e-4,-4.522755e-7,2.284957e-12,-4.434093e-9,6.381841e5,-2.166451e-18
+G13,1.992969e1,4.434214e4,1.763095e1,6.268302e-1,4.440784e4,2.037266e1,4.209825e-4,3.407853e0,4.360751e0,-1.407117e-12
+R,4.462774e-12,5.058321e-14,1.771653e-12,-3.784877e-21,7.043606e-17,6.467553e-12,1.771939e-17,2.445946e-13,8.923650e-18,-6.214849e-14
+P1,2.372679e-22,1.711640e-23,1.664332e-20,1.166745e-30,8.880325e-26,1.080947e-21,3.999230e-20,2.157855e-20,2.631984e-26,4.349771e-22
+P5,7.671699e-32,2.100592e-33,7.911240e-30,-1.154256e-41,3.672812e-36,7.624111e-32,1.102578e-34,8.107760e-30,6.068573e-37,4.134637e-32
+P7,2.713964e-28,4.788981e-25,3.275665e-28,3.947364e-19,1.114417e-27,6.594995e-28,3.188598e-32,1.438852e-28,3.947369e-19,-2.347707e-29
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 7.23e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,1.247241e-4,-1.301524e-10,-7.242318e-6,-1.634284e-10,-1.676126e-5
+G3,-1.813274e-8,-1.070840e-13,-3.965044e-9,1.088723e-11,4.852775e-9
+G4,-2.658898e-7,3.050576e-11,5.675001e-7,-1.359073e-12,1.259857e-7
+G6,7.867354e-16,1.024178e-20,2.136408e-16,9.461320e-4,-1.078471e-16
+G13,-3.654884e-8,-6.066254e-13,-8.099531e-9,-5.364208e-9,3.578158e-9
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 310 K, p = 760 Torr: chemical eigenvalues [1/s]: 1.8073e3, 4.5145e4, 7.5066e5, 2.4523e6, 2.5020e7; lowest relaxation eigenvalue 3.8859e8 1/s (separation 6.439e-2); relaxational projections 1.7411e-9, 5.3757e-6, 8.6397e-4, 2.6048e-4, 1.6184e-6; loss balance deviation 4.30e-6; detailed balance deviation 4.69e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.8935e-11 cm3/s, return to the reactant 3.1835e-11 cm3/s
+# product P1: capture (reverse association) 3.9997e-20 cm3/s, return 4.6953e-24 cm3/s
+# product P5: capture (reverse association) 9.2171e-30 cm3/s, return 9.6718e-31 cm3/s
+# product P7: capture (reverse association) 1.2208e-17 cm3/s, return 1.1743e-17 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 4.299e-6; detailed-balance deviation is 4.687e-2; kappa sum-rule deviation is 2.273e-6; well 3 has a significantly negative outgoing rate; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 2.950e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-4.839702263e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1': stored rate at flat index 3 is negative (-9.757002106e-33 cm3 s-1); its sign is unresolved at the capture-scaled tolerance and was not clamped.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (4.813206078e-25 cm3 s-1, tolerance 1.221e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-1.438709081e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,2.453850e6,7.324477e4,2.294556e6,9.954861e-5,9.351891e-1,8.263977e4,6.005292e-2,3.408989e3,4.925245e-2,5.072408e-9
+G3,1.164317e3,1.882841e3,6.645285e2,5.353360e-3,3.914101e1,1.183242e1,6.338790e-5,1.390527e0,1.629415e0,-5.621255e-12
+G4,1.549950e4,2.833200e2,2.501874e7,-1.750362e-6,5.553477e-3,1.785635e2,3.249529e-2,2.775278e3,3.775249e-4,2.500000e7
+G6,7.499035e-7,2.543037e-3,-1.935983e-6,7.506627e5,-8.008823e-5,7.998198e-9,-1.939700e-14,7.503924e-10,7.506627e5,-5.956824e-21
+G13,1.702995e1,4.504982e4,1.431168e1,-1.938540e-1,4.510397e4,1.650584e1,3.484710e-4,2.565759e0,3.733567e0,-5.934428e-12
+R,5.227653e-12,4.711187e-14,1.670348e-12,6.779895e-23,5.706706e-17,7.099668e-12,1.584814e-17,2.028735e-13,6.911601e-18,-4.839702e-14
+P1,2.317640e-22,1.539055e-23,1.853383e-20,-9.757002e-33,7.350776e-26,9.667934e-22,3.999255e-20,1.989888e-20,1.989954e-26,3.457948e-22
+P5,6.722708e-32,1.725141e-33,8.087940e-30,1.983470e-42,2.765294e-36,6.323648e-32,1.016753e-34,8.249944e-30,4.389233e-37,2.971012e-32
+P7,2.302884e-28,4.792724e-25,2.608768e-28,4.643461e-19,9.541383e-28,5.107996e-28,2.410790e-32,1.040682e-28,4.643465e-19,-1.438709e-29
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.27e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,1.052316e-4,-1.068521e-10,-5.305357e-6,-1.094149e-10,-8.959198e-6
+G3,-1.392076e-8,-7.919678e-14,-2.593406e-9,4.691019e-12,2.494836e-9
+G4,-2.070569e-7,2.425125e-11,4.077867e-7,-8.328601e-13,6.616476e-8
+G6,4.620649e-16,8.207207e-21,6.616595e-17,8.639683e-4,-5.189128e-17
+G13,-2.450860e-8,-4.376971e-13,-5.023247e-9,-3.899369e-9,1.762665e-9
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 320 K, p = 500 Torr: chemical eigenvalues [1/s]: 2.4352e3, 7.7698e4, 9.5492e5, 2.9588e6, 2.5031e7; lowest relaxation eigenvalue 2.4261e8 1/s (separation 1.032e-1); relaxational projections 5.9279e-9, 2.4388e-5, 1.9240e-3, 8.0160e-4, 7.1930e-6; loss balance deviation 2.90e-6; detailed balance deviation 7.35e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.9136e-11 cm3/s, return to the reactant 3.4060e-11 cm3/s
+# product P1: capture (reverse association) 5.7226e-20 cm3/s, return 8.7866e-24 cm3/s
+# product P5: capture (reverse association) 3.0032e-29 cm3/s, return 5.0203e-30 cm3/s
+# product P7: capture (reverse association) 2.0543e-17 cm3/s, return 2.0083e-17 cm3/s
+# warning: the largest chemical eigenvalue 2.503092189535909e7 s-1 is 0.103 of the lowest relaxation eigenvalue 2.426136932013706e8 s-1: the chemical eigenstates are not well separated (the method requires |lambda_N| << |lambda_(N+1)|, Miller, Klippenstein 2006). Species are merged only above ChemicalEigenvalueMax = 0.2 (Georgievskii et al. 2013, Sec. IV).
+# warning: CSE numerical diagnostics are InvalidRegime: chemical/relaxation separation is 1.032e-1, above 1e-1; loss-balance deviation is 2.903e-6; detailed-balance deviation is 7.352e-2; kappa sum-rule deviation is 1.848e-6; well 1 has a significantly negative outgoing rate; well 3 has a significantly negative outgoing rate; maximum cancellation ratio is 3.775e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-6.176920973e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (9.599019301e-25 cm3 s-1, tolerance 2.054e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-7.921118024e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,2.961453e6,8.583997e4,2.747727e6,5.948979e-2,2.407377e0,1.195826e5,1.404259e-1,8.300788e3,1.420433e-1,-2.616581e-9
+G3,1.556713e3,2.562841e3,8.858899e2,-3.250938e-3,7.998441e1,3.160022e1,2.209357e-4,4.772100e0,3.879324e0,-3.699866e-12
+G4,2.168086e4,3.889653e2,2.502822e7,2.554115e-5,1.998293e-2,4.657483e2,7.048918e-2,5.686877e3,1.534765e-3,2.500000e7
+G6,5.509814e-4,-1.667827e-3,3.018111e-5,9.549153e5,1.187928e-4,1.905522e-7,9.096688e-13,4.610095e-8,9.549153e5,-6.811970e-19
+G13,4.190933e1,7.745595e4,4.100620e1,2.251682e-1,7.761580e4,5.485721e1,1.310433e-3,1.029955e1,1.177689e1,-1.270804e-12
+R,3.223351e-12,4.702688e-14,1.585774e-12,5.563572e-22,8.421138e-17,5.075793e-12,2.135395e-17,2.812929e-13,1.247621e-17,-6.176921e-14
+P1,3.039153e-22,2.637245e-23,1.924304e-20,2.130135e-31,1.615083e-25,1.714053e-21,5.721734e-20,3.517728e-20,5.969847e-26,7.524558e-22
+P5,2.796010e-31,8.865588e-33,2.415985e-29,1.678573e-40,1.975176e-35,3.513784e-31,5.474350e-34,2.501212e-29,3.826081e-36,2.118561e-31
+P7,6.334703e-28,9.540694e-25,8.635044e-28,4.596493e-19,2.990866e-27,2.063500e-27,1.230096e-31,5.065935e-28,4.596503e-19,-7.921118e-29
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.85e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,3.006482e-4,-3.464617e-10,-1.809283e-5,-5.205214e-10,-4.462145e-5
+G3,-5.057264e-8,-3.753355e-13,-1.334771e-8,6.090620e-11,1.373363e-8
+G4,-7.264874e-7,1.102531e-10,1.994714e-6,-5.632754e-12,4.226921e-7
+G6,2.125465e-15,4.724227e-20,2.576520e-16,1.923969e-3,-1.710568e-16
+G13,-1.140527e-7,-1.941140e-12,-2.817977e-8,-1.577577e-8,1.298658e-8
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 320 K, p = 600 Torr: chemical eigenvalues [1/s]: 2.4355e3, 7.9013e4, 1.0882e6, 2.9960e6, 2.5031e7; lowest relaxation eigenvalue 2.9111e8 1/s (separation 8.598e-2); relaxational projections 4.8090e-9, 1.8442e-5, 1.8065e-3, 6.4291e-4, 5.3273e-6; loss balance deviation 6.45e-8; detailed balance deviation 1.84e-1; precision floor 2.057e-2 1/s
+# reactant R: capture 3.9136e-11 cm3/s, return to the reactant 3.3677e-11 cm3/s
+# product P1: capture (reverse association) 5.7226e-20 cm3/s, return 8.5196e-24 cm3/s
+# product P5: capture (reverse association) 3.0032e-29 cm3/s, return 4.5733e-30 cm3/s
+# product P7: capture (reverse association) 2.0543e-17 cm3/s, return 2.0019e-17 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 6.450e-8; detailed-balance deviation is 1.835e-1; kappa sum-rule deviation is 1.090e-7; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 1.802e16. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 3 is negative (-7.719618767e-22 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-5.183645105e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (9.599855678e-25 cm3 s-1, tolerance 2.054e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-5.408703959e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,2.998660e6,8.631119e4,2.768011e6,1.497855e-5,2.152563e0,1.367302e5,1.407087e-1,7.604891e3,1.257246e-1,-3.924871e-9
+G3,1.565347e3,2.564513e3,8.795998e2,1.728790e-3,8.136254e1,3.017452e1,2.064420e-4,4.143630e0,3.883278e0,-2.581302e-13
+G4,2.187015e4,3.857450e2,2.502852e7,1.218797e-7,1.692551e-2,4.502179e2,7.769974e-2,5.818462e3,1.285182e-3,2.500000e7
+G6,1.318180e-7,8.754004e-4,1.741029e-7,1.088186e6,-1.779253e-6,-2.657372e-7,2.922022e-13,3.553264e-9,1.088186e6,1.516441e-21
+G13,3.752126e1,7.879051e4,3.522228e1,-3.363814e-3,7.892962e4,4.732908e1,1.159131e-3,8.446537e0,1.059383e1,-4.607317e-12
+R,3.686147e-12,4.490140e-14,1.532689e-12,-7.719619e-22,7.265496e-17,5.459153e-12,1.987765e-17,2.471496e-13,1.029041e-17,-5.183645e-14
+P1,3.045601e-22,2.464189e-23,2.121144e-20,6.872129e-32,1.428617e-25,1.595553e-21,5.721761e-20,3.343749e-20,4.862181e-26,6.437248e-22
+P5,2.561848e-31,7.697641e-33,2.471886e-29,1.312716e-41,1.619861e-35,3.087281e-31,5.203601e-34,2.545917e-29,3.017456e-36,1.671659e-31
+P7,5.607539e-28,9.550422e-25,7.230383e-28,5.238611e-19,2.690428e-27,1.701980e-27,1.001859e-31,3.995272e-28,5.238621e-19,-5.408704e-29
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.09e-7
+W\P,R,P1,P5,P7,escape(G4)
+G2,2.670611e-4,-3.079312e-10,-1.462554e-5,-3.837962e-10,-2.795754e-5
+G3,-4.182838e-8,-3.037231e-13,-9.756750e-9,4.000485e-11,8.302506e-9
+G4,-6.096650e-7,9.432141e-11,1.573938e-6,-3.846162e-12,2.619961e-7
+G6,1.873119e-15,4.494426e-20,3.256061e-16,1.806481e-3,-1.476870e-16
+G13,-8.561509e-8,-1.574732e-12,-1.997572e-8,-1.271142e-8,7.575574e-9
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 320 K, p = 760 Torr: chemical eigenvalues [1/s]: 2.4360e3, 8.0537e4, 1.2859e6, 3.0432e6, 2.5032e7; lowest relaxation eigenvalue 3.6871e8 1/s (separation 6.789e-2); relaxational projections 3.7198e-9, 1.2717e-5, 1.6594e-3, 4.8637e-4, 3.6091e-6; loss balance deviation 3.24e-6; detailed balance deviation 4.70e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.9136e-11 cm3/s, return to the reactant 3.3124e-11 cm3/s
+# product P1: capture (reverse association) 5.7226e-20 cm3/s, return 8.1405e-24 cm3/s
+# product P5: capture (reverse association) 3.0032e-29 cm3/s, return 4.0251e-30 cm3/s
+# product P7: capture (reverse association) 2.0543e-17 cm3/s, return 1.9924e-17 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 3.241e-6; detailed-balance deviation is 4.696e-2; kappa sum-rule deviation is 1.999e-6; well 3 has a significantly negative outgoing rate; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is inf. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-4.088610006e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (9.601008802e-25 cm3 s-1, tolerance 2.054e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-3.327876607e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,3.045945e6,8.684699e4,2.791220e6,1.509627e-4,1.850195e0,1.611530e5,1.388713e-1,6.723041e3,1.069638e-1,0.000000e0
+G3,1.575159e3,2.566427e3,8.726968e2,7.716550e-3,8.295807e1,2.828486e1,1.875834e-4,3.438490e0,3.887361e0,-4.130083e-12
+G4,2.208062e4,3.823107e2,2.502887e7,-2.092214e-6,1.368368e-2,4.282273e2,8.734349e-2,5.977236e3,1.027813e-3,2.500000e7
+G6,1.390578e-6,3.932405e-3,-2.421486e-6,1.285932e6,-1.374841e-4,2.129160e-8,5.437848e-13,4.077052e-9,1.285932e6,-4.532157e-20
+G13,3.229669e1,8.033559e4,2.888449e1,-2.606445e-1,8.045117e4,3.877162e1,9.752119e-4,6.467651e0,9.158073e0,-1.316040e-11
+R,4.345246e-12,4.208526e-14,1.457601e-12,6.340824e-23,5.951852e-17,6.011398e-12,1.795779e-17,2.072664e-13,8.000240e-18,-4.088610e-14
+P1,3.006149e-22,2.239041e-23,2.384409e-20,1.274662e-31,1.201948e-25,1.441448e-21,5.721799e-20,3.109038e-20,3.703855e-26,5.189020e-22
+P5,2.264986e-31,6.387392e-33,2.539338e-29,1.498973e-41,1.240390e-35,2.589078e-31,4.838339e-34,2.600736e-29,2.204342e-36,1.216862e-31
+P7,4.771265e-28,9.560470e-25,5.782105e-28,6.191485e-19,2.325811e-27,1.323198e-27,7.631847e-32,2.918665e-28,6.191494e-19,-3.327877e-29
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.00e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,2.279176e-4,-2.562144e-10,-1.084404e-5,-2.571104e-10,-1.522070e-5
+G3,-3.239933e-8,-2.281983e-13,-6.465898e-9,2.138922e-11,4.308538e-9
+G4,-4.808745e-7,7.603181e-11,1.145727e-6,-2.366473e-12,1.406601e-7
+G6,1.365973e-15,2.966795e-20,2.096500e-16,1.659416e-3,-8.923176e-17
+G13,-5.828423e-8,-1.169401e-12,-1.264417e-8,-9.431683e-9,3.776619e-9
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 330 K, p = 500 Torr: chemical eigenvalues [1/s]: 3.2719e3, 1.3231e5, 1.5429e6, 3.6408e6, 2.5048e7; lowest relaxation eigenvalue 2.3066e8 1/s (separation 1.086e-1); relaxational projections 1.1898e-8, 5.3375e-5, 3.4562e-3, 1.3851e-3, 1.5170e-5; loss balance deviation 5.55e-8; detailed balance deviation 5.03e-1; precision floor 2.057e-2 1/s
+# reactant R: capture 3.9332e-11 cm3/s, return to the reactant 3.5073e-11 cm3/s
+# product P1: capture (reverse association) 8.0359e-20 cm3/s, return 1.4608e-23 cm3/s
+# product P5: capture (reverse association) 9.1672e-29 cm3/s, return 1.8809e-29 cm3/s
+# product P7: capture (reverse association) 3.3502e-17 cm3/s, return 3.2914e-17 cm3/s
+# warning: the largest chemical eigenvalue 2.5048042121593345e7 s-1 is 0.109 of the lowest relaxation eigenvalue 2.3066034049874452e8 s-1: the chemical eigenstates are not well separated (the method requires |lambda_N| << |lambda_(N+1)|, Miller, Klippenstein 2006). Species are merged only above ChemicalEigenvalueMax = 0.2 (Georgievskii et al. 2013, Sec. IV).
+# warning: CSE numerical diagnostics are InvalidRegime: chemical/relaxation separation is 1.086e-1, above 1e-1; loss-balance deviation is 5.547e-8; detailed-balance deviation is 5.030e-1; kappa sum-rule deviation is 8.245e-8; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 1.500e16. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-4.985729545e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P1' are InvalidRegime: stored rate at flat index 3 is negative (-1.056106861e-30 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.841961913e-24 cm3 s-1, tolerance 3.350e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-1.734020156e-28 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,3.645392e6,1.011734e5,3.311126e6,2.208639e-5,4.472283e0,2.177727e5,2.992591e-1,1.531461e4,2.923867e-1,-1.187783e-8
+G3,2.077095e3,3.493516e3,1.166667e3,2.251330e-3,1.600539e2,6.997733e1,5.988513e-4,1.093537e1,8.784517e0,3.325189e-12
+G4,3.026978e4,5.254196e2,2.504336e7,-1.537573e-7,4.537923e-2,1.024159e3,1.733137e-1,1.153960e4,3.886327e-3,2.500000e7
+G6,2.299935e-7,1.209365e-3,-9.297021e-8,1.542874e6,-2.136834e-6,6.247977e-7,-9.434062e-12,1.684016e-9,1.542874e6,-4.573280e-22
+G13,7.476781e1,1.318271e5,7.730973e1,-3.189045e-3,1.321491e5,1.192589e2,3.335083e-3,2.372448e1,2.686669e1,-3.047427e-12
+R,2.636632e-12,4.134481e-14,1.351002e-12,6.763764e-22,8.541235e-17,4.258472e-12,2.347690e-17,2.792274e-13,1.431420e-17,-4.985730e-14
+P1,3.766712e-22,3.672568e-23,2.371568e-20,-1.056107e-30,2.482759e-25,2.439447e-21,8.034394e-20,5.270719e-20,1.064713e-25,1.067874e-21
+P5,8.536484e-31,2.969894e-32,6.991713e-29,9.895173e-42,7.818433e-35,1.284696e-30,2.333789e-33,7.286275e-29,1.722186e-35,7.751527e-31
+P7,1.250614e-27,1.830382e-24,1.807631e-27,5.876061e-19,6.796458e-27,5.054053e-27,3.617886e-31,1.321632e-27,5.876079e-19,-1.734020e-28
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 8.25e-8
+W\P,R,P1,P5,P7,escape(G4)
+G2,5.998223e-4,-7.593504e-10,-3.432420e-5,-1.163800e-9,-7.068528e-5
+G3,-1.077334e-7,-9.746172e-13,-3.051142e-8,1.864235e-10,2.189578e-8
+G4,-1.514389e-6,3.121606e-10,5.117450e-6,-1.491729e-11,8.465931e-7
+G6,6.085167e-15,1.676342e-19,1.168101e-15,3.456161e-3,-5.560721e-16
+G13,-2.479531e-7,-4.529078e-12,-6.411416e-8,-3.430837e-8,2.563747e-8
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 330 K, p = 600 Torr: chemical eigenvalues [1/s]: 3.2726e3, 1.3500e5, 1.7639e6, 3.7028e6, 2.5049e7; lowest relaxation eigenvalue 2.7676e8 1/s (separation 9.051e-2); relaxational projections 9.6830e-9, 4.0751e-5, 3.2589e-3, 1.1338e-3, 1.1443e-5; loss balance deviation 1.72e-6; detailed balance deviation 6.13e-1; precision floor 2.057e-2 1/s
+# reactant R: capture 3.9332e-11 cm3/s, return to the reactant 3.4744e-11 cm3/s
+# product P1: capture (reverse association) 8.0359e-20 cm3/s, return 1.4222e-23 cm3/s
+# product P5: capture (reverse association) 9.1672e-29 cm3/s, return 1.7257e-29 cm3/s
+# product P7: capture (reverse association) 3.3502e-17 cm3/s, return 3.2830e-17 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 1.722e-6; detailed-balance deviation is 6.134e-1; kappa sum-rule deviation is 1.259e-6; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 1.830e16. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-4.228867495e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.842261613e-24 cm3 s-1, tolerance 3.350e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-1.187476838e-28 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,3.707503e6,1.018670e5,3.341425e6,1.508285e-4,4.020724e0,2.500791e5,3.022266e-1,1.412730e4,2.591700e-1,1.781675e-9
+G3,2.091529e3,3.497346e3,1.156962e3,7.518260e-3,1.633658e2,6.711370e1,5.638655e-4,9.575754e0,8.795552e0,3.325189e-13
+G4,3.059911e4,5.203299e2,2.504397e7,3.933154e-8,3.876431e-2,9.964904e2,1.924560e-1,1.185754e4,3.271161e-3,2.500000e7
+G6,1.673272e-6,4.086920e-3,1.237652e-7,1.763930e6,-1.541085e-4,5.593621e-8,4.771214e-13,7.541269e-9,1.763930e6,2.069409e-20
+G13,6.732888e1,1.345549e5,6.696978e1,-2.320345e-1,1.348370e5,1.037700e2,2.985247e-3,1.970649e1,2.435434e1,5.470458e-12
+R,3.028533e-12,3.964859e-14,1.314255e-12,6.271268e-23,7.431945e-17,4.587598e-12,2.200859e-17,2.473419e-13,1.183648e-17,-4.228867e-14
+P1,3.804689e-22,3.457926e-23,2.633501e-20,5.467046e-32,2.222361e-25,2.286877e-21,8.034433e-20,5.038416e-20,8.716294e-26,9.229215e-22
+P5,7.875810e-31,2.600470e-32,7.184347e-29,3.873676e-41,6.494585e-35,1.137994e-30,2.230929e-33,7.441508e-29,1.367882e-35,6.177266e-31
+P7,1.108725e-27,1.832682e-24,1.521372e-27,6.719285e-19,6.160971e-27,4.179222e-27,2.961788e-31,1.049734e-27,6.719304e-19,-1.187477e-28
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.26e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,5.373237e-4,-6.818774e-10,-2.801493e-5,-8.580629e-10,-4.494040e-5
+G3,-8.969108e-8,-7.986468e-13,-2.254593e-8,1.273068e-10,1.333411e-8
+G4,-1.284496e-6,2.697881e-10,4.078145e-6,-1.021553e-11,5.349301e-7
+G6,4.924012e-15,1.342297e-19,8.861472e-16,3.258893e-3,-3.811858e-16
+G13,-1.884288e-7,-3.772824e-12,-4.617516e-8,-2.817533e-8,1.510503e-8
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 330 K, p = 760 Torr: chemical eigenvalues [1/s]: 3.2734e3, 1.3816e5, 2.0936e6, 3.7834e6, 2.5050e7; lowest relaxation eigenvalue 3.5052e8 1/s (separation 7.146e-2); relaxational projections 7.5203e-9, 2.8441e-5, 3.0106e-3, 8.8058e-4, 7.9354e-6; loss balance deviation 2.34e-6; detailed balance deviation 4.66e-2; precision floor 2.057e-2 1/s
+# reactant R: capture 3.9332e-11 cm3/s, return to the reactant 3.4267e-11 cm3/s
+# product P1: capture (reverse association) 8.0359e-20 cm3/s, return 1.3667e-23 cm3/s
+# product P5: capture (reverse association) 9.1672e-29 cm3/s, return 1.5330e-29 cm3/s
+# product P7: capture (reverse association) 3.3502e-17 cm3/s, return 3.2704e-17 cm3/s
+# warning: CSE numerical diagnostics are InvalidRegime: loss-balance deviation is 2.340e-6; detailed-balance deviation is 4.663e-2; kappa sum-rule deviation is 1.813e-6; well 3 has a significantly negative outgoing rate; well 4 has a significantly negative outgoing rate; maximum cancellation ratio is 3.342e15. Computed rates are not endorsed without better resolution.
+# warning: CSE return diagnostics for 'R' are InvalidRegime: stored rate at flat index 9 is negative (-3.380990614e-14 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: capture minus the complete-spectrum eventual return is not resolved as positive (1.842548456e-24 cm3 s-1, tolerance 3.350e-23): an unresolved positive magnitude at the capture-scaled tolerance; it was not clamped. The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+# warning: CSE return diagnostics for 'P7' are InvalidRegime: stored rate at flat index 9 is negative (-7.338089801e-29 cm3 s-1). The computed row is not endorsed as a physical rate coefficient; use a better-resolved calculation or direct time integration.
+From\To,G2,G3,G4,G6,G13,R,P1,P5,P7,escape(G4)
+G2,3.788284e6,1.026658e5,3.376546e6,2.004192e-4,3.480044e0,2.964695e5,3.013152e-1,1.259862e4,2.209823e-1,-2.375566e-9
+G3,2.108146e3,3.501788e3,1.146269e3,1.052438e-2,1.672431e2,6.328637e1,5.175346e-4,8.031288e0,8.807387e0,4.322746e-12
+G4,3.097010e4,5.148788e2,2.504469e7,-2.703457e-6,3.167996e-2,9.559381e2,2.183887e-1,1.224569e4,2.630959e-3,2.500000e7
+G6,2.226994e-6,5.725037e-3,-3.252268e-6,2.093550e6,-2.142287e-4,5.794205e-8,6.659908e-13,7.467072e-9,2.093550e6,1.920777e-20
+G13,5.838212e1,1.377484e5,5.551203e1,-3.226418e-1,1.379849e5,8.594096e1,2.551163e-3,1.534106e1,2.126150e1,4.044597e-12
+R,3.591244e-12,3.738262e-14,1.260496e-12,6.479216e-23,6.155061e-17,5.065060e-12,2.007253e-17,2.096562e-13,9.233708e-18,-3.380991e-14
+P1,3.793840e-22,3.173720e-23,2.988353e-20,7.573689e-32,1.899237e-25,2.085704e-21,8.034489e-20,4.721026e-20,6.686601e-26,7.540175e-22
+P5,7.024596e-31,2.180900e-32,7.419524e-29,3.810311e-41,5.056128e-35,9.646063e-31,2.090393e-33,7.634175e-29,1.008823e-35,4.554878e-31
+P7,9.455152e-28,1.835150e-24,1.223521e-27,7.976883e-19,5.378619e-27,3.260235e-27,2.272100e-31,7.741863e-28,7.976902e-19,-7.338090e-29
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.81e-6
+W\P,R,P1,P5,P7,escape(G4)
+G2,4.636527e-4,-5.747892e-10,-2.101862e-5,-5.750134e-10,-2.493085e-5
+G3,-7.007433e-8,-6.096724e-13,-1.514692e-8,7.443308e-11,6.983955e-9
+G4,-1.026958e-6,2.204141e-10,3.007067e-6,-6.312755e-12,2.941857e-7
+G6,3.777706e-15,1.000981e-19,6.253697e-16,3.010626e-3,-2.179442e-16
+G13,-1.302663e-7,-2.889698e-12,-2.982836e-8,-2.137863e-8,7.628038e-9

@@ -48,9 +48,11 @@
 //!                        [EigenSolver InverseIteration | FullDecomposition | Lapack]
 //! --sum-rule-tolerance X relative deviation |lambda_1 - k_uni| / k_uni of the thermal eigenpair above which a
 //!                        warning is printed (default 1.5e-2); the result is kept [SumRuleTolerance X]
+//! --thermal-fates        on (default) or off. Request the separate Boltzmann-source solves for each well
+//!                        in the final steady state [ThermalFates On | Off]. Entrance solves are unchanged.
 //! --tunneling            transmission model of `Tunneling Eckart` blocks: the exact Eckart probability
 //!                        (Miller 1979, eq. 8; `exact-eckart`, default) or the MESS semiclassical model
-//!                        (`mess-eckart`, `tunneling::mess_eckart_tunneling`), to reproduce MESS results
+//!                        (`mess-eckart`, `tunneling::mess_eckart_tunneling`), to reproduce MESS results [EckartModel Exact | Mess]
 //! --csv FILE             write the machine-readable tables (CSV with titled blocks) to FILE, and every quantity
 //!                        group of the report (yields, rate coefficients) to FILE_tables.csv
 //! --integrator           time integration: Rosenbrock method, default rodas4 [Integrator]
@@ -911,12 +913,19 @@ fn run(
             "--chemical-subspace-criterion" => {
                 command_line.chemical_subspace_criterion = Some(chemical_subspace_criterion_from_keyword(&value()?)?)
             }
+            "--thermal-fates" => {
+                command_line.thermal_fates = Some(match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--thermal-fates: expected on or off, got '{other}'")),
+                });
+            }
             "--tunneling" => {
-                settings.eckart_tunneling = match value()?.as_str() {
+                command_line.eckart_model = Some(match value()?.as_str() {
                     "exact-eckart" => EckartTunnelingModel::Exact,
                     "mess-eckart" => EckartTunnelingModel::Mess,
                     other => return Err(format!("--tunneling: unknown model '{other}' (exact-eckart, mess-eckart)")),
-                }
+                });
             }
             other if other.starts_with("--input=") => {
                 if input_path.is_some() {
@@ -933,7 +942,7 @@ fn run(
                     "unknown option '{other}' (--input, --reactant, --method, --barrier-kt, --eigen-solver, --sum-rule-tolerance, \
                      --integrator, --initial, --time-range, --times-per-decade, --integration-tolerance, \
                      --compare-with-cse, --csv, \
-                     --ncore, --condition-result-mib, --tunneling, --collision-integral, --rotor-reduced-moment, \
+                     --ncore, --condition-result-mib, --tunneling, --thermal-fates, --collision-integral, --rotor-reduced-moment, \
                      --chemical-subspace-criterion)"
                 ))
             }
@@ -1020,6 +1029,7 @@ fn run(
         Solution::TimeIntegration(plan) => (None, None, None, Some(plan)),
     };
     // Lennard-Jones collision integral: --collision-integral, otherwise CollisionIntegral in the deck, otherwise Neufeld 1972.
+    settings.eckart_tunneling = merged.eckart_model.unwrap_or_default();
     settings.collision_integral = merged.collision_integral.unwrap_or_default();
     let collision_integral_source = if command_line.collision_integral.is_some() {
         "--collision-integral"
@@ -1190,7 +1200,11 @@ fn run(
                 "STEADY STATE, OLZMANN (final steady state; steady-state family)".to_string(),
                 "J N = R F without an absorbing barrier (Gonzalez-Garcia, Olzmann, PCCP 12, 12290 (2010), eqs. 7, 8)".to_string(),
                 "with the thermal rate coefficients of the lowest eigenpair of the same J (eq. 12)".to_string(),
-                "and the thermal fates of the wells (Boltzmann distribution of one well as source)".to_string(),
+                if th.thermal_fates {
+                    "Additional thermal fates for a Boltzmann distribution in each well".to_string()
+                } else {
+                    "Independent thermal well fates excluded by ThermalFates Off".to_string()
+                },
             ],
             vec![
                 "linear systems: banded Cholesky factorization of the symmetrized J, relative residual <= 1e-8".to_string(),
@@ -1251,6 +1265,9 @@ fn run(
     let collisions = match model.collision_model {
         CollisionModel::ExponentialDown { cutoff_in_mean_down } => format!(
             "exponential down, exactly normalized (Robertson (ed.), CCK 43 (2019), eq. 4.16), transitions up to {cutoff_in_mean_down} <dE_down>"
+        ),
+        CollisionModel::MessExponential { cutoff_in_mean_down } => format!(
+            "MESS exponential, full grain grid, pair-normalized transfer for gaps below {cutoff_in_mean_down} <dE_down>"
         ),
         CollisionModel::Stepladder => "stepladder, step <dE_down>(T) (Olzmann, Gebhardt, Scherzer, IJCK 23, 825 (1991))".to_string(),
     };
@@ -1771,35 +1788,40 @@ fn run(
             write_prefixed_groups_csv(&mut output.tables_body, &temperatures, &pressures, "thermal rate coefficients", &groups).map_err(io)?;
         }
 
-        // Thermal fate of the molecules thermalized in each well, and chemical activation and thermal reaction
-        // separately and together.
-        let mut fates = Vec::new();
-        let mut unavailable = Vec::new();
-        let per_condition = pool.map_conditions(&temperatures, &pressures, |t, p| {
-            run_thermal_well_fates(network, &[t], &[p], model.collision_model)
-        });
-        for outcome in per_condition {
-            match outcome {
-                Ok(mut f) => fates.append(&mut f),
-                Err(e) => {
-                    output.condition_errors.push(e.clone());
-                    writeln!(output.machine, "# thermal fates not available: {e}").map_err(io)?;
-                    unavailable.push(e);
+        // These are extra right-hand sides, one thermalized source
+        // per well. Their solutions do not enter the R-initiated yields
+        // above. Never downgrade a failure in any requested solve.
+        if thermal.thermal_fates {
+            let mut fates = Vec::new();
+            let mut unavailable = Vec::new();
+            let per_condition = pool.map_conditions(&temperatures, &pressures, |t, p| {
+                run_thermal_well_fates(network, &[t], &[p], model.collision_model)
+            });
+            for outcome in per_condition {
+                match outcome {
+                    Ok(mut f) => fates.append(&mut f),
+                    Err(e) => {
+                        output.condition_errors.push(e.clone());
+                        writeln!(output.machine, "# thermal fates not available: {e}").map_err(io)?;
+                        unavailable.push(e);
+                    }
                 }
             }
+            section(
+                report,
+                "THERMAL FATES OF THE WELLS (final steady state with the Boltzmann distribution of one well as the source)",
+                "The probability that a molecule thermalized in a well ends in each exit of the network, k_x^T J^-1 f0_w.",
+            )
+            .map_err(io)?;
+            for e in &unavailable {
+                writeln!(report, "Not available: {e}").map_err(io)?;
+            }
+            let groups = well_fate_groups(network, &temperatures, &pressures, &fates);
+            write_groups(report, &temperatures, &pressures, &groups).map_err(io)?;
+            write_prefixed_groups_csv(&mut output.tables_body, &temperatures, &pressures, "thermal fates", &groups).map_err(io)?;
+        } else {
+            writeln!(output.machine, "# ThermalFates Off: independent thermal well fates were not requested.").map_err(io)?;
         }
-        section(
-            report,
-            "THERMAL FATES OF THE WELLS (final steady state with the Boltzmann distribution of one well as the source)",
-            "The probability that a molecule thermalized in a well ends in each exit of the network, k_x^T J^-1 f0_w.",
-        )
-        .map_err(io)?;
-        for e in &unavailable {
-            writeln!(report, "Not available: {e}").map_err(io)?;
-        }
-        let groups = well_fate_groups(network, &temperatures, &pressures, &fates);
-        write_groups(report, &temperatures, &pressures, &groups).map_err(io)?;
-        write_prefixed_groups_csv(&mut output.tables_body, &temperatures, &pressures, "thermal fates", &groups).map_err(io)?;
     }
 
     // ---- Direct time integration of a prepared experiment (Preparation block).

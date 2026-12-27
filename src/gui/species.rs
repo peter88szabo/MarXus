@@ -120,6 +120,7 @@ pub enum EnergyMode {
 pub enum EnergyRelaxation {
     #[default]
     Exponential,
+    MessExponential,
     Stepladder,
 }
 
@@ -1524,6 +1525,7 @@ impl GlobalDraft {
             "energy_relaxation",
             match self.energy_relaxation {
                 EnergyRelaxation::Exponential => "Exponential",
+                EnergyRelaxation::MessExponential => "MessExponential",
                 EnergyRelaxation::Stepladder => "Stepladder",
             },
         );
@@ -2579,6 +2581,7 @@ fn global_from_model(model: &crate::masterequation::mess_input::MessGlobal) -> G
             .unwrap_or_default(),
         energy_relaxation: match model.energy_relaxation {
             MessEnergyRelaxation::ExponentialDown => EnergyRelaxation::Exponential,
+            MessEnergyRelaxation::MessExponential => EnergyRelaxation::MessExponential,
             MessEnergyRelaxation::Stepladder => EnergyRelaxation::Stepladder,
         },
         factor: optional_number(model.alpha_factor_cm1),
@@ -4164,9 +4167,9 @@ impl SpeciesEditor {
         if relaxation_changed {
             if let Some(header_line) = layout.model_section_line(text, "EnergyRelaxation") {
                 let container = layout
-                    .section_model_block(text, header_line, &["Exponential", "Stepladder"])
+                    .section_model_block(text, header_line, &["Exponential", "MessExponential", "Stepladder"])
                     .ok_or_else(|| {
-                        "EnergyRelaxation must be followed by an Exponential or Stepladder block"
+                        "EnergyRelaxation must be followed by an Exponential, MessExponential or Stepladder block"
                             .to_string()
                     })?;
                 let open = layout.lines[container.start_line];
@@ -4174,6 +4177,9 @@ impl SpeciesEditor {
                 let model_changed = changed_group(&changed, "energy_relaxation");
                 let source_model_matches = match self.global.energy_relaxation {
                     EnergyRelaxation::Exponential => container.kind.as_str() == "Exponential",
+                    EnergyRelaxation::MessExponential => {
+                        container.kind.as_str() == "MessExponential"
+                    }
                     EnergyRelaxation::Stepladder => container.kind.as_str() == "Stepladder",
                 };
                 if model_changed || !source_model_matches {
@@ -4422,6 +4428,7 @@ fn render_relaxation_interior(
     let mut output = String::new();
     let model = match global.energy_relaxation {
         EnergyRelaxation::Exponential => "Exponential",
+        EnergyRelaxation::MessExponential => "MessExponential",
         EnergyRelaxation::Stepladder => "Stepladder",
     };
     push_line(&mut output, indent, model, newline);
@@ -5715,7 +5722,11 @@ mod tests {
             .model_section_line(&deck, "EnergyRelaxation")
             .unwrap();
         let exponential = layout
-            .section_model_block(&deck, relaxation_header, &["Exponential", "Stepladder"])
+            .section_model_block(
+                &deck,
+                relaxation_header,
+                &["Exponential", "MessExponential", "Stepladder"],
+            )
             .unwrap();
         assert_eq!(exponential.kind.as_str(), "Exponential");
         assert_eq!(exponential.parent_start, Some(layout.model.start_line));

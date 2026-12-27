@@ -34,7 +34,7 @@
 //!   dissociation, k_inf in s-1: W(E - E_th) from the density of the well, E_th = E(well) + E_inf,
 //!     which may not lie below the dissociation asymptote.
 //! Without an ILT block, a barrier with a phase-space-theory core (`Core PhaseSpaceTheory`) uses that core
-//! (`barrierless::phasespace`, `TSTLevel` T, E or EJ, default EJ as in MESS): W(E - E_barrier) is the
+//! (`barrierless::phasespace`, `TSTLevel` T, E or EJ, default EJ as in the 2026 MESS source): W(E - E_barrier) is the
 //! core number of states times the electronic degeneracy of the barrier, convolved with its conserved
 //! vibrations (`microcanonical_builder::transition_state_sum_of_states`); for an isotropic -V0/R^n
 //! potential its canonical capture rate is Georgievskii, Klippenstein, J. Chem. Phys. 122, 194103 (2005),
@@ -430,15 +430,17 @@ pub fn chemical_activation_model_from_mess(
         temperature_exponent: global.alpha_power.ok_or("Input deck: missing Exponential Power.")?,
     };
     let collision_model = match global.energy_relaxation {
-        MessEnergyRelaxation::ExponentialDown => {
+        MessEnergyRelaxation::ExponentialDown | MessEnergyRelaxation::MessExponential => {
             let cutoff = global
                 .exponent_cutoff
                 .ok_or("Input deck: missing Exponential ExponentCutoff.")?;
             if !cutoff.is_finite() || cutoff <= 0.0 {
                 return Err("Input deck: Exponential ExponentCutoff must be positive and finite.".into());
             }
-            CollisionModel::ExponentialDown {
-                cutoff_in_mean_down: cutoff,
+            if global.energy_relaxation == MessEnergyRelaxation::MessExponential {
+                CollisionModel::MessExponential { cutoff_in_mean_down: cutoff }
+            } else {
+                CollisionModel::ExponentialDown { cutoff_in_mean_down: cutoff }
             }
         }
         MessEnergyRelaxation::Stepladder => CollisionModel::Stepladder,

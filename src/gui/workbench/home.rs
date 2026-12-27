@@ -67,8 +67,8 @@ impl Workbench {
             card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (case, name) in [
-                        (Example::CaseOne, "Z,Z-allyl + O₂  ·  Case 1"),
-                        (Example::CaseTwo, "Z,Z-allyl + O₂  ·  Case 2"),
+                        (Example::CaseOne, "Z,Z-OH-allyl + O₂  ·  Case 1"),
+                        (Example::CaseTwo, "Z,Z-OH-allyl + O₂  ·  Case 2"),
                         (Example::OriginalAcetyl, "Acetyl + O₂"),
                         (Example::VinylOxygen, "Vinyl + O₂"),
                         (Example::Propargyl, "C₃H₃"),
@@ -82,6 +82,8 @@ impl Workbench {
                     ui.horizontal_wrapped(|ui| {
                         if x.pes_only {
                             theme::badge(ui, "PES only", c.blue);
+                        } else if x.sample.is_some() {
+                            theme::badge(ui, "Ready to run", c.accent);
                         } else {
                             theme::badge(ui, "Original input", c.amber);
                         }
@@ -90,19 +92,20 @@ impl Workbench {
                     });
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add(primary("View full PES")).clicked() {
+                    if let Some(action) = gallery::example_actions(ui, case) {
+                        self.request_open(action);
+                    }
+                    if ui.button("View full PES").clicked() {
                         self.multiwell_examples(case, true);
                     }
-                    if !x.pes_only && ui.button("Open original input").on_hover_text(x.note).clicked() {
-                        self.request_open(PendingOpen::Example(case));
+                    if x.sample.is_some() && ui.button("View results").clicked() {
+                        self.multiwell_examples(case, false);
+                        self.gallery.results(&[case]);
                     }
-                    if let Some(ready) = x.related {
-                        if ui.button("Open run-ready copy").on_hover_text(ready.info().note).clicked() {
-                            self.request_open(PendingOpen::Example(ready));
-                        }
-                        hint(ui, "Run-ready variants omit tunneling.");
-                    } else {
+                    if x.pes_only {
                         hint(ui, "MESS reference with energies and connections only.");
+                    } else if x.sample.is_some() {
+                        hint(ui, "P5 · IEPOX + OH     P7 · hemiacetal + HO₂");
                     }
                 });
                 if let Ok(d) = self.gallery.summary(case) {
@@ -122,7 +125,8 @@ impl Workbench {
                 }
                 ui.separator();
                 hint(ui,"Compare");
-                if ui.button("Capture models").clicked() { self.show_study(Example::PhaseSpace); }
+                if ui.button("Case 1 · B4P5 scan").clicked() { self.show_study(Example::CaseOne); }
+                if ui.button("Case 2 · B4P5 scan").clicked() { self.show_study(Example::CaseTwo); }
                 if ui.button("Barrier sensitivity").clicked() { self.show_study(Example::Branches); }
                 if ui.button("Initial preparation").clicked() { self.show_study(Example::Shock); }
             });

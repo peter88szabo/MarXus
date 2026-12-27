@@ -58,6 +58,30 @@ An energy-independent pseudo-first-order sink is allowed because it acts identic
 
 Closed networks remain valid for operator assembly and conservation tests. Exit reachability is required only for thermal/CSE decay-rate calculations.
 
+## Full-grid MESS exponential transfer
+
+For an explicit comparison with the single-bath MESS exponential model, set the model inside `EnergyRelaxation` to `MessExponential`. The ordinary `Exponential` retains the back-substitution and reservoir validity rules above. Both use the same Lennard-Jones frequency and temperature-dependent transfer parameter. The choice of normalization changes the kinetic model. It must be reported with the result.
+
+The unflagged MESS convention is implemented in `MasterEquation::Well::_set_kernel` in `src/libmess/mess.cc`. Reverse MESS's descending energy order to use the MarXus ascending grain indices. For an upper grain $h$ and lower grain $l$, let $d_{hl}=(h-l)\Delta E$ and $a_{hl}=\exp(-d_{hl}/\alpha)$. Express all three energies in cm⁻¹. Keep only $0<d_{hl}<c\alpha$, where $c$ is the dimensionless cutoff. The bandwidth includes the zero gap, so the largest positive index difference is $\lceil c\alpha/\Delta E\rceil-1$.
+
+For canonical grain weights $F$ at the bath temperature, define
+
+$$
+D_h=1+\sum_{l<h} a_{hl}(1+F_h/F_l),\qquad
+A_{l h}=\frac{a_{hl}}{D_h},\qquad
+A_{h l}=A_{l h}\frac{F_h}{F_l}.
+$$
+
+Each unordered pair shares a denominator. The transition rate from source $j$ to destination $i$ is $\omega A_{ij}$ in s⁻¹. Both equilibrium fluxes are identical by construction. The loss operator for $\dot N=-J N+F_{\rm source}$ has off-diagonal entries $-\omega A_{ij}$ and diagonal entries $\omega\sum_{i\ne j} A_{ij}$. Thus its collision columns sum to zero before any chemical exits or intentional absorbing boundaries. Every bottom grain remains individually reactive in the final steady state.
+
+The dimensionless outward sum for some sources exceeds one. To represent the generator using the existing probability interface, take a single frequency multiplier $s=\max(1,\max_j\sum_{i\ne j} A_{ij})$ for that well. Use $P_{ij}=A_{ij}/s$ off diagonal, set $P_{jj}$ to the remaining probability and assemble at $s\omega$. This cancels $s$ exactly in the generator. Normalize in log space and reject unrepresentable transition rates. The physical collision frequency reported by the model stays at $\omega$. No row-specific rescaling or projection of signed CSE rates is performed.
+
+The Gamma comparisons use `EckartModel Mess` in the MarXus header, together with `TSTLevel E` inside each PST core, matching the original logs. The default transmission choice remains exact Eckart. A command-line setting overrides the deck default and an explicit barrier implementation still takes precedence. The older MESS source defaults to E while the newer one defaults to EJ. MarXus uses one common grain width for the scan, based on the lowest temperature and rounded to whole fine cells. The top uses the highest temperature. MESS can rebuild the grid at each bath. Matching the molecular model therefore does not imply digitwise agreement.
+
+### Independent well sources
+
+For final steady state, `ThermalFates On` is the default. It requests extra solves $J N_w=f_w$ for Boltzmann distributions $f_w$ in individual wells. `ThermalFates Off` or `--thermal-fates off` omits those additional right-hand sides. The entrance distribution, full operator, thermal eigenpair and all requested residual tests are unchanged. In the five-well Case 1 example the G3-only source fails the residual tolerance while all R-initiated product rows agree with the separate control. This setting neither repairs the independent G3 solve nor justifies reporting it.
+
 ## Regression evidence
 
 The Stage-1 tests cover:

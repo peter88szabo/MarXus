@@ -86,6 +86,9 @@ pub struct CsvDocument {
     pub warnings: Vec<String>,
     /// Printed decisions retain the unrounded solver's classification.
     pub agreements: Vec<String>,
+    /// Model-defining provenance only. Omit run paths, timings and
+    /// worker counts so a relocated replay can match its reference.
+    pub(crate) model_settings: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -393,6 +396,18 @@ fn parse_csv_document_with_limits(
     // Metadata is deliberately kept separate from headers and data rows.
     // These records accompany the primary tables in CLI output order.
     for comment in lines.iter().filter_map(|s| s.text.strip_prefix("# ")) {
+        if let Some((key, _)) = comment.split_once(": ") {
+            if matches!(
+                key,
+                "setting.deck-sha256"
+                    | "setting.network-settings"
+                    | "setting.collision-model"
+                    | "setting.cse-merging"
+                    | "setting.solution"
+            ) {
+                document.model_settings.push(comment.to_owned());
+            }
+        }
         if comment.starts_with("warning:") || comment.contains("not available:") {
             document.warnings.push(comment.to_owned());
         } else if comment.starts_with("tolerance ") && comment.contains("agreement time t*") {

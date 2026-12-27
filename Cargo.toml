@@ -11,13 +11,12 @@ default-run = "marxus"
 name = "marxus"
 path = "src/bin/marxus.rs"
 
-[[bin]]
-name = "MarXus"
-path = "src/bin/marxus_compat.rs"
-
-[[bin]]
+# Keep the hard-coded RRKM demonstration available by explicit request.
+# Normal builds and cargo install produce only the Workbench/CLI executable.
+[[example]]
 name = "marxus-legacy-demo"
 path = "src/main.rs"
+test = true
 
 [dependencies]
 rayon = "1"

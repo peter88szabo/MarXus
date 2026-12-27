@@ -1,6 +1,6 @@
 # MarXus Workbench
 
-The native Rust/egui Workbench opens an input, lets you inspect the network and launches the MarXus command line on a copy. Default builds include the `gui` feature. The lowercase and uppercase executable names work alike.
+The native Rust/egui Workbench opens an input, lets you inspect the network and launches the MarXus command line on a copy. Default builds include the `gui` feature. The Workbench and the solver share one executable, `marxus`.
 
 ```sh
 marxus                                     # Start with no open file
@@ -15,14 +15,24 @@ Opening an input in the Workbench never starts a calculation. A build with `--no
 
 Open **Examples** with **Alt+0**, **File → Examples** or **Browse all examples** on Start. The library is built into the application. You can use it offline, including when you start the GUI outside the source directory. Use **Ctrl+F** to search. Plain formulas such as `C2H3` also find C₂H₃. Search accepts well and channel names such as `G13` or `B6P7`.
 
-- **Multiwell** collects 14 complete systems and variants. The first two are the original Z,Z-allyl + O₂ Gamma Case 1 and Case 2. Start also offers direct access to acetyl + O₂, vinyl + O₂ and C₃H₃.
+- **Multiwell** collects ten entries. Start with one of the two complete five-well Z,Z-OH-allyl + O₂ models or explore acetyl + O₂, vinyl + O₂ and C₃H₃.
 - **View full PES** opens the same interactive diagram as **Network & PES**. Clicking the preview does the same. Change examples with the picker above the figure. The initial view shows every channel. Hover over a name, number or bar to follow its connections. To isolate one reaction, choose it under **All channels**. Return with **Show all channels**. For a wide diagram choose **Full size** and scroll horizontally.
 - **PES only** identifies four additional MESS surfaces. They preserve the original well and channel identities, but require additional models for kinetics. The eight-well vinyl + O₂ example has 33 fixed levels and 19 channels. In all diagrams a dashed link represents a connection with no single tight saddle. The legend names dummy exits without placing them on the energy axis.
 
-- **Ready to run** contains 17 complete inputs. **Open editable copy** opens a new document in Network & PES. The copy keeps your output folder and uses the example's calculation settings. Save the copy as a deck or project to keep your edits. Opening a copy follows the usual unsaved-changes prompt.
+- **Ready to run** lists 16 entries with 22 runnable inputs including the Gamma variants. **Load example** opens an editable copy with the example settings and your chosen output folder. **Run example** loads, checks and starts that example. The unsaved-changes prompt still protects the active document. F5 on a single runnable example starts it.
 - **View results** shows the stored calculation in the interactive plot editor. **Compare runs** overlays the two or three members of a study. You can change channels, select pressures, compare energies, add annotations and export the figure or curve CSV. These actions leave your document and run history alone.
-- **Comparisons** groups five studies by the physical input that changes. Select an individual variant by name. Start offers shortcuts to **Capture models**, **Barrier sensitivity** and **Initial preparation**.
-- **Original inputs** contains 15 unmodified example and validation decks. Preview their source and review the note before running. Some lack a solver choice, encounter a reservoir check or illustrate syntax only. **See run-ready version** takes you to the related teaching input.
+- **Comparisons** groups six studies by the physical input that changes. Select an individual variant by name. Start offers shortcuts to both B4P5 scans, **Barrier sensitivity** and **Initial preparation**.
+- **Original inputs** contains 11 original decks for inspection. **Archived comparison** on the acetyl, rotor and wide vinyl scans shows the corresponding MESMER or MESS values and signed deviations. **Run variant…** identifies any related runnable copy before you start it.
+
+### Z,Z-OH-allyl + O₂
+
+Each family occupies one row in the library. **Product yields** opens the five-well steady-state calculation. **CSE rates · diagnostic** gives the signed rate matrix from the same five wells. The two versions preserve the supplied B6P7 endpoints, G4 in Case 1 and G6 in Case 2. **Original MESS input** and **Preview MarXus input** expose both texts. Case 1 uses the April 2026 model at 11.5 kcal/mol above G2. Case 2 uses the November 2025 G13 model at 12.7 kcal/mol above G2.
+
+**View results** and a fresh run both select P5 and P7 at 760 Torr. Case 2 starts on Log Y so the smaller yield remains visible. Click **P5 + P7** to restore the pair. Select the bath above the graph to read both values. **Values at** aligns the numbers across runs. Change the pressure checkboxes or switch to **Pressure** for isotherms. The readout only offers conditions actually shown. Use **Overlay MESS** to add the matching original reference. The original G13 record is one point at 300 K and 760 Torr. Its separate replay covers the full grid.
+
+**Spreadsheet %** under CSE uses direct transitions from R to other molecular species including wells, with the separate escape column omitted. The final steady-state yields include subsequent reactions and normalize after excluding return to R. Projected CSE coefficients fail numerical or physical validity checks in these cases. Inspect the warnings before interpreting the reported values.
+
+**Compare 3 runs** shows the B4P5 scan. The April inputs give three original heights. For Case 2 the additional heights are new sensitivity calculations using the same five wells and fixed Eckart depths. Use the editable copy and **Systems & runs** for another parameter set.
 
 To compare a modification with a stored baseline, open a copy, change a parameter and press F5. In **Results → Plots & export**, choose **Overlay examples…**, select one or more references and choose **Done**. Reference curves carry a **Stored** prefix. The data CSV identifies them by input filename and the label **Stored example**. Check the species identities, units, bath and normalization before comparing. The plotted samples stay on their original grids. Use **Clear** in the overlay menu to remove the references. **This run only** clears them too.
 

@@ -64,6 +64,9 @@ pub enum EckartImplementation {
 pub enum MessEnergyRelaxation {
     #[default]
     ExponentialDown,
+    /// Explicit full-grid MESS normalization. Ordinary Exponential keeps
+    /// MarXus's fixed-frequency recursion and its reservoir validity checks.
+    MessExponential,
     Stepladder,
 }
 
@@ -219,7 +222,8 @@ pub enum MessBarrierCore {
         symmetry_operations: f64,
         potential_prefactor_au: f64,
         potential_power_exponent: f64,
-        /// `TSTLevel` (T, E, EJ, J=0); default EJ, as in MESS.
+        /// `TSTLevel` (T, E, EJ, J=0); default EJ, as in the 2026 MESS source.
+        /// The older Gamma logs specify E, which must be explicit here.
         tst_level: PstTstLevel,
     },
 }
@@ -408,6 +412,7 @@ pub(crate) fn is_block_starter(tok: &str) -> bool {
             // EnergyRelaxation and CollisionFrequency are section headers;
             // their model blocks own the corresponding End.
             | "Exponential"
+            | "MessExponential"
             | "Stepladder"
             | "LennardJones"
             | "TimeEvolution"
@@ -1084,6 +1089,8 @@ pub(crate) fn unit_tag(line: &str) -> Option<&str> {
 ///     AbsorbingBarrierBelowThreshold[kT]  10                 (intermediate steady state)
 ///     EigenSolver                         InverseIteration   (FullDecomposition or Lapack)
 ///     SumRuleTolerance                    1.5e-2             (thermal eigenpair of the final steady state)
+///     ThermalFates                        On                 (additional Boltzmann sources, final steady state only)
+///     EckartModel                         Exact              (Exact or Mess, for barriers without a local selection)
 ///     Integrator                          Rodas4             (time integration: Rodas4, Rodas3, Ros4, Ros3, Ros2)
 ///     InitialState                        Pulse              (time integration: Pulse or Continuous)
 ///     TimeRange[s]                        1e-12  1e2         (time integration: first and last output time)
@@ -1118,6 +1125,21 @@ fn parse_marxus_header(block: &[String]) -> Result<SolutionSettings, String> {
             "AbsorbingBarrierBelowThreshold[kT]" => settings.absorbing_barrier_kt = Some(parse_f64(value)?),
             "EigenSolver" => settings.eigen_solver = Some(eigen_solver_from_keyword(value).map_err(|e| context(&e))?),
             "SumRuleTolerance" => settings.sum_rule_tolerance = Some(parse_f64(value)?),
+            "ThermalFates" => {
+                settings.thermal_fates = Some(match (value, line.split_whitespace().count()) {
+                    ("On", 2) => true,
+                    ("Off", 2) => false,
+                    _ => return Err(context("ThermalFates expects On or Off")),
+                });
+            }
+            "EckartModel" => {
+                use super::chemical_activation_from_mess_input::EckartTunnelingModel;
+                settings.eckart_model = Some(match (value, line.split_whitespace().count()) {
+                    ("Exact", 2) => EckartTunnelingModel::Exact,
+                    ("Mess", 2) => EckartTunnelingModel::Mess,
+                    _ => return Err(context("EckartModel expects Exact or Mess")),
+                });
+            }
             "Integrator" => settings.integrator = Some(integrator_from_keyword(value).map_err(|e| context(&e))?),
             "InitialState" => settings.initial_state = Some(initial_state_from_keyword(value).map_err(|e| context(&e))?),
             "TimeRange[s]" => {
@@ -1149,7 +1171,7 @@ fn parse_marxus_header(block: &[String]) -> Result<SolutionSettings, String> {
                 return Err(context(&format!(
                     "unknown keyword '{key}' (Method, AbsorbingBarrierBelowThreshold[kT], EigenSolver, \
                      SumRuleTolerance, Integrator, InitialState, TimeRange[s], TimesPerDecade, IntegrationTolerance, \
-                     CompareWithCse, NCores, CollisionIntegral, RotorReducedMoment, ChemicalSubspaceCriterion)"
+                     CompareWithCse, NCores, ThermalFates, EckartModel, CollisionIntegral, RotorReducedMoment, ChemicalSubspaceCriterion)"
                 )))
             }
         }
@@ -1456,7 +1478,7 @@ struct EnergyRelaxationBlock {
 }
 
 /// Parse `EnergyRelaxation` as a section header followed by one owned model
-/// block (`Exponential ... End` or `Stepladder ... End`). This deliberately
+/// block (`Exponential`, `MessExponential`, or `Stepladder`, followed by `End`). This deliberately
 /// does not accept bare model tokens elsewhere in the deck.
 fn parse_energy_relaxation_block(
     lines: &[String],
@@ -1469,13 +1491,14 @@ fn parse_energy_relaxation_block(
     let header = lines
         .get(model_start)
         .map(|line| strip_comment(line))
-        .ok_or_else(|| "EnergyRelaxation: missing Exponential or Stepladder model block".to_string())?;
+        .ok_or_else(|| "EnergyRelaxation: missing Exponential, MessExponential or Stepladder model block".to_string())?;
     let model = match first_token(header) {
         Some("Exponential") => MessEnergyRelaxation::ExponentialDown,
+        Some("MessExponential") => MessEnergyRelaxation::MessExponential,
         Some("Stepladder") => MessEnergyRelaxation::Stepladder,
         _ => {
             return Err(format!(
-                "EnergyRelaxation: expected Exponential or Stepladder, got '{header}'"
+                "EnergyRelaxation: expected Exponential or Stepladder or MessExponential, got '{header}'"
             ))
         }
     };
@@ -1729,8 +1752,8 @@ pub fn parse_mess_input(input: &str) -> Result<MessDeck, String> {
             i = next;
             continue;
         }
-        if matches!(first_token(line), Some("Exponential") | Some("Stepladder")) {
-            return Err("Input deck: Exponential/Stepladder is only valid inside EnergyRelaxation".into());
+        if matches!(first_token(line), Some("Exponential") | Some("MessExponential") | Some("Stepladder")) {
+            return Err("Input deck: Exponential/MessExponential/Stepladder is only valid inside EnergyRelaxation".into());
         }
 
         // Model -> CollisionFrequency section header and its single owned LJ block.
@@ -2303,7 +2326,7 @@ End
         let parsed = parse_mess_input(deck).expect("should parse");
         assert_eq!(parsed.barriers.len(), 1);
         assert!(parsed.barriers[0].rrho.geometry_symbols.is_empty());
-        // Without TSTLevel the MESS default EJ applies.
+        // Without TSTLevel the MarXus and 2026 MESS default EJ applies.
         assert!(matches!(
             parsed.barriers[0].core,
             MessBarrierCore::PhaseSpaceTheory { tst_level: PstTstLevel::EJ, .. }
@@ -2403,6 +2426,29 @@ SumRuleTolerance 2e-2\n  AbsorbingBarrierBelowThreshold[kT] 5\nEnd\nModel\nEnd\n
         assert_eq!(parse_mess_input(MARXUS_HEADER_DECK).unwrap().global.solution.rotor_reduced_moment, None);
         let bad = MARXUS_HEADER_DECK.replace("EigenSolver Lapack", "EigenSolver Lapack\n  RotorReducedMoment Smith");
         assert!(parse_mess_input(&bad).unwrap_err().contains("RotorReducedMoment"));
+    }
+
+    /// Transfer, tunneling and source requests are separate physical
+    /// choices. A plain Exponential keeps the historical normalization.
+    /// A misspelling must never silently change the science of the deck.
+    #[test]
+    fn mess_transfer_and_eckart_choices_are_explicit_and_checked() {
+        use super::MessEnergyRelaxation;
+        use super::super::chemical_activation_from_mess_input::EckartTunnelingModel;
+        let base = "TemperatureList[K] 300\nPressureList[torr] 760\nMarXus\n  Method SteadyStateOlzmann\n  ThermalFates Off\n  EckartModel Mess\nEnd\nModel\n  EnergyRelaxation\n    MessExponential\n      Factor[1/cm] 200\n      Power 0.85\n      ExponentCutoff 15\n    End\n  End\nEnd\n";
+        let deck = parse_mess_input(base).unwrap().global;
+        assert_eq!(deck.energy_relaxation, MessEnergyRelaxation::MessExponential);
+        assert_eq!(deck.solution.eckart_model, Some(EckartTunnelingModel::Mess));
+        assert_eq!(deck.solution.thermal_fates, Some(false));
+        let historical = base.replace("MessExponential", "Exponential")
+            .replace("  ThermalFates Off\n  EckartModel Mess\n", "");
+        let old = parse_mess_input(&historical).unwrap().global;
+        assert_eq!(old.energy_relaxation, MessEnergyRelaxation::ExponentialDown);
+        assert_eq!((old.solution.thermal_fates, old.solution.eckart_model), (None, None));
+        for change in ["ThermalFates No", "ThermalFates Off On", "EckartModel Mes", "EckartModel Mess Exact"] {
+            let keyword = if change.starts_with("Thermal") { "ThermalFates Off" } else { "EckartModel Mess" };
+            assert!(parse_mess_input(&base.replace(keyword, change)).is_err(), "{change}");
+        }
     }
 
     #[test]

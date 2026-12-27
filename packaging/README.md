@@ -1,8 +1,8 @@
 # MarXus Linux packaging
 
-The Ubuntu package builds fresh `marxus` and `MarXus` release binaries, then
-installs the command-line program, graphical Workbench launcher, AppStream
-metadata, and the supplied **modern** MarXus icon.
+The Ubuntu package installs one executable, `/usr/bin/marxus`. It opens the
+Workbench by default and runs calculations with `--input`. The **MarXus**
+applications-menu entry launches the same executable.
 
 ## Rebuild and reinstall on this computer
 
@@ -26,10 +26,10 @@ actual system-wide installation. Afterwards, run `marxus` in a terminal or open
 The result is `target/deb/marxus_0.1.0_amd64.deb`. Install it explicitly with:
 
 ```bash
-sudo apt install ./target/deb/marxus_0.1.0_amd64.deb
+sudo apt install --reinstall ./target/deb/marxus_0.1.0_amd64.deb
 ```
 
-To package binaries that have already been built instead of rebuilding them:
+Use the following command to package an existing `target/release/marxus` build.
 
 ```bash
 ./packaging/build-deb.sh --no-build
@@ -49,7 +49,7 @@ sudo apt remove marxus
 
 | Purpose | Path |
 |---|---|
-| Programs | `/usr/bin/marxus`, `/usr/bin/MarXus` |
+| Workbench and CLI | `/usr/bin/marxus` |
 | Applications-menu entry | `/usr/share/applications/marxus.desktop` |
 | Scalable modern icon | `/usr/share/icons/hicolor/scalable/apps/marxus.svg` |
 | Raster modern icons | `/usr/share/icons/hicolor/<size>x<size>/apps/marxus.png` |

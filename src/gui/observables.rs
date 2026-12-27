@@ -21,6 +21,7 @@ pub(super) enum Quantity {
     OverallYield,
     ProductYield,
     Prompt,
+    SpeciesBranch,
     LongTime,
     Direct,
     Through,
@@ -113,6 +114,11 @@ impl Quantity {
                 "Yields · CSE prompt",
                 PERCENT,
                 "Prompt products and stabilization, normalized to capture minus prompt return.",
+            ),
+            SpeciesBranch => (
+                "Direct species branching · spreadsheet",
+                "Direct branching  (%)",
+                "Direct CSE rate divided by the sum to all wells and products. Excludes return and escape. Signed rates require review.",
             ),
             LongTime => (
                 "Yields · CSE long-time total",
@@ -370,6 +376,9 @@ pub(super) type Channels = BTreeMap<String, Vec<Sample>>;
 /// Missing cells are retained to break curve segments at failed conditions.
 pub(super) struct Book {
     pub run: Run,
+    /// Optional exact input and model match for a MESS overlay. In
+    /// particular a familiar filename or product label is insufficient.
+    pub matched: Option<super::examples::Example>,
     pub reactant: Option<String>,
     pub data: BTreeMap<Quantity, Channels>,
     pub warnings: Vec<String>,
@@ -435,6 +444,8 @@ fn grid_column(title: &str, header: &str) -> Option<(Quantity, String)> {
         } else {
             ProductYield
         }
+    } else if phase == "MESS" && starts("Direct species branching") {
+        SpeciesBranch
     } else if starts("Thermal branching") {
         Branch
     } else if starts("Thermal fate of ") {
@@ -566,6 +577,18 @@ fn time_column(title: &str, h: &str) -> Option<(Quantity, String)> {
 }
 
 impl Book {
+    /// Recognize the labeled product pair on a modified copy for the
+    /// selection and numerical readout only. An overlay still requires
+    /// the digest and settings of a complete, verified baseline.
+    pub fn gamma_channels(&self) -> bool {
+        self.matched.is_some()
+            || self.data.values().any(|c| {
+                ["R->P5", "R->P7", "R->escape(G4)"]
+                    .iter()
+                    .all(|l| c.contains_key(*l))
+            })
+    }
+
     /// Parse one completed, contract-checked result set. The production CSV
     /// reader enforces its per-file byte and row limits. File processing
     /// occurs on a worker, with only the compact series returned to the UI.
@@ -606,6 +629,7 @@ impl Book {
         });
         let mut book = Self {
             run,
+            matched: super::examples::Example::matching_gamma(primary, tables),
             reactant,
             data: BTreeMap::new(),
             warnings,
@@ -627,6 +651,7 @@ impl Book {
                 book.grid(table, remaining, true)?;
             }
         }
+        book.species_branching(tables, remaining)?;
         // Use the very same single-channel test as Overview. Keep the
         // original printed values in Tables for independent verification.
         if summary.association_ambiguous {
@@ -643,6 +668,95 @@ impl Book {
             );
         }
         Ok(book)
+    }
+
+    /// Reproduce the branching convention of the Gamma workbooks. Use
+    /// the named incoming pair and both CSE tables of *direct* rates
+    /// (cm³ molecule⁻¹ s⁻¹). Sum transitions into distinct molecular
+    /// species, including stabilized wells. Omit the incoming diagonal
+    /// and the non-species escape sink. Signed projections are retained
+    /// as diagnostics. This is neither a long-time fate nor the solver's
+    /// prompt yield, whose denominator includes escape.
+    ///
+    /// Index by exact T [K] and p [Torr], never by position across tables.
+    /// A missing, nonfinite or repeated term invalidates the denominator
+    /// for that bath. No partial sum or zero imputation is permissible.
+    fn species_branching(
+        &mut self,
+        tables: &CsvDocument,
+        remaining: &mut usize,
+    ) -> Result<(), String> {
+        let Some(source) = self.reactant.as_deref() else {
+            return Ok(());
+        };
+        let Some(rates) = self.data.get(&Quantity::Bimolecular) else {
+            return Ok(());
+        };
+        let mut channels = Vec::new();
+        for group in [
+            "CSE: Bimolecular-to-bimolecular rate coefficients",
+            "CSE: Bimolecular-to-well rate coefficients",
+        ] {
+            let mut matching = tables.tables.iter().filter(|t| t.title.starts_with(group));
+            let (Some(t), None) = (matching.next(), matching.next()) else {
+                return Ok(());
+            };
+            let n = channels.len();
+            for label in t.headers.iter().skip(2) {
+                let Some((from, to)) = label.split_once("->") else {
+                    return Ok(());
+                };
+                if from != source || from == to || to.starts_with("escape(") {
+                    continue;
+                }
+                let Some(rows) = rates.get(label) else {
+                    return Ok(());
+                };
+                if channels.iter().any(|(name, _)| *name == label) {
+                    return Ok(());
+                }
+                channels.push((label, rows));
+            }
+            if channels.len() == n {
+                return Ok(());
+            }
+        }
+        let key = |b: Bath| (b.kelvin.to_bits(), b.torr.to_bits());
+        let mut sums = BTreeMap::new();
+        for (index, (_, rows)) in channels.iter().enumerate() {
+            for s in *rows {
+                let Some(bath) = s.bath else { continue };
+                let (count, sum) = sums.entry(key(bath)).or_insert((0usize, Some(0.0)));
+                *sum = if *count == index {
+                    sum.zip(s.value).map(|(total, v)| total + v)
+                } else {
+                    None
+                };
+                *count += 1;
+            }
+        }
+        let mut branching = Channels::new();
+        for &(name, samples) in &channels {
+            Self::reserve(remaining, samples.len())?;
+            let percentages = samples
+                .iter()
+                .map(|s| {
+                    let value = s
+                        .bath
+                        .and_then(|b| sums.get(&key(b)))
+                        .filter(|(count, _)| *count == channels.len())
+                        .and_then(|(_, sum)| *sum)
+                        .filter(|sum| sum.is_finite() && *sum > 0.)
+                        .zip(s.value)
+                        .map(|(denominator, k)| 100. * (k / denominator))
+                        .filter(|v| v.is_finite());
+                    Sample { value, ..*s }
+                })
+                .collect();
+            branching.insert(name.clone(), percentages);
+        }
+        self.data.insert(Quantity::SpeciesBranch, branching);
+        Ok(())
     }
 
     /// Keep a bounded memory budget over the whole selected set, including
@@ -786,6 +900,28 @@ mod tests {
 
     /// Assert that label, dimensionality and normalization come from the
     /// group title rather than from column position or a value's magnitude.
+    /// Order the well rows differently from the product rows. The
+    /// separate escape column must stay out of the workbook sum, even
+    /// when negative, and a missing well must leave a gap at that bath.
+    #[test]
+    fn direct_species_branching_requires_every_named_rate_at_the_same_bath() {
+        let grid = "# CSE: Bimolecular-to-bimolecular rate coefficients (cm^3/s)\nT[K],P[Torr],R->P7,R->P5,R->escape(G4)\n300,760,1e-14,4e-14,-2e-14\n310,760,1e-14,3e-14,0\n320,760,1e-14,2e-14,4e-14\n\n# CSE: Bimolecular-to-well rate coefficients (cm^3/s)\nT[K],P[Torr],R->G4,R->G2\n320,760,4e-14,3e-14\n310,760,,2e-14\n300,760,3e-14,2e-14\n\n# CSE: Capture, return and net reaction of R (cm^3/s)\nT[K],P[Torr],capture,return,net\n300,760,11e-14,3e-14,8e-14\n";
+        let book = example("# run\nn\n1\n", grid).unwrap();
+        let data = &book.data[&Quantity::SpeciesBranch];
+        assert!(!data.contains_key("R->escape(G4)"));
+        let p5 = &data["R->P5"];
+        assert!((p5[0].value.unwrap() - 40.).abs() < 1e-10);
+        assert!(p5[1].value.is_none());
+        assert!((p5[2].value.unwrap() - 20.).abs() < 1e-10);
+        assert!((data["R->P7"][0].value.unwrap() - 10.).abs() < 1e-10);
+        let partial = grid.replace(
+            "CSE: Bimolecular-to-well",
+            "unavailable: Bimolecular-to-well",
+        );
+        let truncated = example("# run\nn\n1\n", &partial).unwrap();
+        assert!(!truncated.data.contains_key(&Quantity::SpeciesBranch));
+    }
+
     #[test]
     fn yields_capture_and_phenomenological_rates_have_separate_units() {
         let text="# CSE: Rate coefficients from A (1/s)\nT[K],P[Torr],A->P1,A->P2,A loss\n600,76,1e3,2e3,3e3\n800,76,4e3,,4e3\n\n# CSE: Bimolecular-to-bimolecular rate coefficients (chemical activation; G13 eq. 21): k(R -> P) (cm^3/s)\nT[K],P[Torr],R->P1,R->P2\n600,76,1e-12,2e-12\n\n# CSE: Capture, return and net reaction of R (cm^3/s)\nT[K],P[Torr],capture,return,net,return spectral,return abs. deviation,return status (0 Accepted; 1 Invalid; 2 NotEval.)\n600,76,3e-12,2e-12,1e-12,2e-12,0,0\n\n# CSE: Long-time yields, total (% of the eventual net reaction of R)\nT[K],P[Torr],R->P1,R->P2\n600,76,25,75\n";

@@ -1,6 +1,7 @@
 //! Quantitative Results page. A run selection is loaded sequentially on a
 //! worker and replaced atomically. Controls operate on the extracted data,
 //! so changing a plot never issues a command or modifies a saved system.
+mod mess;
 mod samples;
 use super::network::energies;
 use super::*;
@@ -42,6 +43,7 @@ pub(super) struct Charts {
     loading: Option<Task>,
     data: Loaded,
     settings: Option<Options>,
+    mess: mess::Overlay,
     available: BTreeSet<Quantity>,
     expanded: bool,
     energy_view: energies::Comparison,
@@ -51,6 +53,7 @@ impl Charts {
     /// Replace the selected books as one set. Keep a valid observable
     /// when updating a plot, or choose the supplied first observable.
     fn install(&mut self, loaded: Loaded, preferred: Quantity) {
+        self.mess = mess::Overlay::for_books(&loaded.books);
         self.data = loaded;
         self.available = self
             .data
@@ -104,7 +107,28 @@ impl Charts {
             };
             if task.paths == keys {
                 self.last = keys.clone();
-                self.install(loaded, Quantity::LongTime);
+                // Match the opening view of a bundled result when the
+                // solver finishes a fresh run, including edited variants
+                // of the network. A later selection still takes priority.
+                let first = loaded.books.first();
+                let preferred = first
+                    .and_then(|b| b.matched)
+                    .and_then(|x| x.info().sample.map(|s| s.initial))
+                    .or_else(|| {
+                        [
+                            Quantity::OverallYield,
+                            Quantity::ProductYield,
+                            Quantity::LongTime,
+                        ]
+                        .into_iter()
+                        .find(|q| {
+                            first
+                                .and_then(|b| b.data.get(q))
+                                .is_some_and(|c| c.contains_key("R->P5") && c.contains_key("R->P7"))
+                        })
+                    })
+                    .unwrap_or(Quantity::LongTime);
+                self.install(loaded, preferred);
             }
             self.loading = None;
         }
@@ -186,6 +210,17 @@ fn channels(ui: &mut Ui, o: &mut Options) {
     let labels = &o.domain.labels;
     ui.horizontal_wrapped(|ui| {
         ui.strong("Products & channels");
+        if ["R->P5", "R->P7"]
+            .iter()
+            .all(|x| labels.iter().any(|l| l == x))
+            && ui
+                .small_button("P5 + P7")
+                .on_hover_text("Select R → P5 and R → P7 together")
+                .clicked()
+        {
+            o.labels = ["R->P5", "R->P7"].map(str::to_owned).into();
+            o.search.clear();
+        }
         if labels.len() > 1 {
             if ui.small_button("All").clicked() {
                 o.labels = labels.iter().cloned().collect();
@@ -216,7 +251,20 @@ fn channels(ui: &mut Ui, o: &mut Options) {
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for label in labels {
+                // Show the forward products before reverse capture in
+                // a long species matrix. Keep other channels in stable
+                // order even when their checkboxes change.
+                let mut ordered: Vec<_> = labels.iter().collect();
+                if ordered.iter().any(|l| *l == "R->P5") && ordered.iter().any(|l| *l == "R->P7") {
+                    ordered.sort_by_key(|s| match s.as_str() {
+                        "R->P5" => 0,
+                        "R->P7" => 1,
+                        "R->P1" => 2,
+                        s if s.starts_with("R->") => 3,
+                        _ => 4,
+                    });
+                }
+                for label in ordered {
                     if !label.to_lowercase().contains(&query) {
                         continue;
                     }
@@ -450,7 +498,11 @@ fn diagnostics(ui: &mut Ui, loaded: &Loaded) {
         .unwrap();
     ui.horizontal_wrapped(|ui| {
         badge(ui, theme::count(n, "warning"), c.amber);
-        ui.label("Verify the affected runs before reporting values.");
+        if loaded.books.iter().flat_map(|b| &b.warnings).any(|w| w.contains("InvalidRegime")) {
+            ui.colored_label(c.amber, "CSE validity checks failed. Diagnostic values only. Use final steady state for product yields.");
+        } else {
+            ui.label("Verify the affected runs before reporting values.");
+        }
     });
     egui::CollapsingHeader::new(format!("Review diagnostics   ·   {}", first.run.label()))
         .id_salt("plot-diagnostics")
@@ -484,6 +536,7 @@ impl Charts {
         let Some(o) = &mut self.settings else {
             return;
         };
+        self.mess.controls(ui, &mut self.data.books, o.quantity);
         let books = &self.data.books;
         let side_by_side = ui.available_width() >= 956. && !self.expanded;
         let mut pane = |ui: &mut Ui, index: usize| {
@@ -492,6 +545,26 @@ impl Charts {
                     ui.spacing_mut().item_spacing.y = 6.;
                     let compact = ui.available_width() < 440.;
                     ui.strong("Observable");
+                    if self.available.contains(&Quantity::SpeciesBranch)
+                        && books.iter().any(Book::gamma_channels)
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            for (q, title) in [
+                                (Quantity::Bimolecular, "Direct rates"),
+                                (Quantity::SpeciesBranch, "Spreadsheet %"),
+                                (Quantity::LongTime, "Long-time %"),
+                            ] {
+                                if self.available.contains(&q)
+                                    && ui
+                                        .selectable_label(o.quantity == q, title)
+                                        .on_hover_text(q.info().help)
+                                        .clicked()
+                                {
+                                    o.update(books, q);
+                                }
+                            }
+                        });
+                    }
                     ui.horizontal_wrapped(|ui| {
                         let mut q = o.quantity;
                         egui::ComboBox::from_id_salt("quantity")
@@ -572,6 +645,9 @@ impl Charts {
                     });
                 }
             }
+            // Keep the selected bath and both numerical product values
+            // visible before the chart and its possibly long legend.
+            self.mess.values(ui, books, &data, o);
             let mut prepared = None;
             card(ui, |ui| {
                 let plot = match Plot::build(books, &data, o, ui.available_width()) {
@@ -677,6 +753,7 @@ impl Workbench {
                     }) {
                         if ui.button("This run only").clicked() {
                             charts.references.clear();
+                            charts.mess.switch(&mut charts.data.books, false);
                             self.library.checked.clear();
                             self.library.checked.insert(dir.clone());
                         }

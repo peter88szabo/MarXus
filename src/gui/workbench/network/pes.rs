@@ -953,11 +953,13 @@ mod tests {
         use Example::*;
         for (case, wells, pairs, channels, levels) in [
             (CaseOne, 5, 4, 9, 17),
-            (CaseOneIlt, 5, 4, 9, 17),
-            (PhaseSpace, 5, 4, 9, 17),
-            (Inverse, 5, 4, 9, 17),
-            (CaseTwo, 4, 4, 8, 14),
-            (Gamma, 4, 4, 8, 14),
+            (LowOne, 5, 4, 9, 17),
+            (HighOne, 5, 4, 9, 17),
+            (RatesOne, 5, 4, 9, 17),
+            (CaseTwo, 5, 4, 9, 16),
+            (LowTwo, 5, 4, 9, 16),
+            (HighTwo, 5, 4, 9, 16),
+            (RatesTwo, 5, 4, 9, 16),
             (Acetyl, 2, 3, 4, 6),
             (Branches, 1, 3, 3, 7),
             (VinylOxygen, 8, 9, 19, 33),
@@ -990,11 +992,8 @@ mod tests {
                 })
                 .sum();
             assert_eq!(v.fig.cubics_for_test(), links, "{case:?}");
-            if matches!(
-                case,
-                CaseOne | CaseOneIlt | PhaseSpace | Inverse | CaseTwo | Gamma
-            ) {
-                let from = if wells == 5 { "G4" } else { "G6" };
+            if let Some(base) = case.gamma_family() {
+                let from = if base == CaseOne { "G4" } else { "G6" };
                 let idx = d.barriers.iter().position(|b| b.name == "B6P7").unwrap();
                 let path = order(&d, Some(idx), Some("R"));
                 assert_eq!(
@@ -1013,18 +1012,31 @@ mod tests {
                         .value
                 };
                 assert_eq!(energy("R"), 0.);
-                assert!((energy("G2") + 16.3).abs() < 1e-8);
-                if wells == 5 {
-                    for (n, e) in [
-                        ("G3", -14.5),
-                        ("G4", -22.8),
-                        ("G6", -21.4),
-                        ("G13", -18.5),
-                        ("B23", 3.2),
-                        ("P5", -28.8),
-                    ] {
-                        assert!((energy(n) - e).abs() < 1e-8, "{case:?} {n}");
-                    }
+                let expected = if base == CaseOne {
+                    [
+                        ("G2", -16.4),
+                        ("G3", -18.2),
+                        ("G4", -22.9),
+                        ("G6", -21.5),
+                        ("G13", -18.6),
+                        ("P1", -7.1),
+                        ("P5", -28.9),
+                        ("P7", -16.3),
+                    ]
+                } else {
+                    [
+                        ("G2", -16.3),
+                        ("G3", -18.7),
+                        ("G4", -19.4),
+                        ("G6", -19.7),
+                        ("G13", -14.9),
+                        ("P1", -5.4),
+                        ("P5", -27.4),
+                        ("P7", -14.86),
+                    ]
+                };
+                for (n, e) in expected {
+                    assert!((energy(n) - e).abs() < 1e-8, "{case:?} {n}");
                 }
             }
         }

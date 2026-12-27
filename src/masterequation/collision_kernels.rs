@@ -1,7 +1,7 @@
 //! Collisional energy-transfer kernels of the energy-grained master equation.
 //!
-//! Both kernels return transition probabilities per collision, P(t|j) for a collision that takes a
-//! molecule from grain j to grain t, on the grid of one well (grain 0 = well bottom). Both obey
+//! The kernels return transition probabilities per event, P(t|j) for an event that takes a
+//! molecule from grain j to grain t, on the grid of one well (grain 0 = well bottom). All obey
 //! detailed balance exactly, P(t|j) f_j = P(j|t) f_t, where f is the canonical grain Boltzmann weight.
 //! Legacy wrappers use f_i = rho_i exp(-E_i/kT) at grain centers; the `with_log_weights` forms accept
 //! fine-cell sums on the same absolute energy scale:
@@ -14,12 +14,15 @@
 //!   state of MESMER (manual, Sec. 14.2.1). The kernel keeps the normalization of every grain above, and
 //!   their transitions into reservoir grains; it gives no transitions out of reservoir grains (activation
 //!   from the reservoir follows by detailed balance in the operator). Their number is `reservoir_grains`.
+//! - MESS exponential: the default MESS pair normalization, with a continuous-time generator on
+//!   every grain. The event frequency is the collision frequency times a uniformization factor.
 //! - Stepladder: steps of size dE_SL between grains i and i+n, P(i+n|i) = A/(1+A),
 //!   P(i|i+n) = 1 - P(i+n|i), A = f_{i+n}/f_i. At grain centers this is
 //!   (rho_{i+n}/rho_i) exp(-dE_SL/kT) (Olzmann, Gebhardt, Scherzer, Int. J. Chem. Kinet. 23, 825 (1991),
 //!   eqs. 13-18).
 
-/// Transition probabilities per collision on the grid of one well.
+/// Transition probabilities per event on one well. Multiply the
+/// physical collision frequency by `frequency_scale` for assembly.
 #[derive(Debug, Clone)]
 pub struct CollisionKernel {
     /// For each source grain j: (target grain t, P(t|j)) for all t != j with P(t|j) > 0.
@@ -28,6 +31,10 @@ pub struct CollisionKernel {
     pub elastic: Vec<f64>,
     /// Stepladder step in grains (stepladder only, 0 otherwise).
     pub step_grains: usize,
+    /// Multiply the physical collision frequency by this dimensionless
+    /// factor when using the probability matrix. Unity for fixed-frequency
+    /// kernels. See `mess_exponential_kernel` for uniformization.
+    pub frequency_scale: f64,
     /// Exponential down: the grains 0 .. reservoir_grains form the reservoir, because eq. 4.16 cannot be
     /// satisfied at the highest of them; they have no transitions here (and P(j|j) = 0). 0 when eq. 4.16
     /// holds at every grain.
@@ -72,6 +79,9 @@ fn empty_transitions(n: usize) -> Result<Vec<Vec<(usize, f64)>>, String> {
 /// Reject invalid probabilities and non-normalized rows before a kernel reaches operator assembly.
 fn validate_kernel(kernel: CollisionKernel) -> Result<CollisionKernel, String> {
     let n = kernel.elastic.len();
+    if !kernel.frequency_scale.is_finite() || kernel.frequency_scale < 1.0 {
+        return Err("Collision kernel: invalid event frequency multiplier.".into());
+    }
     if kernel.transitions.len() != n || kernel.reservoir_grains > n {
         return Err("Collision kernel: inconsistent internal dimensions.".into());
     }
@@ -108,6 +118,88 @@ fn validate_kernel(kernel: CollisionKernel) -> Result<CollisionKernel, String> {
         }
     }
     Ok(kernel)
+}
+
+/// Full-grid exponential transfer for a single bath, using the default (no
+/// energy-relaxation flags) convention of MESS, Well::_set_kernel. MarXus
+/// numbers grains from low to high energy. For upper grain h, lower grain l,
+/// d = (h-l) dE, and canonical weights F, the two rates in units of the
+/// Lennard-Jones frequency are
+///
+/// ```text
+/// a(l <- h) = exp(-d/alpha) / D_h
+/// a(h <- l) = a(l <- h) F_h/F_l
+/// D_h = 1 + sum_{l<h} exp(-d/alpha) (1 + F_h/F_l).
+/// ```
+///
+/// Only positive gaps strictly below the cutoff are included. Energies,
+/// alpha and dE are in cm^-1. F is computed by the same grain model as
+/// the chemical fluxes. The overall scale of F cancels. Pair normalization
+/// conserves equilibrium flux even when a sparsely populated bottom grain
+/// is reactive. No grains are dropped, grouped or assumed equilibrated.
+///
+/// Because each upper grain provides its own denominator, the sum leaving
+/// a given grain can exceed one. These are continuous-time rates. To keep
+/// the shared probability interface, uniformize with one common factor
+/// s = max(1, max_j sum_{i!=j} a(i <- j)). Use P(i|j)=a(i <- j)/s and
+/// P(j|j)=1-sum_{i!=j}P(i|j). Assembly uses s*omega, giving precisely
+/// omega*a and leaving the physical collision frequency unchanged. Scaling
+/// each source individually would destroy detailed balance.
+pub(super) fn mess_exponential_kernel(
+    log_weight: &[f64],
+    grain_width: f64,
+    mean_down_cm1: f64,
+    band: usize,
+) -> Result<CollisionKernel, String> {
+    let n = log_weight.len();
+    let step = grain_width / mean_down_cm1;
+    if n == 0 || log_weight.iter().any(|w| !w.is_finite())
+        || !grain_width.is_finite() || grain_width <= 0.0
+        || !mean_down_cm1.is_finite() || mean_down_cm1 <= 0.0
+        || !step.is_finite() || step <= 0.0
+    {
+        return Err("MESS exponential kernel: invalid thermal weights, grain spacing or energy-transfer scale.".into());
+    }
+    let band = band.min(n - 1);
+    check_kernel_budget(n, band)?;
+    let mut transitions = empty_transitions(n)?;
+    for h in 1..n {
+        let low = h.saturating_sub(band);
+        // Work in logarithms. A large density ratio near the well bottom
+        // can overflow even though both final coefficients are bounded.
+        let pair = |l: usize| {
+            let down = -((h - l) as f64) * step;
+            (down, down + (log_weight[h] - log_weight[l]))
+        };
+        let offset = (low..h).map(|l| pair(l).1).fold(0.0, f64::max);
+        let mut sum = (-offset).exp();
+        for l in low..h {
+            let (down, up) = pair(l);
+            sum += (down - offset).exp() + (up - offset).exp();
+        }
+        if !sum.is_finite() || sum <= 0.0 {
+            return Err(format!("MESS exponential kernel: invalid normalization at grain {h}."));
+        }
+        for l in low..h {
+            let (down, up) = pair(l);
+            let d = (down - offset).exp() / sum;
+            let u = (up - offset).exp() / sum;
+            if d <= 0.0 || u <= 0.0 || !d.is_finite() || !u.is_finite() {
+                return Err(format!("MESS exponential kernel: unrepresentable transition between grains {l} and {h}."));
+            }
+            transitions[h].push((l, d));
+            transitions[l].push((h, u));
+        }
+    }
+    let mut elastic: Vec<f64> = transitions.iter().map(|row| row.iter().map(|&(_, a)| a).sum()).collect();
+    let frequency_scale = elastic.iter().copied().fold(1.0, f64::max);
+    for (row, loss) in transitions.iter_mut().zip(&mut elastic) {
+        for (_, probability) in row {
+            *probability /= frequency_scale;
+        }
+        *loss = (frequency_scale - *loss) / frequency_scale;
+    }
+    validate_kernel(CollisionKernel { transitions, elastic, step_grains: 0, reservoir_grains: 0, frequency_scale })
 }
 
 /// Exponential-down kernel using legacy grain-center Boltzmann weights.
@@ -179,7 +271,7 @@ pub fn exponential_down_kernel_with_log_weights(
             n - 1
         ));
     }
-    validate_kernel(CollisionKernel { transitions, elastic, step_grains: 0, reservoir_grains })
+    validate_kernel(CollisionKernel { transitions, elastic, step_grains: 0, reservoir_grains, frequency_scale: 1.0 })
 }
 
 /// Back substitution of the normalization conditions (Robertson 2019, eq. 4.16) from the top grain down.
@@ -382,6 +474,7 @@ pub fn stepladder_kernel_with_log_weights(
         transitions,
         elastic,
         step_grains: step,
+        frequency_scale: 1.0,
         reservoir_grains: 0,
     })
 }
@@ -437,6 +530,47 @@ mod tests {
                     "log detailed balance violated for {j}->{t}: {lhs} vs {rhs}"
                 );
             }
+        }
+    }
+
+    /// With exp(-dE/alpha) = 1/2 and F = (1,16,64), the two
+    /// upper-grain denominators are 19/2 and 79/4. The total upward
+    /// rate out of the bottom exceeds the collision frequency. A
+    /// per-row normalization would fail this independent analytic test.
+    #[test]
+    fn mess_transfer_recovers_pair_rates_and_is_invariant_to_a_log_offset() {
+        let f = [1_f64, 16., 64.];
+        let step = 10. / std::f64::consts::LN_2;
+        for offset in [0., 1200., -1200.] {
+            let weights = f.map(|v| v.ln() + offset);
+            let k = mess_exponential_kernel(&weights, 10., step, usize::MAX).unwrap();
+            assert_eq!(k.reservoir_grains, 0);
+            assert!((k.frequency_scale - 16. / 19. - 64. / 79.).abs() < 1e-12);
+            for (to, from, expected) in [(0, 1, 1. / 19.), (1, 0, 16. / 19.),
+                (0, 2, 1. / 79.), (2, 0, 64. / 79.), (1, 2, 2. / 79.), (2, 1, 8. / 79.)] {
+                assert!((probability(&k, to, from) * k.frequency_scale - expected).abs() < 1e-12);
+            }
+            assert_detailed_balance(&k, &f);
+            assert_log_detailed_balance(&k, &weights, 0);
+        }
+        let one = mess_exponential_kernel(&[0.], 10., step, 0).unwrap();
+        assert_eq!(one.elastic, [1.]);
+        let short = mess_exponential_kernel(&f.map(f64::ln), 10., step, 1).unwrap();
+        assert_eq!(probability(&short, 2, 0), 0.);
+        assert!((probability(&short, 2, 1) * short.frequency_scale - 4. / 7.).abs() < 1e-14);
+    }
+
+    /// Avoid silent loss of the reverse rate at the floating point limit.
+    /// A large common energy zero is fine but an unrepresentable physical
+    /// rate, an empty density, or a nonphysical width is an error.
+    #[test]
+    fn mess_transfer_rejects_nonfinite_inputs_and_underflow() {
+        for weights in [&[][..], &[f64::INFINITY], &[f64::NAN], &[0., 1000.], &[1000., 0.]] {
+            assert!(mess_exponential_kernel(weights, 10., 200., 1).is_err());
+        }
+        for width in [-1., 0., f64::NAN, f64::INFINITY] {
+            assert!(mess_exponential_kernel(&[0., 2.], width, 200., 1).is_err());
+            assert!(mess_exponential_kernel(&[0., 2.], 10., width, 1).is_err());
         }
     }
 

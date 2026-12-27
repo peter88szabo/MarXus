@@ -23,6 +23,7 @@
 //! - G13: Y. Georgievskii, J. A. Miller, M. P. Burke, S. J. Klippenstein, J. Phys. Chem. A 117, 12146 (2013).
 
 use super::chemical_activation_eigen::{EigenSolver, DEFAULT_SUM_RULE_TOLERANCE};
+use super::chemical_activation_from_mess_input::EckartTunnelingModel;
 use super::chemically_significant_eigenvalues::ChemicalSubspaceCriterion;
 use super::collisional_relaxation::CollisionIntegral;
 use crate::rrkm::internal_rotor::ReducedMomentModel;
@@ -66,6 +67,13 @@ pub struct SolutionSettings {
     /// `SumRuleTolerance` (`--sum-rule-tolerance`): relative deviation |lambda_1 - k_uni| / k_uni above which
     /// a warning is given (SteadyStateOlzmann).
     pub sum_rule_tolerance: Option<f64>,
+    /// Request the extra independent Boltzmann-source solve for every well
+    /// in a final steady-state report. Defaults to true. This never changes
+    /// the specified entrance, the operator, or the solve tolerance.
+    pub thermal_fates: Option<bool>,
+    /// Default transmission for Eckart blocks without a local override.
+    /// The CLI overrides the deck header, then each barrier has final say.
+    pub eckart_model: Option<EckartTunnelingModel>,
     /// `Integrator` (`--integrator`): Rosenbrock method of the time integration.
     pub integrator: Option<RosenbrockMethod>,
     /// `InitialState` (`--initial`): a pulse of the source or continuous formation.
@@ -100,6 +108,8 @@ pub struct SolutionSettings {
 pub struct ThermalEigenSettings {
     pub eigen_solver: EigenSolver,
     pub sum_rule_tolerance: f64,
+    /// Also report independent fates for thermal populations of each well.
+    pub thermal_fates: bool,
 }
 
 /// The resolved settings of a time integration.
@@ -262,6 +272,8 @@ impl SolutionSettings {
             absorbing_barrier_kt: other.absorbing_barrier_kt.or(self.absorbing_barrier_kt),
             eigen_solver: other.eigen_solver.or(self.eigen_solver),
             sum_rule_tolerance: other.sum_rule_tolerance.or(self.sum_rule_tolerance),
+            thermal_fates: other.thermal_fates.or(self.thermal_fates),
+            eckart_model: other.eckart_model.or(self.eckart_model),
             integrator: other.integrator.or(self.integrator),
             initial_state: other.initial_state.or(self.initial_state),
             time_range_s: other.time_range_s.or(self.time_range_s),
@@ -351,6 +363,7 @@ impl SolutionSettings {
             !cse && self.chemical_subspace_criterion.is_some(),
             "CSE",
         );
+        note("ThermalFates (--thermal-fates)", !olzmann && self.thermal_fates.is_some(), "SteadyStateOlzmann");
         note(
             SUM_RULE_TOLERANCE,
             !olzmann && self.sum_rule_tolerance.is_some(),
@@ -371,6 +384,7 @@ impl SolutionSettings {
             SolutionMethod::SteadyStateOlzmann => {
                 Solution::SteadyStateOlzmann(ThermalEigenSettings {
                     eigen_solver: self.eigen_solver.unwrap_or_default(),
+                    thermal_fates: self.thermal_fates.unwrap_or(true),
                     sum_rule_tolerance: self
                         .sum_rule_tolerance
                         .unwrap_or(DEFAULT_SUM_RULE_TOLERANCE),
@@ -507,6 +521,7 @@ mod tests {
             Solution::SteadyStateOlzmann(ThermalEigenSettings {
                 eigen_solver: EigenSolver::InverseIteration,
                 sum_rule_tolerance: DEFAULT_SUM_RULE_TOLERANCE,
+                thermal_fates: true,
             })
         );
         assert_eq!(
@@ -625,6 +640,35 @@ mod tests {
         }
         let zero = SolutionSettings { cores: Some(0), ..with(SolutionMethod::SteadyStateOlzmann) };
         assert!(zero.resolve().unwrap_err().contains("NCores"));
+    }
+
+    /// Auxiliary thermal-source solves remain enabled unless explicitly
+    /// omitted. CLI overrides are applied per setting without changing the
+    /// independent Eckart transmission choice or the physical entrance.
+    #[test]
+    fn thermal_sources_and_eckart_overrides_have_independent_defaults() {
+        let defaults = with(SolutionMethod::SteadyStateOlzmann);
+        let fates = |s: &SolutionSettings| match s.resolve().unwrap().solution {
+            Solution::SteadyStateOlzmann(th) => th.thermal_fates,
+            _ => panic!("expected final steady state"),
+        };
+        assert!(fates(&defaults));
+        let deck = SolutionSettings {
+            thermal_fates: Some(false),
+            eckart_model: Some(EckartTunnelingModel::Mess),
+            ..defaults
+        };
+        assert!(!fates(&deck));
+        let command = SolutionSettings { thermal_fates: Some(true), ..Default::default() };
+        let merged = deck.overridden_by(&command);
+        assert!(fates(&merged));
+        assert_eq!(merged.eckart_model, Some(EckartTunnelingModel::Mess));
+        let command = SolutionSettings { eckart_model: Some(EckartTunnelingModel::Exact), ..Default::default() };
+        let merged = deck.overridden_by(&command);
+        assert!(!fates(&merged));
+        assert_eq!(merged.eckart_model, Some(EckartTunnelingModel::Exact));
+        let cse = SolutionSettings { method: Some(SolutionMethod::ChemicallySignificantEigenvalues), ..deck };
+        assert!(cse.resolve().unwrap().unused_settings.iter().any(|note| note.contains("ThermalFates")));
     }
 
     #[test]

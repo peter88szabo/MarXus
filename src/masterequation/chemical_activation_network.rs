@@ -603,6 +603,9 @@ pub enum CollisionModel {
     /// Exponential down with exact normalization (R19 eq. 4.16); transitions up to
     /// `cutoff_in_mean_down` x <dE_down> are kept (beyond, exp(-cutoff) is neglected).
     ExponentialDown { cutoff_in_mean_down: f64 },
+    /// MESS default pair-normalized exponential transfer on the full grid.
+    /// The cutoff (in units of the transfer scale) excludes its endpoint.
+    MessExponential { cutoff_in_mean_down: f64 },
     /// Olzmann stepladder (O91 eqs. 13-18) with step size dE_SL = <dE_down>(T): the step
     /// "represents the average amount of energy transferred in down collisions" (GO10, text before eq. 16;
     /// eq. 16 relates it to the average over up and down collisions, <dE> = dE_SL tanh(dE_SL/(2 F_E kT))).

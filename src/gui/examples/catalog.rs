@@ -153,18 +153,38 @@ catalog! {
             "workbench/", "acetyl", Yield,
             "Follow acetyl + O₂ capture by inverse Laplace transform (ILT), isomerization and stabilization in He. Compare Int1 and Int2 at seven pressures.",
             "At 298 K and 200.72 Torr, about 57.35% of adducts stabilize in Int1. This MESMER-derived variant omits tunneling and uses 12 cm⁻¹ grains.", OriginalAcetyl);
-        PhaseSpace("Case 1 · PST capture", "Z,Z-allyl + O₂", "Absorbing barrier",
-            "workbench/", "zz_pst", Capture,
-            "Explore five wells in Case 1. Compare the phase-space theory (PST) capture coefficient for B12 with its inverse Laplace transform approximation.",
-            "Tunneling is omitted. B6P7 connects G4 and P7 as written in Case 1. Check that assignment before interpreting product rates.", CaseOne);
-        Inverse("Case 1 · ILT capture", "Z,Z-allyl + O₂", "Absorbing barrier",
-            "workbench/", "zz_ilt", Capture,
-            "Use the estimated association law for B12 instead of the PST core. Compare capture, return and net rates from 270 to 330 K.",
-            "The ILT law approximates isotropic capture. Tunneling is omitted. B6P7 connects G4 and P7 as written in Case 1.", CaseOneIlt);
-        Gamma("Case 2 · Stabilization", "Z,Z-allyl + O₂", "Absorbing barrier",
-            "workbench/", "zz_case2", Yield,
-            "Explore Gamma Case 2 at five temperatures and three pressures. Trace the G2, G3, G4 and G6 wells and compare stabilization with return to R.",
-            "Tunneling is omitted. The phase-space channels B12 and B6P7 have no assigned tight saddle energy.", CaseTwo);
+        CaseOne("Case 1 · Product yields", "Z,Z-OH-allyl + O₂", "Final steady state",
+            "workbench/", "zz_case1_steady", OverallYield,
+            "April 2026 MESS scan at B4P5 = 11.5 kcal/mol above G2. Follow P5 and P7 from R at seven temperatures and three pressures. Includes G13 and Eckart tunneling.",
+            "B6P7 joins G4 to P7 in this input. Check this endpoint and the fixed Eckart depths. The R calculation omits separate thermal-source fates because the G3 solve fails the residual check.");
+        CaseTwo("Case 2 · Product yields", "Z,Z-OH-allyl + O₂", "Final steady state",
+            "workbench/", "zz_case2_steady", OverallYield,
+            "November 2025 MESS model with all five wells and B4P5 at 12.7 kcal/mol above G2. Compare P5 from G4 and P7 from G6. Includes G13, Eckart tunneling and both loose channels.",
+            "The original bath was 300 K and 760 Torr. This scan extends that model to 270–330 K and 500, 600 and 760 Torr.");
+        RatesOne("Case 1 · CSE rates", "Z,Z-OH-allyl + O₂", "CSE diagnostic",
+            "workbench/", "zz_case1_cse", Bimolecular,
+            "Inspect the April 2026 direct R → P5 and R → P7 coefficients. Choose direct species branching for the spreadsheet convention. B4P5 is 11.5 kcal/mol above G2.",
+            "Diagnostic only. Signed projected rates fail the CSE validity checks. Use Case 1 · Product yields for final yields. The full eigensolve can take several minutes.");
+        RatesTwo("Case 2 · CSE rates", "Z,Z-OH-allyl + O₂", "CSE diagnostic",
+            "workbench/", "zz_case2_cse", Bimolecular,
+            "Inspect the November 2025 five-well model’s direct R → P5 and R → P7 coefficients. Choose direct species branching for the spreadsheet convention. B4P5 is 12.7 kcal/mol above G2.",
+            "Diagnostic only. Signed projected rates fail the CSE validity checks. Use Case 2 · Product yields for final yields.");
+        LowOne("Case 1 · B4P5 at 10.5", "Z,Z-OH-allyl + O₂", "Final steady state",
+            "workbench/", "zz_case1_low_steady", OverallYield,
+            "Lower B4P5 to 10.5 kcal/mol above G2 in the April 2026 Case 1 scan. Compare P5 and P7.",
+            "Fixed Eckart depths and G4 → P7 as supplied. R entrance only. Separate thermal-source fates are omitted.");
+        HighOne("Case 1 · B4P5 at 12.5", "Z,Z-OH-allyl + O₂", "Final steady state",
+            "workbench/", "zz_case1_high_steady", OverallYield,
+            "Raise B4P5 to 12.5 kcal/mol above G2 in the April 2026 Case 1 scan. Compare P5 and P7.",
+            "Fixed Eckart depths and G4 → P7 as supplied. R entrance only. Separate thermal-source fates are omitted.");
+        LowTwo("Case 2 · B4P5 at 11.7", "Z,Z-OH-allyl + O₂", "Final steady state",
+            "workbench/", "zz_case2_low_steady", OverallYield,
+            "Lower B4P5 to 11.7 kcal/mol above G2 in the November 2025 five-well network. This is a new sensitivity calculation.",
+            "Retains the supplied Eckart depths and loose G6 → P7 channel.");
+        HighTwo("Case 2 · B4P5 at 13.7", "Z,Z-OH-allyl + O₂", "Final steady state",
+            "workbench/", "zz_case2_high_steady", OverallYield,
+            "Raise B4P5 to 13.7 kcal/mol above G2 in the November 2025 five-well network. This is a new sensitivity calculation.",
+            "Retains the supplied Eckart depths and loose G6 → P7 channel.");
     }
     original {
         Activation("Chemical activation", "C₂H₃", "Model",
@@ -211,22 +231,7 @@ catalog! {
             "validation/acetyl_o2_mesmer/input/acetyl_o2_250K.inp",
             "Inspect the 250 K reservoir-sink input at 37.48 Torr in He.",
             "Choose the method and check the reservoir. The related teaching case uses a different bath and molecular input.", Acetyl);
-        CaseOne("Gamma Case 1 · PST", "Z,Z-allyl + O₂", "Phase space",
-            "examples/Case1_ZZ_allyl+O2_2025_12_02.inp",
-            "Follow the Z,Z-allyl radical (C₅H₉O₃) + O₂ from R through G2, G3, G4, G6 and G13 to P1, P5 and P7.",
-            "Reactive B24 grains in G2 can invalidate the reservoir. Review the G4 endpoint of B6P7.", PhaseSpace);
-        CaseOneIlt("Gamma Case 1 · ILT", "Z,Z-allyl + O₂", "Inverse Laplace",
-            "examples/Case1_ZZ_allyl+O2_2025_12_02_ilt.inp",
-            "Inspect the estimated ILT capture law for B12 added to the Case 1 input.",
-            "The ILT block supersedes the PST core. Check B24 in G2 and the G4 endpoint of B6P7.", Inverse);
-        CaseTwo("Gamma Case 2", "Z,Z-allyl + O₂", "Phase space",
-            "validation/ZZAllyl+O2_Gamma_Case2/marxus_input/case2_tstlevel_E.inp",
-            "Follow the Z,Z-allyl radical + O₂ through G2, G3, G4 and G6. Both B12 and B6P7 use phase-space capture.",
-            "Tunneling can leave reactive grains in the G2 reservoir. Check legacy output directives.", Gamma);
-        ParseExcerpt("Case 1 · Excerpt only", "Z,Z-allyl + O₂", "Syntax",
-            "examples/mess_zzallyl_o2_case1_excerpt.inp",
-            "Examine how MESS blocks describe a small subset of Case 1.",
-            "Parsing exercise only. Its abbreviated molecular data cannot support quantitative kinetics.", PhaseSpace);
+
     }
     surfaces {
         VinylOxygen("Vinyl + oxygen", "C₂H₃ + O₂", "c2h3o2",

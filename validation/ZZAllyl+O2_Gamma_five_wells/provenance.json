@@ -1,0 +1,86 @@
+{
+  "date": "2026-12-27",
+  "scope": "Five wells, steady R yields and signed diagnostic CSE rates. No experimental validation.",
+  "marxus": {
+    "version": "0.1.0",
+    "repository_base": "638a7b8f0b255a14f0946f8ce7cc704cfe1f0631",
+    "working_tree": "modified, uncommitted",
+    "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+    "numeric_libraries": [
+      "libgfortran5:amd64\t14.2.0-4ubuntu2~24.04.2",
+      "libgomp1:amd64\t14.2.0-4ubuntu2~24.04.2",
+      "libopenblas0-pthread:amd64\t0.3.26+ds-1ubuntu0.1"
+    ],
+    "profile": "release --locked --offline",
+    "debian_amd64_executable_sha256": "8367546fe9e25d4a1a816cbe2fd28d7be2435f242472e2789e9130d727ad0454",
+    "source_list": "SHA-256 of lines consisting of SHA-256, two spaces, relative POSIX path and LF. Sorted Cargo.lock, Cargo.toml, rust-toolchain.toml and src/**/*.rs.",
+    "source_list_sha256": "40801a69203b419ee70c92cd32e0d59e9baa88a10be2e28b7bc207e631c012da",
+    "source_file_count": 168,
+    "matched_workbench_inputs": {
+      "zz_case1_cse.inp": "96db69dd7a81b75ed791ae954c6356eb41585146b365f83356703fa138c377fe",
+      "zz_case1_high_steady.inp": "0aa804d423f7dbbd50adf869d84c92247d58e9e5edd1796b13a0baaf601fcec0",
+      "zz_case1_low_steady.inp": "5ad068b279a9a13018b8d46e469f01464bfd5468591c11276cc251dbcebc67c3",
+      "zz_case1_steady.inp": "ef0a2286dc26d1e1ce122c67615b20b6364fb5d9bcb6c39e5fdd8bbfb9cb32e6",
+      "zz_case2_cse.inp": "34f6b0773823c11d7c84037c3156e056262a2f3e30e3322a2e87692bcb111350",
+      "zz_case2_high_steady.inp": "a3b3fccafde50f0f0e21ada470cf9493b682678ee943b70a10303b8042ae11fc",
+      "zz_case2_low_steady.inp": "cc958d487a764ed7670cdeff95d1d3dbe876f91f8ee5369950238aeae2bbafd6",
+      "zz_case2_steady.inp": "0b9546c20527deb5ee6790ab829c9f91f94a78fe146fe1e0b1378f4ed3ef0dbd"
+    },
+    "columns": "Cross-checked every printed row of both CSV files for all 22 examples against fresh CLI runs with the packaged executable."
+  },
+  "mess": {
+    "original_version": "unknown",
+    "original_input_hashes": "sources.csv",
+    "replays_source": "Source_from_Argon_2020/MESS",
+    "replays_revision": "a9fc0453fb2f23b0b5f237e94530756be088fac7",
+    "tracked_source_changes": false,
+    "replays_mess_cc_sha256": "9f0a674e515695c675efcda17c8382fdfcca447e6af9208e6b81f7ca4309bca3",
+    "replays_compiler": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+    "replays_binary_sha256": "f85cb790410074f97026f0d797939dac257b33a51a53baadfe68e5888b919876",
+    "replays_build": "build-reference.sh, 3 OpenMP workers, 1 OpenBLAS thread, system LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu",
+    "replays_precision": "default DOUBLE, with no override in the replay input",
+    "replays_hashes": {
+      "zz_case1_mess.inp": "ff98eadcbeeb18f0ec3da6c9ed39ed282aea4bb97cde66e9c467143c3c76b8cb",
+      "zz_case1_mess.out": "c23c81ea9f69f7e7ad8bdf8f160cc087aae4111cc71b7ecaa9eedda04c84571c",
+      "zz_case2_high_mess.inp": "7e94009e80b01478a9458b48aca07df3d62d5acb86c5b1a9375408582cf40e70",
+      "zz_case2_high_mess.out": "122c08276b53556ea811ffc0cc9a203e9c7dccd580347c9f1c3357d2eb31f7ef",
+      "zz_case2_low_mess.inp": "b8788fdd199f25cd050084178295ce3afab9685ffcef9a4da5cb7a203d3bed35",
+      "zz_case2_low_mess.out": "014c805f63804e4b0e24d08a2a9c3bb7898a58e229f0f7547954037e0592f94a",
+      "zz_case2_mess.inp": "150d716be37986e8920d2eb92be49c15f7c6c31d3987caf2f4652809ddad14dd",
+      "zz_case2_mess.out": "11e239694f224f0b7cfec42965ffaf1811a7a746a037405c2442dae0351e6964"
+    }
+  },
+  "settings": {
+    "T_K": [
+      270,
+      280,
+      290,
+      300,
+      310,
+      320,
+      330
+    ],
+    "p_Torr": [
+      500,
+      600,
+      760
+    ],
+    "width_cm-1": 38,
+    "cell_cm-1": 1,
+    "weights": "FineCellSums",
+    "PST": "E",
+    "transmission": "MESS Eckart",
+    "collision_integral": "Neufeld1972",
+    "transfer": "MessExponential, cutoff 15",
+    "sinks": "constant G4 escape at 2.5e7 s^-1",
+    "steady": "SteadyStateOlzmann, full grid, no absorbing barrier, separate thermal fates off in Case 1 only",
+    "CSE": "FullDecompositionLapack, InvalidRegime at all 42 central baths",
+    "time": "pulse, Rodas4 1e-12 to 1e4 s, four samples per decade, relative 1e-6 absolute 1e-14",
+    "grid_check": "resolution.csv, two independent changes at 300 K and 760 Torr"
+  },
+  "analysis": {
+    "python": "3.12.3",
+    "numpy": "2.4.4",
+    "matplotlib": "3.10.8"
+  }
+}

@@ -1,20 +1,24 @@
-! Based on validation/ZZAllyl+O2_Gamma_Case2/marxus_input/case2_tstlevel_E.inp.
-! ZZ-allyl + O2. Teaching variant with 20 cm^-1 grains. Absorbing barrier.
-! Eckart blocks and legacy output requests omitted. Check grid and model choices.
-TemperatureList[K] 270 285 300 315 330
-PressureList[torr] 500 600 760
-EnergyStepOverTemperature 0.10657607120840124
+! Gamma Case 2, Z,Z-allyl + O2. Five wells, B4P5 = 13.7 kcal/mol from G2.
+! Gamma-Case2_from_ZZ_allyl+O2_Gamma4-Escape_CCSDT_version-1_2025_11_05_12.7kcal_with_5Ring-channel.inp
+! Source SHA-256 4af2c142108b9620fcdf024aa2a00534a46eb011891e06a1313cfcf826c86a01
+! November 2025 G13 model. Expanded T,p grid. Original bath at 300 K and 760 Torr, B4P5 at 12.7. New B4P5 variant. Fixed Eckart depths.
+! MESS exponential kernel (full grid), TST level E, MESS Eckart and final steady state. Requests for
+! MESS eigenvectors, hot states and time evolution are omitted from this rate run.
+TemperatureList[K]                 270. 280. 290. 300. 310. 320. 330.
+PressureList[torr]                 500.0 600. 760.
+EnergyStepOverTemperature               0.2
 ExcessEnergyOverTemperature             40
-ModelEnergyLimit[kcal/mol] 60
+ModelEnergyLimit[kcal/mol]              300
 CalculationMethod			direct
 ChemicalEigenvalueMax			0.2
 Reactant R
 MarXus
-  Method SteadyStateAbsorbingBarrier
+  EckartModel Mess
+  Method SteadyStateOlzmann
 End
 Model
   EnergyRelaxation
-    Exponential
+    MessExponential
       Factor[1/cm]                      200
       Power                             .85
       ExponentCutoff                    15
@@ -255,6 +259,50 @@ Model
                 0       2
      End
   End !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!! G6 end
+  Well     G13                           # Gamma-13 (former Gamma-22) ZZ_R conf 11
+    Species
+     RRHO
+       Geometry[angstrom]               19
+        O     -1.144186     2.920790     2.822911
+        C     -0.895899     2.298165     4.073807
+        C     -1.164885     0.827958     3.993623
+        C     -0.973885     0.081084     2.719564
+        C     -1.049139     1.046836     1.540796
+        O     -0.376760     2.257947     1.824186
+        C     -1.964466    -1.059987     2.552258
+        O      0.298433    -0.615812     2.719220
+        O      1.358418     0.274834     3.032748
+        H     -1.608792     2.804564     4.726125
+        O      0.373635     2.573214     4.567205
+        H     -1.235376     0.270577     4.917339
+        H     -0.539566     0.619848     0.674989
+        H     -2.089499     1.260401     1.285440
+        H     -1.849340    -1.771992     3.367481
+        H     -2.980566    -0.670141     2.561544
+        H     -1.789604    -1.577643     1.608840
+        H      1.589627     0.655708     2.174646
+        H      0.981117     1.917992     4.198966
+       Core      RigidRotor
+         SymmetryFactor                  0.25
+       End
+       Frequencies[1/cm]                 51   #lowfreq: 81.04
+    100.00          134.77          151.95          159.24          230.89
+    265.82          277.06          302.31          318.80          341.14
+    407.81          444.68          481.64          534.96          556.23
+    601.45          613.76          738.03          829.06          843.37
+    873.05          903.38          974.25          988.02         1015.16
+   1050.42         1072.16         1094.81         1117.10         1167.34
+   1237.33         1253.28         1257.64         1326.94         1345.56
+   1369.34         1371.46         1380.32         1412.46         1428.96
+   1447.56         1458.54         2983.63         2991.69         3026.67
+   3042.51         3069.98         3083.24         3126.86         3681.23
+   3692.17
+       ZeroEnergy[kcal/mol]              1.4
+       ElectronicLevels[1/cm]                  1
+                0       2
+     End
+  End !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!! G6 end
+
   Barrier       B23      G2      G3              # Barrier between TS-2-3 ZZ-R conf-15
     RRHO
       Geometry[angstrom]                       19
@@ -277,7 +325,11 @@ Model
 	H     -0.222350    -1.270157     4.273806
 	H      1.801072     0.525903     1.655872
 	H      0.199994     2.284092     1.227060
-
+      Tunneling         Eckart
+        ImaginaryFrequency[1/cm]           	2742.1
+        WellDepth[kcal/mol]                     16.3
+        WellDepth[kcal/mol]                     18.7
+      End
       Core      RigidRotor
         SymmetryFactor                          0.5
       End
@@ -318,7 +370,11 @@ Model
 	H     -0.100630    -1.229379     4.277390
 	H      2.078247    -0.146050     1.465644
 	H      0.395098     1.998246     1.393587
-
+      Tunneling         Eckart
+        ImaginaryFrequency[1/cm]                2191.7
+        WellDepth[kcal/mol]                     11.7
+        WellDepth[kcal/mol]                     14.8
+      End
       Core      RigidRotor
         SymmetryFactor                          0.5
       End
@@ -360,7 +416,11 @@ Model
 	H     -3.366281     1.118935     2.583004
 	H     -1.546993    -1.497022     3.703485
 	H      0.982683    -0.539390     3.177397
-
+      Tunneling         Eckart
+        ImaginaryFrequency[1/cm]                2666.8
+        WellDepth[kcal/mol]                     19.1
+        WellDepth[kcal/mol]                     19.8
+      End
       Core      RigidRotor
         SymmetryFactor                          0.5
       End
@@ -402,7 +462,11 @@ Model
 	H     -0.277397    -1.211492     1.256168
 	H      1.058099    -0.295007     1.980791
 	H      0.209588    -1.528319     2.927585
-
+      Tunneling         Eckart !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!Maybe tunneling is not needed here
+        ImaginaryFrequency[1/cm]                602.6
+        WellDepth[kcal/mol]                     18.7
+        WellDepth[kcal/mol]                     18.3     #well depth from TS to cpx-6
+      End
       Core      RigidRotor
         SymmetryFactor                          0.5
       End
@@ -418,6 +482,51 @@ Model
    1551.17         2994.83         3001.36         3065.69         3070.26
    3091.90         3106.62         3126.08         3689.50         3781.37
       ZeroEnergy[kcal/mol]                       14.87
+      ElectronicLevels[1/cm]                    1
+                0       2
+    End !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!TS-3-6 end
+  Barrier       B313      G3      G13              # Barrier between TS-3-13 (former TS-3-22) ZZ-R Conf-15
+    RRHO
+      Geometry[angstrom]                       19
+  C           1.44947584787604      0.06818610484567      1.51896096338601
+  C           0.56216031207357     -0.11781727193541      2.73562424695437
+  C           1.05472032450686     -1.27882204136724      3.62533936667694
+  C          -0.88156750488645     -0.40120760798959      2.36071460807775
+  O          -0.07063176176768     -1.80169369234411      4.26841557405385
+  O          -0.91317813064491     -2.12798328128673      3.21973256124106
+  H          -1.04633591609669     -0.76177184659809      1.35539670371033
+  O           0.67334464109425      1.01731997140422      3.61571129667195
+  O           0.24776935320102      2.19249751687736      2.93337011720535
+  H           1.12197046608406      0.91797534107242      0.92410665680014
+  H           2.48253545121526      0.22386018402088      1.83297289265183
+  H           1.40778790338691     -0.82595988337119      0.89843670504363
+  H           1.75458280938834     -0.92668306265294      4.38301427051400
+  H           1.51875273970437     -2.04045814229760      2.99540356977695
+  C          -1.96898390926835      0.20387051872470      2.95023595353567
+  H           1.07492997014884      2.68506144948945      2.86922466762128
+  O          -1.99160941622765      0.80358305298145      4.13551350514015
+  H          -2.94901751225385      0.12039141741547      2.50359636146592
+  H          -1.09061066753394      0.87864127301128      4.48183897947275
+      Tunneling         Eckart !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!Maybe tunneling is not needed here
+        ImaginaryFrequency[1/cm]                500.7
+        WellDepth[kcal/mol]                     15.3
+        WellDepth[kcal/mol]                     11.5     #well depth from TS to cpx-6
+      End
+      Core      RigidRotor
+        SymmetryFactor                          0.5
+      End
+      Frequencies[1/cm]                         50
+  58.84 132.48 159.43 197.53 219.19
+ 241.93 250.81 289.98 317.89 336.26
+ 409.11 439.16 451.23 550.18 611.23
+ 652.88 680.32 814.05 829.92 884.50
+ 893.61 918.56 977.43 984.69 1011.25
+1052.69 1075.42 1136.53 1171.05 1200.29
+1238.96 1270.33 1326.90 1365.30 1368.62
+1376.66 1404.73 1443.60 1450.08 1465.83
+1559.20 2988.54 2990.88 3058.64 3065.97
+3083.43 3136.29 3155.69 3655.76 3722.38
+      ZeroEnergy[kcal/mol]                       12.9
       ElectronicLevels[1/cm]                    1
                 0       2
     End !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!TS-3-6 end
@@ -443,7 +552,11 @@ Model
 	H     -1.666608    -1.309807     1.972316
 	H     -1.207916    -0.247898     0.119530
 	H     -3.765793    -0.791756    -0.024691
-
+      Tunneling         Eckart
+        ImaginaryFrequency[1/cm]                586.3
+        WellDepth[kcal/mol]                     21.0
+        WellDepth[kcal/mol]                     7.0     #well depth from TS to HPALD+HO2
+      End
       Core      RigidRotor
         SymmetryFactor                          0.5
       End
@@ -484,7 +597,11 @@ Model
 	H     -3.989849    -1.028804     1.969874
 	O      0.013403    -1.807902     1.884812
 	H      0.680681    -1.819068     2.583263
-
+      Tunneling         Eckart
+        ImaginaryFrequency[1/cm]                988.9
+        WellDepth[kcal/mol]                     15.8
+        WellDepth[kcal/mol]                     23.8      #well depth from TS to HPALD+HO2
+      End
       Core      RigidRotor
         SymmetryFactor                          0.5
       End
@@ -499,7 +616,7 @@ Model
       1381.71         1407.69         1440.19         1453.60   1464.09
       1701.99         2950.06         2988.17         3004.98   3067.20
       3080.72         3095.45         3152.86         3728.97   3736.16  #original low freqs: 38.97, 67.33, 70.88, 97.19
-      ZeroEnergy[kcal/mol]                       12.7
+      ZeroEnergy[kcal/mol]                       13.7
       ElectronicLevels[1/cm]                    1
                 0       2
     End !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!TS-4-P1 end
@@ -616,6 +733,7 @@ Model
     RRHO
       Stoichiometry  C5H9O5
       Core      PhaseSpaceTheory
+        TSTLevel E
         FragmentGeometry[angstrom]      17
         C      0.058223     0.184160    -0.005608
         C     -0.007423     0.101238     1.487565
@@ -640,7 +758,6 @@ Model
         SymmetryFactor                  2.0
         PotentialPrefactor[au]          2.4
         PotentialPowerExponent          6.
-        TSTLevel                        E   ! as in the reference MESS run (log: 'TST level: E')
       End
       Frequencies[1/cm]                 46 !!! 45 from ZZ-allyl + 1 from O2
     100.00          100.00          113.02          123.58          177.66
@@ -715,6 +832,7 @@ Model
     RRHO
       Stoichiometry  C5H9O5
       Core      PhaseSpaceTheory
+        TSTLevel E
         FragmentGeometry[angstrom]      16
          O   1.60457118163593      3.29208674358521      1.55786227291073
          C   0.74453872513254      2.19692148868368      1.59389301146862
@@ -739,7 +857,6 @@ Model
         SymmetryFactor                  0.5
         PotentialPrefactor[au]          8.5
         PotentialPowerExponent          6.
-        TSTLevel                        E   ! as in the reference MESS run (log: 'TST level: E')
       End
       Frequencies[1/cm]                 45 !!! 42 from P7 + 3 from HO2
         138.1   145.4   192.3   273.6   317.5

@@ -2,26 +2,65 @@
 //! result overlays stay local to this tab. The only document action is
 //! a request to open an editable, unsaved copy through the normal guard.
 
+mod benchmarks;
 use super::*;
 use egui::{vec2, Align, Align2, FontId, Sense, Ui};
 use theme::{badge, card, colors, hint, primary};
 
-/// Keep the original Gamma networks and the larger MESS surfaces within
+/// A load always opens the exact selected input. A one-click run is
+/// available only for a complete, replayed deck. An inspection-only
+/// original can point to a different experiment, so name that variant
+/// and its assumptions before offering to run it. The caller routes
+/// both actions through the document replacement guard.
+pub(super) fn example_actions(ui: &mut Ui, case: Example) -> Option<PendingOpen> {
+    let item = case.info();
+    if item.pes_only {
+        return None;
+    }
+    let mut action = None;
+    if ui
+        .button("Load example")
+        .on_hover_text("Open this input as an editable copy in Network & PES")
+        .clicked()
+    {
+        action = Some(PendingOpen::Example(case));
+    }
+    if item.sample.is_some() {
+        if ui.add(primary("Run example"))
+            .on_hover_text("Load this example, check it and start a fresh calculation with its own results folder")
+            .clicked()
+        {
+            action = Some(PendingOpen::RunExample(case, ui.ctx().clone()));
+        }
+    } else if let Some(variant) = item.related {
+        ui.menu_button("Run variant…", |ui| {
+            ui.set_width(354.);
+            ui.strong(variant.label());
+            ui.label(variant.info().system);
+            ui.label(variant.info().goal);
+            ui.label(variant.info().note);
+            hint(ui, "This opens the named variant with its own settings. Load example opens the original input.");
+            if ui.add(primary("Run this variant")).clicked() {
+                action = Some(PendingOpen::RunExample(variant, ui.ctx().clone()));
+                ui.close();
+            }
+        });
+    }
+    action
+}
+
+/// Keep the matched Gamma networks and the larger MESS surfaces within
 /// one screen of the top of the list. The same order applies to keyboard
-/// navigation. A short syntax excerpt is deliberately kept out of this set.
+/// navigation. Parameter variants share one row per family.
 const MULTIWELL: &[Example] = &[
     Example::CaseOne,
     Example::CaseTwo,
     Example::VinylOxygen,
     Example::OriginalAcetyl,
-    Example::PhaseSpace,
-    Example::Inverse,
-    Example::Gamma,
     Example::Acetyl,
     Example::Propargyl,
     Example::Nitromethane,
     Example::EthylOxygen,
-    Example::CaseOneIlt,
     Example::OriginalZpe,
     Example::OriginalSink,
 ];
@@ -79,8 +118,8 @@ impl Search {
         let name = search_key(x.label);
         let file = search_key(x.path.rsplit('/').next().unwrap_or(x.path));
         // Accept common keyboard shorthand for the same C5H9O3 radical.
-        let alias = if x.system == "Z,Z-allyl + O₂" {
-            "ZZ OH radical O2 C5H9O3 hydroxy allyl radical oxygen"
+        let alias = if case.gamma_products() {
+            "ZZ OH radical O2 C5H9O3 hydroxy allyl radical oxygen MESS Gamma IEPOX hemiacetal"
         } else {
             ""
         };
@@ -182,10 +221,11 @@ impl Filter {
     /// Give a study one row even if it has several input variants.
     /// The detail panel can switch among those variants in place.
     fn row(self, x: Example) -> Option<Example> {
+        let family = x.gamma_family().unwrap_or(x);
         match self {
-            Self::All => Some(x),
-            Self::Multiwell if MULTIWELL.contains(&x) => Some(x),
-            Self::Ready if x.info().sample.is_some() => Some(x),
+            Self::All => Some(family),
+            Self::Multiwell if MULTIWELL.contains(&family) => Some(family),
+            Self::Ready if x.info().sample.is_some() => Some(family),
             Self::Originals if x.info().sample.is_none() && !x.info().pes_only => Some(x),
             Self::Studies => x.study().map(|study| study.cases[0]),
             _ => None,
@@ -195,6 +235,13 @@ impl Filter {
     /// The row title describes either the chosen input or the whole
     /// comparison. The former remains the name of the editable copy.
     fn title(self, case: Example) -> &'static str {
+        if self != Self::Studies {
+            match case.gamma_family() {
+                Some(Example::CaseOne) => return "Case 1 · Z,Z-OH-allyl + O₂",
+                Some(Example::CaseTwo) => return "Case 2 · Z,Z-OH-allyl + O₂",
+                _ => {}
+            }
+        }
         case.study()
             .filter(|_| self == Self::Studies)
             .map_or(case.label(), |s| s.title)
@@ -202,6 +249,30 @@ impl Filter {
 }
 
 impl Gallery {
+    /// F5 acts on exactly one visible, runnable entry. A failed search,
+    /// read-only surface or multi-run comparison never launches a
+    /// previous selection, even if a document is open in the background.
+    pub(super) fn runnable_selection(&self) -> Option<Example> {
+        let case = match self.page {
+            Page::Results => {
+                let [only] = self.stored.as_ref()?.cases.as_slice() else {
+                    return None;
+                };
+                *only
+            }
+            Page::Library | Page::Surface => {
+                if !Self::rows(self.filter, &self.matches())
+                    .iter()
+                    .any(|&entry| self.filter.row(entry) == self.filter.row(self.selected))
+                {
+                    return None;
+                }
+                self.selected
+            }
+        };
+        case.info().sample.map(|_| case)
+    }
+
     /// Match against the entire catalog once per frame, then reuse the
     /// ranking for every category count and the visible list.
     fn matches(&self) -> Vec<Example> {
@@ -247,7 +318,7 @@ impl Gallery {
 
     /// Read at most three small pairs of embedded CSVs on demand.
     /// Returning to the same selection preserves figure edits.
-    fn results(&mut self, cases: &[Example]) {
+    pub(super) fn results(&mut self, cases: &[Example]) {
         if self.stored.as_ref().is_none_or(|s| s.cases != cases) {
             self.stored = Some(Stored {
                 cases: cases.to_owned(),
@@ -393,6 +464,8 @@ impl Gallery {
                             x.system,
                             case.study().map_or(1, |s| s.cases.len())
                         )
+                    } else if case.gamma_products() {
+                        "5 wells   ·   9 channels   ·   Yields & rates".into()
                     } else if let Some(n) = self
                         .summary(case)
                         .ok()
@@ -403,8 +476,6 @@ impl Gallery {
                             "PES only"
                         } else if x.sample.is_some() {
                             "Ready"
-                        } else if case == Example::ParseExcerpt {
-                            "Excerpt"
                         } else {
                             "Original"
                         };
@@ -447,7 +518,7 @@ impl Gallery {
     /// Keep a full network near the top of every card, before calculation
     /// notes and comparison details. Opening a copy remains a separate
     /// operation, guarded by the main document's unsaved-changes prompt.
-    fn details(&mut self, ui: &mut Ui) -> Option<Example> {
+    fn details(&mut self, ui: &mut Ui) -> Option<PendingOpen> {
         let c = colors(ui);
         let case = self.selected;
         let x = case.info();
@@ -467,21 +538,42 @@ impl Gallery {
                 hint(ui, x.topic);
             });
             ui.label(RichText::new(x.label).font(theme::bold(22.)).color(c.ink));
+            // One entry per network. The calculation and the barrier
+            // variant are both explicit before Load or Run is clicked.
+            if let Some(base) = case.gamma_family() {
+                let (rates, energy) = if base == Example::CaseOne {
+                    (Example::RatesOne, "11.5")
+                } else {
+                    (Example::RatesTwo, "12.7")
+                };
+                ui.horizontal_wrapped(|ui| {
+                    for (variant, label) in
+                        [(base, "Product yields"), (rates, "CSE rates · diagnostic")]
+                    {
+                        if ui.selectable_label(case == variant, label).clicked() {
+                            self.jump(variant);
+                        }
+                    }
+                    let energy = match case {
+                        Example::LowOne => "10.5",
+                        Example::HighOne => "12.5",
+                        Example::LowTwo => "11.7",
+                        Example::HighTwo => "13.7",
+                        _ => energy,
+                    };
+                    hint(ui, format!("B4P5 at {energy} kcal/mol above G2"));
+                });
+            }
             if let Ok(d) = self.summary(case) {
                 hint(ui, network::inventory(d));
             }
             ui.horizontal_wrapped(|ui| {
-                if available && ui.add(primary("View full PES"))
+                open = example_actions(ui, case);
+                if available && ui.button("View full PES")
                     .on_hover_text("Inspect every channel, change the reference or units and export a figure")
                     .clicked()
                 {
                     self.show_surface();
-                }
-                if !x.pes_only && ui.button("Open editable copy")
-                    .on_hover_text("Open in Network & PES. F6 checks the copy and F5 runs it.")
-                    .clicked()
-                {
-                    open = Some(case);
                 }
                 if ready && ui.button("View results")
                     .on_hover_text("Explore the stored calculation without starting the solver")
@@ -502,6 +594,7 @@ impl Gallery {
                     }
                 }
             });
+            benchmarks::show(ui, case);
             match self.summary(case) {
                 Ok(d) => {
                     if network::preview(ui, d) {
@@ -556,11 +649,30 @@ impl Gallery {
                     self.jump(related);
                 }
             }
+            if let Some(raw) = case.original_mess() {
+                egui::CollapsingHeader::new("Original MESS input").id_salt(("mess-original", case))
+                    .show(ui, |ui| {
+                        hint(ui, x.input.lines().nth(1).unwrap_or_default().trim_start_matches("! "));
+                        ui.label("The runnable copy makes the MESS transfer kernel and TST level E explicit. It omits legacy output requests. The original below is read-only.");
+                        if ui.button("Copy original text").clicked() {
+                            ui.ctx().copy_text(raw.into());
+                        }
+                        egui::ScrollArea::both().id_salt(("raw-mess", case)).max_height(280.)
+                            .auto_shrink([false, true]).show(ui, |ui| {
+                                ui.add(egui::Label::new(RichText::new(raw).monospace().size(13.))
+                                    .extend().selectable(true));
+                            });
+                    });
+            }
             hint(ui, x.path);
             let source = if x.pes_only {
                 "View energies and connections"
             } else {
-                "Preview input text"
+                if case.gamma_products() {
+                    "Preview MarXus input"
+                } else {
+                    "Preview input text"
+                }
             };
             egui::CollapsingHeader::new(source).show(ui, |ui| {
                 egui::ScrollArea::both()
@@ -601,7 +713,7 @@ impl Gallery {
         &mut self,
         ui: &mut Ui,
         exporter: &mut crate::gui::figure::Exporter,
-    ) -> Option<Example> {
+    ) -> Option<PendingOpen> {
         let mut open = None;
         ui.horizontal_wrapped(|ui| {
             if ui.button("Back to examples").clicked() {
@@ -628,9 +740,7 @@ impl Gallery {
             if case.info().pes_only {
                 badge(ui, "PES only", colors(ui).blue);
             } else {
-                if ui.add(primary("Open editable copy")).clicked() {
-                    open = Some(case);
-                }
+                open = example_actions(ui, case);
                 if case.info().sample.is_some() && ui.button("View results").clicked() {
                     self.results(&[case]);
                 }
@@ -663,7 +773,7 @@ impl Gallery {
         &mut self,
         ui: &mut Ui,
         exporter: &mut crate::gui::figure::Exporter,
-    ) -> Option<Example> {
+    ) -> Option<PendingOpen> {
         let mut open = None;
         let stored = self.stored.as_mut()?;
         let first = *stored.cases.first()?;
@@ -676,16 +786,19 @@ impl Gallery {
             theme::section(ui, title);
             badge(ui, "Example results", colors(ui).accent);
             if let Some(s) = study {
-                ui.menu_button("Open a copy…", |ui| {
+                ui.menu_button("Load or run…", |ui| {
                     for &x in s.cases {
-                        if ui.button(x.label()).clicked() {
-                            open = Some(x);
-                            ui.close();
-                        }
+                        ui.strong(x.label());
+                        ui.horizontal(|ui| {
+                            if let Some(action) = example_actions(ui, x) {
+                                open = Some(action);
+                                ui.close();
+                            }
+                        });
                     }
                 });
-            } else if ui.button("Open editable copy").clicked() {
-                open = Some(first);
+            } else {
+                open = example_actions(ui, first);
             }
         });
         egui::ScrollArea::vertical()
@@ -705,8 +818,8 @@ impl Gallery {
 
     /// Use separate scroll areas on wide windows. Use a single searchable
     /// picker in compact windows so the selected input stays in view.
-    fn browse(&mut self, ui: &mut Ui) -> Option<Example> {
-        theme::heading(ui, "Examples", "Inspect a complete energy surface, explore results or open an editable copy. Browsing keeps your input open.");
+    fn browse(&mut self, ui: &mut Ui) -> Option<PendingOpen> {
+        theme::heading(ui, "Examples", "Load an editable copy, run the selected example or inspect its stored results. F5 runs a single ready example.");
         let rows = self.filters(ui);
         if rows.is_empty() {
             card(ui, |ui| {
@@ -813,8 +926,8 @@ impl Workbench {
             Page::Surface => self.gallery.surface(ui, &mut self.exporter),
             Page::Results => self.gallery.figures(ui, &mut self.exporter),
         };
-        if let Some(case) = open {
-            self.request_open(PendingOpen::Example(case));
+        if let Some(action) = open {
+            self.request_open(action);
         }
     }
 }
@@ -835,8 +948,8 @@ mod tests {
         for case in Example::ALL {
             let d = gallery.summary(*case).unwrap();
             assert_eq!(
-                rows.contains(case),
-                d.wells.len() > 1 && *case != Example::ParseExcerpt,
+                rows.contains(&case.gamma_family().unwrap_or(*case)),
+                d.wells.len() > 1,
                 "{case:?}"
             );
         }
@@ -847,6 +960,33 @@ mod tests {
         }
         gallery.query = "vinyl oxygen".into();
         assert_eq!(gallery.matches().first(), Some(&Example::VinylOxygen));
+    }
+
+    /// F5 must follow the selected family member, including after a
+    /// search. A comparison or an energy-only entry cannot run an old input.
+    #[test]
+    fn run_shortcut_targets_the_visible_calculation_only() {
+        let mut gallery = Gallery::default();
+        for case in [
+            Example::CaseOne,
+            Example::CaseTwo,
+            Example::LowOne,
+            Example::RatesTwo,
+        ] {
+            gallery.jump(case);
+            assert_eq!(gallery.runnable_selection(), Some(case));
+            gallery.show_surface();
+            assert_eq!(gallery.runnable_selection(), Some(case));
+            gallery.results(&[case]);
+            assert_eq!(gallery.runnable_selection(), Some(case));
+        }
+        gallery.results(Example::CaseOne.study().unwrap().cases);
+        assert!(gallery.runnable_selection().is_none());
+        gallery.jump(Example::VinylOxygen);
+        assert!(gallery.runnable_selection().is_none());
+        gallery.jump(Example::CaseTwo);
+        gallery.query = "unknown molecule".into();
+        assert!(gallery.runnable_selection().is_none());
     }
 
     /// Formulae using keyboard digits and pasted molecular subscripts
@@ -916,9 +1056,12 @@ mod tests {
                     .iter()
                     .filter(|x| x.info().pes_only)
                     .count(),
-            Example::ALL.len()
+            Example::ALL
+                .iter()
+                .filter(|x| x.gamma_family().is_none_or(|f| f == **x))
+                .count()
         );
-        assert_eq!(Gallery::rows(Filter::Studies, &gallery.matches()).len(), 5);
+        assert_eq!(Gallery::rows(Filter::Studies, &gallery.matches()).len(), 6);
         gallery.query = "entrance flux".into();
         assert!(Gallery::rows(Filter::Studies, &gallery.matches()).contains(&Example::Entrance));
         gallery.jump(Example::OriginalPrepared);

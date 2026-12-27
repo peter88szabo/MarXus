@@ -1,0 +1,59 @@
+# source: Original MESS output
+# source-input: Gamma-Case2_from_ZZ_allyl+O2_Gamma4-Escape_CCSDT_version-1_2025_11_05_12.7kcal_with_5Ring-channel.inp
+# source-output: Gamma-Case2_from_ZZ_allyl+O2_Gamma4-Escape_CCSDT_version-1_2025_11_05_12.7kcal_with_5Ring-channel.out
+# source-input-sha256: 4af2c142108b9620fcdf024aa2a00534a46eb011891e06a1313cfcf826c86a01
+# source-output-sha256: dbd1db410b787ef542cbb82a6b033ebe9d12b41b1a30f2e4b5e8a1f7a80972b2
+# note: Signed phenomenological rates are diagnostic. Overall yields are reconstructed from printed MESS rates.
+
+# final steady state: Bimolecular-to-bimolecular yields, overall (% of eventual net reaction)
+T[K],P[Torr],R->P1,R->P5,R->P7,R->escape(G4)
+300,760,0.00016953667771913388,2.4697485362491642,0.0015338409115779258,97.52854808616154
+
+# CSE: Long-time yields, total (% of eventual net reaction)
+T[K],P[Torr],R->P1,R->P5,R->P7,R->escape(G4)
+300,760,0.00016953667771913388,2.4697485362491642,0.0015338409115779258,97.52854808616154
+
+# final steady state: Bimolecular-to-bimolecular rate coefficients, overall (cm^3/s)
+T[K],P[Torr],R->P1,R->P5,R->P7,R->escape(G4)
+300,760,1.3811822232839224e-17,2.0120559280393695e-13,1.2495902532233842e-16,7.945460456790276e-12
+
+# CSE: Long-time yields, direct (% of eventual net reaction)
+T[K],P[Torr],R->P1,R->P5,R->P7,R->escape(G4)
+300,760,0.00016848814108763285,2.3990386944043887,7.269365267153734e-05,-0.6854049069629251
+
+# CSE: Long-time yields, through the wells (% of eventual net reaction)
+T[K],P[Torr],R->P1,R->P5,R->P7,R->escape(G4)
+300,760,1.0485366315010458e-06,0.07070984184477595,0.0014611472589063884,98.21395299312447
+
+# MESS: Direct species branching (% of direct transitions to wells and product pairs)
+T[K],P[Torr],R->G2,R->G3,R->G4,R->G6,R->G13,R->P1,R->P5,R->P7
+300,760,74.42442896531865,0.625007433952405,22.60372514173092,8.257348508722743e-11,0.0006476657734102525,0.00016475998873454332,2.3459549479996813,7.108515363704977e-05
+
+# CSE: Bimolecular-to-bimolecular rate coefficients (cm^3/s)
+T[K],P[Torr],R->P1,R->P5,R->P7,R->escape(G4)
+300,760,1.37264e-17,1.95445e-13,5.92221e-18,-5.58386e-14
+
+# CSE: Bimolecular-to-well rate coefficients (cm^3/s)
+T[K],P[Torr],R->G2,R->G3,R->G4,R->G6,R->G13
+300,760,6.20041e-12,5.20703e-14,1.88315e-12,6.87932e-24,5.3958e-17
+
+# CSE: Rate coefficients from G2 (1/s)
+T[K],P[Torr],G2->G3,G2->G4,G2->G6,G2->G13,G2->R,G2->P1,G2->P5,G2->P7,G2->escape(G4),G2 loss
+300,760,61176.5,1866440.0,1.41453e-05,0.446563,39513.8,0.0242019,1632.2,0.0214256,1.19925e-09,1968770.0
+
+# CSE: Rate coefficients from G3 (1/s)
+T[K],P[Torr],G3->G2,G3->G4,G3->G6,G3->G13,G3->R,G3->P1,G3->P5,G3->P7,G3->escape(G4),G3 loss
+300,760,849.224,507.358,0.000825258,17.5376,4.60479,1.99168e-05,0.530563,0.646938,-4.43075e-13,1379.9
+
+# CSE: Rate coefficients from G4 (1/s)
+T[K],P[Torr],G4->G2,G4->G3,G4->G6,G4->G13,G4->R,G4->P1,G4->P5,G4->P7,G4->escape(G4),G4 loss
+300,760,10606.7,208.206,1.06609e-06,0.00209631,68.2586,0.0111133,1214.15,0.000128375,24857800.0,24869900.0
+
+# CSE: Rate coefficients from G6 (1/s)
+T[K],P[Torr],G6->G2,G6->G3,G6->G4,G6->G13,G6->R,G6->P1,G6->P5,G6->P7,G6->escape(G4),G6 loss
+300,760,8.54933e-08,0.000361941,1.14731e-06,1.19059e-08,2.48576e-10,7.5318e-14,1.5989e-09,412165.0,0.0,412165.0
+
+# CSE: Rate coefficients from G13 (1/s)
+T[K],P[Torr],G13->G2,G13->G3,G13->G4,G13->G6,G13->R,G13->P1,G13->P5,G13->P7,G13->escape(G4),G13 loss
+300,760,8.51344,24171.8,6.72146,3.7885e-05,6.57913,0.000115648,0.95205,1.43312,-1.8929e-13,24196.1
+

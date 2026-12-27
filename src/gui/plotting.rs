@@ -213,7 +213,16 @@ impl Options {
     pub fn new(books: &[Book], q: Quantity) -> Self {
         let domain = Domain::read(books, q);
         let along = domain.default_axis();
-        let labels = if q == Quantity::Capture {
+        // The Gamma model has more product and stabilization columns
+        // than fit on a first plot. Identify it by its R channels and
+        // unique G4 escape, even after a user changes a barrier. Never
+        // pick by output order (Case 1 prints P7 before P5).
+        let pair = ["R->P5", "R->P7"].map(str::to_owned);
+        let gamma = pair.iter().all(|l| domain.labels.contains(l))
+            && books.iter().any(Book::gamma_channels);
+        let labels = if gamma {
+            BTreeSet::from(pair)
+        } else if q == Quantity::Capture {
             domain
                 .labels
                 .iter()
@@ -254,8 +263,29 @@ impl Options {
             }
         };
         let temperatures = pick(&domain.kelvin);
-        let pressures = pick(&domain.torr);
-        let log_y = q.rates() && domain.positive && along != Along::Comparison;
+        let pressures = if gamma && domain.torr.contains(&760.) {
+            BTreeSet::from([760_f64.to_bits()])
+        } else {
+            pick(&domain.torr)
+        };
+        // Negative *unselected* escape coefficients need not prevent
+        // reading a trace product. Use a logarithm only if every selected
+        // value is positive and the range would hide the smaller channel.
+        let log_y = along != Along::Comparison
+            && if gamma {
+                let (lo, hi) = books
+                    .iter()
+                    .filter_map(|b| b.data.get(&q))
+                    .flat_map(|channels| channels.iter())
+                    .filter(|(label, _)| labels.contains(*label))
+                    .flat_map(|(_, samples)| samples.iter().filter_map(|s| s.value))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                        (lo.min(v), hi.max(v))
+                    });
+                lo > 0. && hi / lo > 50.
+            } else {
+                q.rates() && domain.positive
+            };
         let log_x = along == Along::Pressure
             || along == Along::Time && domain.seconds.first().is_some_and(|v| *v > 0.);
         let mut options = Self {
@@ -269,7 +299,11 @@ impl Options {
             log_x,
             log_y,
             connections: true,
-            unit: PressureUnit::Atm,
+            unit: if gamma {
+                PressureUnit::Torr
+            } else {
+                PressureUnit::Atm
+            },
             style: Style::default(),
             views: figure::Views::default(),
             pressure: Window::default(),

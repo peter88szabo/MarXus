@@ -607,8 +607,9 @@ const PRESSURE_UNIT_OPTIONS: [(PressureUnit, &str); 3] = [
     (PressureUnit::Atm, "atm"),
     (PressureUnit::Bar, "bar"),
 ];
-const RELAXATION_OPTIONS: [(EnergyRelaxation, &str); 2] = [
+const RELAXATION_OPTIONS: [(EnergyRelaxation, &str); 3] = [
     (EnergyRelaxation::Exponential, "Exponential"),
+    (EnergyRelaxation::MessExponential, "MESS exponential"),
     (EnergyRelaxation::Stepladder, "Stepladder"),
 ];
 const ROTATIONAL_UNIT_OPTIONS: [(RotationalUnit, &str); 7] = [
@@ -1022,6 +1023,7 @@ fn show_global_form(
                     global.energy_relaxation,
                     match global.energy_relaxation {
                         EnergyRelaxation::Exponential => "Exponential",
+                        EnergyRelaxation::MessExponential => "MESS exponential",
                         EnergyRelaxation::Stepladder => "Stepladder",
                     },
                     &RELAXATION_OPTIONS,
@@ -1030,6 +1032,10 @@ fn show_global_form(
             });
             let relaxation_key = match global.energy_relaxation {
                 EnergyRelaxation::Exponential => "exponential",
+                EnergyRelaxation::MessExponential => {
+                    hint(ui, "Full grid with MESS pair normalization. Each grain keeps its own reactive channels.");
+                    "mess_exponential"
+                }
                 EnergyRelaxation::Stepladder => "stepladder",
             };
             let factor_label = format!("Factor [{}]", energy_unit_label(unit));

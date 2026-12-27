@@ -1,7 +1,9 @@
 //! Unified `marxus` entry point. Use `--input` to run the CLI or `--gui [path]`
 //! to open the graphical Workbench. No arguments also open the Workbench.
 
-/// Process entry shared by the lowercase executable and the compatibility alias.
+/// Dispatch the single `marxus` command to the Workbench or to a deck run.
+/// A path following `--gui` is opened for editing. A calculation requires
+/// `--input`. Return a usage error when the requested mode is unavailable.
 pub fn main_entry() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // A named GUI request must never accidentally execute a calculation.
@@ -54,8 +56,7 @@ fn print_usage() {
         "MarXus master-equation solver\n\n\
          Usage:\n  marxus --input deck.inp [options]   Run a calculation from the CLI\n  marxus                       Open the graphical Workbench\n  marxus --gui [path]          Open a deck or project for editing\n  marxus --help                Show this help\n\n\
          The deck is supplied with --input. Method and Reactant may be given in the deck;\n\
-         explicit CLI options override them. Use --reactant NAME to override Reactant.\n\
-         The uppercase MarXus executable is a compatibility alias of marxus."
+         explicit CLI options override them. Use --reactant NAME to override Reactant."
     );
 }
 

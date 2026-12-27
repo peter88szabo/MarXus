@@ -69,6 +69,9 @@ enum PendingOpen {
     New,
     Blank,
     Example(Example),
+    /// Preserve the user's explicit run request across the unsaved-input
+    /// dialog. Discarding the request also discards its start action.
+    RunExample(Example, egui::Context),
     DeckDialog,
     ProjectDialog,
     Deck(PathBuf),
@@ -329,7 +332,9 @@ impl Workbench {
             Tab::Network
         };
         self.library.reset_document();
-        self.charts.references.clear();
+        // Keep a previous document's product filters and axes from hiding
+        // channels when the next example opens with different species.
+        self.charts = Default::default();
         self.example = None;
         self.comparison.active = None;
         self.document_id = self.document_id.wrapping_add(1);
@@ -381,6 +386,10 @@ impl Workbench {
     }
 
     fn request_open(&mut self, action: PendingOpen) {
+        if matches!(&action, PendingOpen::RunExample(..)) && self.busy() {
+            self.set_message("Wait for the current job before starting an example.", true);
+            return;
+        }
         if self.validation.is_some() || self.results.is_loading() || self.check.scanning() {
             self.set_message(
                 "Wait for checks or result loading to finish before opening another input",
@@ -402,6 +411,32 @@ impl Workbench {
         }
     }
 
+    /// Load a complete copy before any validation starts. An error must
+    /// never dispatch the previously active input in the example's place.
+    fn open_example(&mut self, which: Example, run: Option<&egui::Context>) -> Result<(), String> {
+        if run.is_some() && (which.info().sample.is_none() || self.busy()) {
+            return Err("Choose a runnable example after the current job finishes.".into());
+        }
+        let project = which.open_in(&self.project.settings.run_root)?;
+        self.project = project;
+        self.open_path.clear();
+        self.after_open();
+        self.example = Some(which);
+        if let Some(ctx) = run {
+            self.begin_validation(ctx, true);
+        } else {
+            self.set_message(
+                if which.info().sample.is_some() {
+                    "Example loaded. F6 checks the copy. F5 runs it."
+                } else {
+                    "Original input loaded. Review the method and grid before running."
+                },
+                false,
+            );
+        }
+        Ok(())
+    }
+
     fn perform_open(&mut self, action: PendingOpen) {
         let result = match action {
             PendingOpen::New => {
@@ -412,22 +447,8 @@ impl Workbench {
                 self.tab = Tab::Species;
                 Ok(())
             }
-            PendingOpen::Example(which) => {
-                which.open_in(&self.project.settings.run_root).map(|p| {
-                    self.project = p;
-                    self.open_path.clear();
-                    self.after_open();
-                    self.example = Some(which);
-                    self.set_message(
-                        if which.info().sample.is_some() {
-                            "Editable example. F6 checks the copy. F5 runs it."
-                        } else {
-                            "Original input copied. Review the method and grid before running."
-                        },
-                        false,
-                    );
-                })
-            }
+            PendingOpen::Example(which) => self.open_example(which, None),
+            PendingOpen::RunExample(which, ctx) => self.open_example(which, Some(&ctx)),
             PendingOpen::Blank => {
                 self.project = Project::default();
                 self.open_path.clear();
@@ -620,7 +641,7 @@ impl Workbench {
         // Gallery selection is deliberately independent of the current file.
         if self.tab == Tab::Examples {
             self.set_message(
-                "Open an editable copy or return to your input before checking or running.",
+                "Load an example or return to your input before checking or running.",
                 false,
             );
             return;
@@ -950,12 +971,15 @@ impl Workbench {
                         );
                     }
                 }
-                // The matrix overview has no scalar summary. Show resolved
-                // channels first while retaining the entire matrix in Tables.
-                if self
-                    .results
-                    .summary()
-                    .is_some_and(|s| s.views.iter().any(|v| v.title == "CSE rate matrix"))
+                // The matrix overview has no scalar summary. Show resolved channels
+                // first. The matched Gamma examples also lead directly to
+                // product yields after an actual calculation.
+                if (self.library.historical.is_none()
+                    && self.example.is_some_and(Example::gamma_products))
+                    || self
+                        .results
+                        .summary()
+                        .is_some_and(|s| s.views.iter().any(|v| v.title == "CSE rate matrix"))
                 {
                     self.output.select_plots();
                 }
@@ -1004,7 +1028,18 @@ impl Workbench {
         let mut discard = false;
         let response = egui::Modal::new("confirm-replace".into()).show(ctx, |ui| {
             ui.set_width(410.);
-            theme::section(ui, "Open another input?");
+            let launch = matches!(pending, PendingOpen::RunExample(..));
+            theme::section(
+                ui,
+                if launch {
+                    "Load and run this example?"
+                } else {
+                    "Open another input?"
+                },
+            );
+            if let PendingOpen::RunExample(case, _) = &pending {
+                ui.label(format!("{}   ·   {}", case.info().system, case.label()));
+            }
             ui.label("The current deck or run settings have unsaved changes.");
             ui.label("Opening another input will discard those changes.");
             ui.add_space(8.0);
@@ -1013,7 +1048,14 @@ impl Workbench {
                     cancel = true;
                 }
                 if ui
-                    .button(RichText::new("Discard and open").color(theme::colors(ui).red))
+                    .button(
+                        RichText::new(if launch {
+                            "Discard and run"
+                        } else {
+                            "Discard and open"
+                        })
+                        .color(theme::colors(ui).red),
+                    )
                     .clicked()
                 {
                     discard = true;

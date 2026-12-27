@@ -38,35 +38,38 @@ pub const COLLISION_INTEGRALS: [&str; 2] = ["neufeld", "troe"];
 pub const ROTOR_MODELS: [&str; 2] = ["pitzer", "bond-axis"];
 pub const CSE_CRITERIA: [&str; 2] = ["projection", "eigenvalue-ratio"];
 
+/// Use the same executable for the Workbench and its child calculations.
+/// An explicit override wins. A relocated launcher can find the canonical
+/// command beside itself, falling back to PATH if the file is absent.
 fn default_binary() -> String {
     if let Some(path) = std::env::var_os("MARXUS_BINARY") {
         return PathBuf::from(path).display().to_string();
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            for name in [
-                if cfg!(windows) {
-                    "marxus.exe"
-                } else {
-                    "marxus"
-                },
-                if cfg!(windows) {
-                    "MarXus.exe"
-                } else {
-                    "MarXus"
-                },
-            ] {
-                let candidate = parent.join(name);
-                if candidate.is_file() {
-                    return candidate.display().to_string();
-                }
-            }
-        }
-    }
-    if cfg!(windows) {
-        "marxus.exe".into()
+    let name = if cfg!(windows) {
+        "marxus.exe"
     } else {
-        "marxus".into()
+        "marxus"
+    };
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(name))
+        .filter(|candidate| candidate.is_file())
+        .map_or_else(|| name.into(), |path| path.display().to_string())
+}
+
+/// Migrate only the former command name and the known distribution paths
+/// in saved settings. Leave custom executable paths and input text intact.
+/// The command preview and the actual invocation then use the same path.
+fn read_solver_name<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let saved = String::deserialize(input)?;
+    let path = Path::new(&saved);
+    let known = path == Path::new("/usr/bin/MarXus")
+        || path.ends_with("target/release/MarXus")
+        || path.ends_with("target/debug/MarXus");
+    if saved == "MarXus" || known {
+        Ok(path.with_file_name("marxus").display().to_string())
+    } else {
+        Ok(saved)
     }
 }
 
@@ -90,11 +93,15 @@ pub struct RunSettings {
     /// The Workbench caps a run at four workers; the GUI itself is also tested
     /// under an external four-core/eight-GiB scope.
     pub cores: usize,
+    #[serde(deserialize_with = "read_solver_name")]
     pub binary: String,
     pub run_root: String,
     pub eigen_solver: String,
     pub barrier_kt: String,
     pub sum_rule_tolerance: String,
+    /// Empty selects the deck or default (on). A value of "off" requests
+    /// no auxiliary calculations from independently thermalized wells.
+    pub thermal_fates: String,
     pub integrator: String,
     pub initial: String,
     pub time_range_start: String,
@@ -120,6 +127,7 @@ impl Default for RunSettings {
             eigen_solver: String::new(),
             barrier_kt: String::new(),
             sum_rule_tolerance: String::new(),
+            thermal_fates: String::new(),
             integrator: String::new(),
             initial: String::new(),
             time_range_start: String::new(),
@@ -219,6 +227,7 @@ impl RunSettings {
         )?;
         optional_number(&self.barrier_kt, "Absorbing barrier [kT]")?;
         optional_number(&self.sum_rule_tolerance, "Sum-rule tolerance")?;
+        optional_choice(&self.thermal_fates, "Thermal fates", &["on", "off"])?;
         optional_number(&self.integration_tolerance, "Integration tolerance")?;
         optional_number(&self.compare_with_cse, "CSE comparison tolerance")?;
         optional_usize(&self.times_per_decade, "Times per decade")?;
@@ -258,6 +267,14 @@ impl RunSettings {
         out.cores = Some(self.cores);
         out.absorbing_barrier_kt = optional_number(&self.barrier_kt, "Absorbing barrier [kT]")?;
         out.sum_rule_tolerance = optional_number(&self.sum_rule_tolerance, "Sum-rule tolerance")?;
+        out.thermal_fates = optional_choice(&self.thermal_fates, "Thermal fates", &["on", "off"])?
+            .map(|s| s == "on");
+        out.eckart_model = match self.tunneling.trim() {
+            "" => None,
+            "exact-eckart" => Some(EckartTunnelingModel::Exact),
+            "mess-eckart" => Some(EckartTunnelingModel::Mess),
+            other => return Err(format!("Tunneling: unknown model '{other}'")),
+        };
         out.integration_tolerance =
             optional_number(&self.integration_tolerance, "Integration tolerance")?;
         out.cse_comparison_tolerance =
@@ -332,6 +349,7 @@ impl RunSettings {
         push("--eigen-solver", &self.eigen_solver);
         push("--barrier-kt", &self.barrier_kt);
         push("--sum-rule-tolerance", &self.sum_rule_tolerance);
+        push("--thermal-fates", &self.thermal_fates);
         push("--integrator", &self.integrator);
         push("--initial", &self.initial);
         push("--times-per-decade", &self.times_per_decade);
@@ -680,12 +698,7 @@ pub fn validate_deck(
     let mut network_settings = MessNetworkSettings::default();
     network_settings.collision_integral = merged.collision_integral.unwrap_or_default();
     network_settings.rotor_reduced_moment = merged.rotor_reduced_moment.unwrap_or_default();
-    network_settings.eckart_tunneling = match settings.tunneling.trim() {
-        "" => EckartTunnelingModel::Exact,
-        "exact-eckart" => EckartTunnelingModel::Exact,
-        "mess-eckart" => EckartTunnelingModel::Mess,
-        other => return Err(format!("Tunneling: unknown model '{other}'")),
-    };
+    network_settings.eckart_tunneling = merged.eckart_model.unwrap_or_default();
     let model = chemical_activation_model_from_mess(&deck, &network_settings)?;
     if model.entrance_channels.is_empty() && deck.preparation_block.is_none() {
         return Err(
@@ -719,6 +732,9 @@ pub fn validate_deck(
         condition_count,
         collision_model: match model.collision_model {
             CollisionModel::Stepladder => "Stepladder".into(),
+            CollisionModel::MessExponential { cutoff_in_mean_down } => format!(
+                "MESS exponential   ·   full grid   ·   cutoff at {cutoff_in_mean_down} × transfer scale"
+            ),
             CollisionModel::ExponentialDown {
                 cutoff_in_mean_down,
             } => format!(
@@ -1224,6 +1240,25 @@ mod tests {
     use super::*;
 
     const DECK: &str = "TemperatureList[K] 300 1000\r\nPressureList[atm] 1 10\r\nReactant P1\r\nModel\r\n  Well W1\r\n    ! advanced text stays byte-for-byte\r\n  End\r\nEnd\r\n";
+
+    /// Old project files should still start the solver after a package upgrade.
+    /// Keep a user-selected solver outside the standard locations unchanged.
+    #[test]
+    fn saved_solver_names_follow_the_single_release_command() {
+        for (old, expected) in [
+            ("MarXus", "marxus"),
+            ("/usr/bin/MarXus", "/usr/bin/marxus"),
+            ("/work/target/release/MarXus", "/work/target/release/marxus"),
+            ("/other/MarXus", "/other/MarXus"),
+            ("marxus", "marxus"),
+        ] {
+            let settings: RunSettings =
+                serde_json::from_value(serde_json::json!({ "binary": old })).unwrap();
+            assert_eq!(settings.binary, expected);
+        }
+        let missing: RunSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.binary, default_binary());
+    }
 
     #[test]
     fn defaults_are_valid_and_capped() {

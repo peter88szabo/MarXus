@@ -53,9 +53,10 @@ fn eigen_name(solver: EigenSolver) -> &'static str {
 fn resolved_summary(solution: Solution) -> String {
     match solution {
         Solution::SteadyStateOlzmann(x) => format!(
-            "Olzmann   ·   {}   ·   sum-rule tolerance {:.3e}",
+            "Olzmann   ·   {}   ·   sum-rule tolerance {:.3e}   ·   thermal well fates {}",
             eigen_name(x.eigen_solver),
-            x.sum_rule_tolerance
+            x.sum_rule_tolerance,
+            if x.thermal_fates { "on" } else { "off" }
         ),
         Solution::SteadyStateAbsorbingBarrier {
             absorbing_barrier_kt,
@@ -163,6 +164,14 @@ fn options(ui: &mut egui::Ui, s: &mut RunSettings, m: Option<Method>, prepared: 
             }
             if thermal || !s.sum_rule_tolerance.is_empty() {
                 field(ui, "Sum-rule tolerance", &mut s.sum_rule_tolerance, empty);
+            }
+            if thermal || !s.thermal_fates.is_empty() {
+                choice(
+                    ui,
+                    "Extra thermal well fates",
+                    &mut s.thermal_fates,
+                    &["on", "off"],
+                );
             }
             if barrier || !s.barrier_kt.is_empty() {
                 field(ui, "Absorbing barrier [kT]", &mut s.barrier_kt, empty);
@@ -322,6 +331,11 @@ impl Workbench {
                     match s.validate().and_then(|_| s.solution_overrides()).and_then(|o| d.solution.overridden_by(&o).resolve()) {
                         Ok(r) => {
                             ui.label(resolved_summary(r.solution));
+                            if let Some(model) = s.solution_overrides().ok()
+                                .and_then(|o| d.solution.overridden_by(&o).eckart_model)
+                            {
+                                hint(ui, &format!("Default Eckart model for this run · {model:?}. Per-barrier settings take precedence."));
+                            }
                             if !r.unused_settings.is_empty() {
                                 egui::CollapsingHeader::new(RichText::new(format!("{} unused settings", r.unused_settings.len())).color(c.amber)).show(ui, |ui| {
                                     for msg in r.unused_settings {

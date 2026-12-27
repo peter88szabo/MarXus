@@ -125,22 +125,14 @@ impl Charts {
         if let Some(o) = &mut charts.settings {
             // Show the actual comparison conditions on first opening.
             // These are controls on the display, never interpolations.
-            if matches!(
-                first,
-                Example::Acetyl | Example::PhaseSpace | Example::Inverse | Example::Gamma
-            ) {
+            if first == Example::Acetyl || first.gamma_products() {
                 o.change_unit(PressureUnit::Torr);
                 if o.along == Along::Temperature {
                     o.pressures = BTreeSet::from([760_f64.to_bits()]);
                 }
             }
-            let pair = match first {
-                Example::Acetyl => Some(["Int1->R", "stab(Int1)"]),
-                Example::Gamma => Some(["G2->R", "stab(G2)"]),
-                _ => None,
-            };
-            if let Some(pair) = pair {
-                o.labels = pair.map(str::to_owned).into();
+            if first == Example::Acetyl {
+                o.labels = ["Int1->R", "stab(Int1)"].map(str::to_owned).into();
             }
         }
         Ok(charts)
@@ -202,8 +194,10 @@ mod example_tests {
                         assert_eq!(b.warnings.len(), 1);
                         assert!(b.warnings[0].starts_with("Association omitted"));
                         assert!(!b.data.contains_key(&Quantity::Association));
+                    } else if matches!(case, Example::RatesOne | Example::RatesTwo) {
+                        assert!(b.warnings.iter().any(|w| w.contains("InvalidRegime")));
                     } else {
-                        assert!(b.warnings.is_empty(), "{case:?} {:?}", b.warnings);
+                        assert!(b.warnings.is_empty(), "{case:?} {:?}", b.warnings.first());
                     }
                 }
                 let o = charts.settings.as_ref().unwrap();
@@ -290,8 +284,10 @@ mod example_tests {
             (Eckart, "k_uni", 1000., 1.614462e4),
             (Rotor, "k_uni", 1000., 1.450208e8),
             (Levels, "k_uni", 1000., 1.377133e8),
-            (PhaseSpace, "R capture", 300., 3.442556e-11),
-            (Inverse, "R capture", 300., 3.433429e-11),
+            (CaseOne, "R->P5", 300., 0.2564607),
+            (CaseOne, "R->P7", 300., 0.2213815),
+            (CaseTwo, "R->P5", 300., 2.463773),
+            (CaseTwo, "R->P7", 300., 0.001529937),
         ] {
             let charts = Charts::from_examples(&[case]).unwrap();
             let q = case.info().sample.unwrap().initial;
