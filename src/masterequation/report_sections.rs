@@ -1787,8 +1787,10 @@ pub fn write_cse_time_comparison<W: Write>(out: &mut W, c: &CseTimeComparison) -
 }
 
 /// The time evolution of every condition: a table with the output times as rows and the population of
-/// every well and the yield of every exit (both in % of the formed adducts) as columns, with the work of
-/// the integrator above it.
+/// every well and the yield of every exit as percentages of the amount
+/// supplied through that observation time. For a pulse this amount is
+/// one. For formation at one unit/s it is the elapsed time in seconds.
+/// The machine trace retains the unscaled amounts and instantaneous fluxes.
 pub fn write_time_evolution_tables<W: Write>(
     out: &mut W,
     network: &ChemicalActivationNetwork,
@@ -1801,6 +1803,9 @@ pub fn write_time_evolution_tables<W: Write>(
             e.conditions.temperature_kelvin, e.conditions.pressure_torr
         )?;
         let st = &e.statistics;
+        if e.points.iter().any(|point| point.supplied_amount != 1.0) {
+            writeln!(out, "  Populations and exits are percentages of the amount supplied through each time.\n")?;
+        }
         writeln!(
             out,
             "  integrator: {} steps ({} accepted, {} rejected), {} function evaluations, {} factorizations computed\n",
@@ -1820,7 +1825,7 @@ pub fn write_time_evolution_tables<W: Write>(
                     .well_populations
                     .iter()
                     .chain(&p.exit_yields)
-                    .map(|&v| Some(100.0 * v))
+                    .map(|&v| Some(100.0 * v / p.supplied_amount))
                     .collect();
                 (sci(p.time_s), values)
             })
@@ -1864,7 +1869,10 @@ pub fn time_integration_groups(
     time_integration_summary_groups(network, temperatures, pressures, &summaries, reactant, k_inf)
 }
 
-/// Additive summary-form of `time_integration_groups`, with identical values and ordering.
+/// Terminal observables for the streamed time integrator. Divide raw
+/// amounts by material supplied through the last sample for percentages
+/// and for the cumulative, formation-averaged k_inf × Y_P. A branching
+/// ratio already divides two amounts, so its normalization cancels.
 pub fn time_integration_summary_groups(
     network: &ChemicalActivationNetwork,
     temperatures: &[f64],
@@ -1880,7 +1888,10 @@ pub fn time_integration_summary_groups(
         .iter()
         .map(|e| (condition_key(&e.conditions), e))
         .collect();
-    let last = |e: &TimeIntegrationSummary| e.last_point.clone();
+    // Borrow the terminal state for all channels, including large grids.
+    fn last(e: &TimeIntegrationSummary) -> Option<&TimePoint> {
+        e.last_point.as_ref()
+    }
     let mut groups = vec![
         QuantityGroup {
             title: "Yields at the last output time (% of the formed adducts)".into(),
@@ -1894,7 +1905,7 @@ pub fn time_integration_summary_groups(
                         temperatures,
                         pressures,
                         &index,
-                        |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * p.exit_yields[x]),
+                        |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * p.exit_yields[x] / p.supplied_amount),
                     )
                 })
                 .collect(),
@@ -1913,7 +1924,7 @@ pub fn time_integration_summary_groups(
                         temperatures,
                         pressures,
                         &index,
-                        |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * p.well_populations[w]),
+                        |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * p.well_populations[w] / p.supplied_amount),
                     )
                 })
                 .collect(),
@@ -1945,7 +1956,7 @@ pub fn time_integration_summary_groups(
                     .filter(|(x, _)| !back.contains(x))
                     .map(|(x, name)| {
                         quantity(name.clone(), temperatures, pressures, &index, |e: &TimeIntegrationSummary, _| {
-                            last(e).map(|p| 100.0 * p.exit_yields[x] / net(&p))
+                            last(e).map(|p| 100.0 * p.exit_yields[x] / net(p))
                         })
                     })
                     .collect(),
@@ -1981,7 +1992,7 @@ pub fn time_integration_summary_groups(
                     quantities: targets
                         .iter()
                         .map(|(n, m)| {
-                            quantity(n.clone(), temperatures, pressures, &index, |e: &TimeIntegrationSummary, t| last(e).map(|p| k_inf(t) * total(&p, m)))
+                            quantity(n.clone(), temperatures, pressures, &index, |e: &TimeIntegrationSummary, t| last(e).map(|p| k_inf(t) * total(p, m) / p.supplied_amount))
                         })
                         .collect(),
                 });
@@ -1991,7 +2002,7 @@ pub fn time_integration_summary_groups(
                 quantities: targets
                     .iter()
                     .map(|(n, m)| {
-                        quantity(n.clone(), temperatures, pressures, &index, |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * total(&p, m) / net(&p)))
+                        quantity(n.clone(), temperatures, pressures, &index, |e: &TimeIntegrationSummary, _| last(e).map(|p| 100.0 * total(p, m) / net(p)))
                     })
                     .collect(),
             });
@@ -2008,7 +2019,7 @@ pub fn time_integration_summary_groups(
                 last(e).map(|p| {
                     100.0
                         * (p.well_populations.iter().sum::<f64>()
-                            + p.exit_yields.iter().sum::<f64>())
+                            + p.exit_yields.iter().sum::<f64>()) / p.supplied_amount
                 })
             },
         )],

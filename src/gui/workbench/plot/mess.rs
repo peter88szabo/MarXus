@@ -429,7 +429,7 @@ mod tests {
     /// A familiar system name on a modified copy is insufficient.
     #[test]
     fn changing_kinetics_or_hash_disables_the_reference() {
-        let saved = CaseOne.info().sample.unwrap();
+        let saved = CaseOne.info().sample;
         let digest = saved
             .primary
             .lines()

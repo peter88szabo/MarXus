@@ -42,24 +42,36 @@ struct Settings {
 }
 
 impl Default for Settings {
-    /// A typical full-width manuscript figure. The user can set the width
-    /// before export without changing axis geometry or the screen layout.
+    /// Free-width plots retain a configurable print width. Publication
+    /// plots and energy diagrams supply their own complete page size.
     fn default() -> Self {
         Self {
             format: Format::Png,
-            inches: 7.5,
-            dpi: 300,
+            inches: 7.,
+            dpi: 600,
         }
     }
 }
 
 impl Settings {
+    /// Capture the exact page used to lay out the preview. Keep the free
+    /// width for other figures separate from this immutable export request.
+    fn for_figure(mut self, fig: &Figure) -> Self {
+        if let Some(inches) = fig.paper_inches {
+            self.inches = inches.x;
+        }
+        self
+    }
+
     /// Use the actual print width to determine both raster dimensions.
     /// Guard the allocation before calling the codecs. At 120 million
     /// pixels an RGBA surface and temporary RGB copy need about 840 MB.
-    fn pixels(self, size: Vec2) -> Result<(u32, u32), String> {
+    fn pixels(self, fig: &Figure) -> Result<(u32, u32), String> {
         let w = (self.inches * self.dpi as f32).round() as u32;
-        let h = (w as f64 * size.y as f64 / size.x as f64).round() as u32;
+        let h = match fig.paper_inches {
+            Some(d) => (d.y * self.dpi as f32).round() as u32,
+            None => (w as f64 * fig.size.y as f64 / fig.size.x as f64).round() as u32,
+        };
         if w == 0 || h == 0 || w > 65535 || h > 65535 || w as u64 * h as u64 > 120_000_000 {
             return Err("The raster would exceed 120 megapixels or the image dimension limit. Use a smaller width, lower dpi or vector PDF.".into());
         }
@@ -90,7 +102,7 @@ impl Settings {
         if self.format == Format::Pdf {
             return Ok(pdf::encode(fig, self.inches));
         }
-        let (w, h) = self.pixels(fig.size)?;
+        let (w, h) = self.pixels(fig)?;
         let mut pixels = raster(fig, w, h)?.take();
         // Opaque white paper means unpremultiplication is unnecessary.
         // Repack in place and release alpha before encoding for lower peak RAM.
@@ -308,8 +320,8 @@ impl Exporter {
         Some(msg)
     }
 
-    /// The user chooses file type, physical width and density. A PDF has
-    /// physical page dimensions and vector geometry, independent of dpi.
+    /// Display the selected print dimensions and pixel count before Save.
+    /// A PDF uses the same physical page and remains independent of dpi.
     pub fn controls(&mut self, ui: &mut Ui, fig: &Figure, stem: &str) {
         let s = &mut self.settings;
         let mut save = false;
@@ -319,14 +331,19 @@ impl Exporter {
                 ui.selectable_value(&mut s.format, f, f.label());
             }
             ui.separator();
-            ui.label("Width");
-            ui.add(
-                egui::DragValue::new(&mut s.inches)
-                    .range(1.0..=20.)
-                    .speed(0.05)
-                    .fixed_decimals(2)
-                    .suffix(" in"),
-            );
+            if let Some(d) = fig.paper_inches {
+                ui.label(format!("{:.2} × {:.2} in", d.x, d.y))
+                    .on_hover_text("Change Figure size above the plot");
+            } else {
+                ui.label("Width");
+                ui.add(
+                    egui::DragValue::new(&mut s.inches)
+                        .range(1.0..=20.)
+                        .speed(0.05)
+                        .fixed_decimals(2)
+                        .suffix(" in"),
+                );
+            }
             if s.format != Format::Pdf {
                 egui::ComboBox::from_id_salt(("figure-dpi", stem))
                     .width(95.)
@@ -337,14 +354,17 @@ impl Exporter {
                         }
                     });
             }
-            let size = if s.format == Format::Pdf {
+            let paper = s.for_figure(fig);
+            let size = if s.format == Format::Pdf && fig.paper_inches.is_some() {
+                Ok("Vector".to_owned())
+            } else if s.format == Format::Pdf {
                 Ok(format!(
                     "Vector  ·  {:.2} × {:.2} in",
                     s.inches,
                     s.inches * fig.size.y / fig.size.x
                 ))
             } else {
-                s.pixels(fig.size).map(|(w, h)| format!("{w} × {h} px"))
+                paper.pixels(fig).map(|(w, h)| format!("{w} × {h} px"))
             };
             save = ui
                 .add_enabled(
@@ -365,7 +385,7 @@ impl Exporter {
             }
         });
         if save {
-            let settings = *s;
+            let settings = s.for_figure(fig);
             self.request(
                 Payload::Paper(fig.clone(), settings),
                 stem,
@@ -456,12 +476,18 @@ impl SaveAs {
                     theme::section(ui, format!("Save {} figure", s.format.label()));
                     let detail = if s.format == Format::Pdf {
                         "Vector graphics and searchable text".to_owned()
-                    } else if let Ok((w, h)) = s.pixels(fig.size) {
+                    } else if let Ok((w, h)) = s.pixels(fig) {
                         format!("{w} × {h} pixels    ·    {} dpi", s.dpi)
                     } else {
                         "Invalid dimensions".into()
                     };
-                    theme::hint(ui, format!("{detail}    ·    {:.2} in wide", s.inches));
+                    let height = fig
+                        .paper_inches
+                        .map_or(s.inches * fig.size.y / fig.size.x, |d| d.y);
+                    theme::hint(
+                        ui,
+                        format!("{detail}    ·    {:.2} × {height:.2} in", s.inches),
+                    );
                 }
                 Payload::Csv(_) => {
                     theme::section(ui, "Save data as CSV");
@@ -648,7 +674,7 @@ impl Figure {
                     ..Default::default()
                 };
                 let path = dir.join(format!("{name}.{}", format.extensions()[0]));
-                s.save(self, &path).unwrap();
+                s.for_figure(self).save(self, &path).unwrap();
             }
         }
     }
@@ -741,6 +767,40 @@ mod tests {
         }
     }
 
+    /// Print dimensions include the legend and margins. A prior change to
+    /// the free-layout width cannot override an observable's own sheet.
+    #[test]
+    fn single_column_print_size_is_shared_by_the_export_formats() {
+        let mut fig = Figure::new(441., 378.);
+        fig.paper_inches = Some(vec2(3.5, 3.));
+        let defaults = Settings::default();
+        let paper = defaults.for_figure(&fig);
+        assert_eq!(paper.dpi, 600);
+        assert_eq!(paper.pixels(&fig).unwrap(), (2100, 1800));
+        let png = paper.encode(&fig).unwrap();
+        let png = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        assert_eq!((png.info().width, png.info().height), (2100, 1800));
+        assert_eq!(png.info().pixel_dims.unwrap().xppu, 23622);
+        let jpg = Settings {
+            format: Format::Jpeg,
+            ..paper
+        }
+        .encode(&fig)
+        .unwrap();
+        let image = image::load_from_memory(&jpg).unwrap();
+        assert_eq!((image.width(), image.height()), (2100, 1800));
+        let pdf = Settings {
+            format: Format::Pdf,
+            ..paper
+        }
+        .encode(&fig)
+        .unwrap();
+        assert!(String::from_utf8_lossy(&pdf).contains("/MediaBox [0 0 252.00000 216.00000]"));
+        assert_eq!(defaults.for_figure(&demo()).inches, defaults.inches);
+    }
+
     /// Exercise the same absolute-path and immutable-result checks as
     /// the in-application dialog, including automatic extension handling.
     #[test]
@@ -792,7 +852,7 @@ mod tests {
             dpi: 1200,
             inches: 20.,
         };
-        assert!(s.pixels(vec2(800., 800.)).is_err());
+        assert!(s.pixels(&Figure::new(800., 800.)).is_err());
         assert!(s.destination("pic.JPEG".into()).is_ok());
         assert!(s.destination("pic.jpg".into()).is_ok());
         assert!(s.destination("data.inp".into()).is_err());

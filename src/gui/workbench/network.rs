@@ -33,12 +33,12 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    /// Give dense networks enough vertical space for the names and
-    /// energies once fitted to the window. This only seeds a new view.
-    /// The user's figure height remains adjustable afterwards.
+    /// Start a full reaction network at double-column width. Keep the
+    /// density-based height for users switching to free-width display.
     pub(super) fn for_deck(d: &DeckSummary) -> Self {
         let n = items(d).iter().filter(|x| x.energy(d).is_some()).count();
         let mut s = Self::default();
+        s.style.paper = crate::gui::figure::Paper::Double;
         if n > 20 {
             s.style.height = (n as f32 * 14.).min(760.);
         }

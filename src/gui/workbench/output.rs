@@ -8,6 +8,17 @@ use super::super::{
 use super::*;
 use theme::{badge, card, colors, heading, hint, notice, primary, section};
 
+/// An external parser can reject settings that passed local preflight.
+/// Only offer a solver change for its input diagnostics. An ordinary
+/// numerical failure or a line in the input preview is insufficient.
+fn external_parser_error(settings: &RunSettings, log: &str) -> bool {
+    !settings.uses_workbench()
+        && log.lines().any(|line| {
+            line.starts_with("[stderr]")
+                && (line.contains("unknown keyword") || line.contains("unknown option"))
+        })
+}
+
 #[derive(Default, PartialEq, Eq)]
 enum Page {
     #[default]
@@ -21,13 +32,23 @@ enum Page {
 #[derive(Default)]
 pub(super) struct Output {
     page: Page,
+    /// Delay switching to plots until the new result actually loads. A
+    /// failed rerun must still display the solver error and its log.
+    pub(super) plots_on_success: bool,
     condition: usize,
+    raw_tables: bool,
     direct_only: bool,
     log_y: bool,
     chart: Chart,
 }
 
 impl Output {
+    /// The filtered table follows the same checked runs as the plot.
+    /// The raw solver browser always belongs to the single opened run.
+    pub(super) fn showing_plots(&self) -> bool {
+        self.page == Page::Plots || self.page == Page::Tables && !self.raw_tables
+    }
+
     /// Enter multi-run plotting independently of any open system or job.
     pub(super) fn select_plots(&mut self) {
         self.page = Page::Plots;
@@ -50,12 +71,13 @@ fn overview(ui: &mut egui::Ui, summary: &Summary, view: &mut Output, export: &mu
             hint(
                 ui,
                 format!(
-                    "The primary file contains {} tables. Use Tables & plot to inspect this type of result.",
+                    "The primary file contains {} tables. Use Tables to inspect this type of result.",
                     summary.table_count
                 ),
             );
             if ui.button("Browse tables").clicked() {
                 view.page = Page::Tables;
+                view.raw_tables = true;
             }
         });
         return;
@@ -163,6 +185,7 @@ fn overview(ui: &mut egui::Ui, summary: &Summary, view: &mut Output, export: &mu
     }
     if ui.button("Inspect tables & export").clicked() {
         view.page = Page::Tables;
+        view.raw_tables = true;
     }
 }
 
@@ -234,15 +257,25 @@ impl Workbench {
             && self.run_state != RunDisplay::Success
             && self.run_handle.is_none()
         {
-            ui.horizontal_wrapped(|ui| {
-                ui.heading("Results");
-                if ui.button("Systems & runs").clicked() {
-                    self.navigate(Tab::Library);
-                }
-                if self.run_state != RunDisplay::Idle && ui.button("Back to run").clicked() {
-                    self.output.page = Page::Overview;
-                }
-            });
+            let edit = ui
+                .horizontal_wrapped(|ui| {
+                    ui.heading("Results");
+                    if self.edit_return.is_some() && self.run_state == RunDisplay::Idle {
+                        badge(ui, "Previous results", colors(ui).blue);
+                    }
+                    if ui.button("Systems & runs").clicked() {
+                        self.navigate(Tab::Library);
+                    }
+                    if self.run_state != RunDisplay::Idle && ui.button("Back to run").clicked() {
+                        self.output.page = Page::Overview;
+                    }
+                    self.result_edits(ui)
+                })
+                .inner;
+            if let Some(action) = edit {
+                self.request_open(action);
+                return;
+            }
             self.plot_page(ui);
             return;
         }
@@ -316,29 +349,86 @@ impl Workbench {
             );
         }
         if self.run_state != RunDisplay::Success
-            || self.run_input_stale && self.output.page != Page::Plots
+            || self.run_input_stale && !self.output.showing_plots()
         {
             if self.run_state == RunDisplay::Failed {
-                notice(
-                    ui,
-                    "No complete result",
-                    "See the solver log below. Partial output stays in the run folder.",
-                    c.red,
-                );
+                if self.library.historical.is_none()
+                    && !self.run_input_stale
+                    && external_parser_error(&self.project.settings, &self.run_log)
+                {
+                    notice(
+                        ui,
+                        "External solver rejected the input",
+                        "This Workbench recognized the settings. You can switch the project to this build and retry without editing the input. The failed run stays in its folder.",
+                        c.red,
+                    );
+                    if ui
+                        .add_enabled(
+                            !self.busy() && !self.species_ui_pending(),
+                            primary("Retry with this Workbench"),
+                        )
+                        .clicked()
+                    {
+                        self.project.settings.binary = project::WORKBENCH_SOLVER.into();
+                        self.mark_settings_changed();
+                        self.begin_validation(ui.ctx(), true);
+                        return;
+                    }
+                } else {
+                    notice(
+                        ui,
+                        "No complete result",
+                        "See the solver log below. Partial output stays in the run folder.",
+                        c.red,
+                    );
+                }
             }
             self.show_files(ui);
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.output.page, Page::Overview, "Overview");
-            ui.selectable_value(&mut self.output.page, Page::Plots, "Plots & export");
-            if self.comparison.complete() {
-                ui.selectable_value(&mut self.output.page, Page::Compare, "Compare starts");
+        let edit = ui
+            .horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.output.page, Page::Overview, "Overview");
+                ui.selectable_value(&mut self.output.page, Page::Plots, "Plots & export");
+                if self.comparison.complete() {
+                    ui.selectable_value(&mut self.output.page, Page::Compare, "Compare starts");
+                }
+                if ui
+                    .selectable_value(&mut self.output.page, Page::Tables, "Tables")
+                    .clicked()
+                {
+                    self.output.raw_tables = false;
+                }
+                ui.selectable_value(&mut self.output.page, Page::Log, "Log & files");
+                self.result_edits(ui)
+            })
+            .inner;
+        if let Some(action) = edit {
+            self.request_open(action);
+            return;
+        }
+        if self.output.page == Page::Tables {
+            // Only a failed conservation check excludes quantitative
+            // plots. CSE regime and input warnings stay visible beside
+            // both views of the permitted measurements.
+            if self.results.summary().is_some_and(|s| s.invalid.is_some()) {
+                self.output.raw_tables = true;
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.output.raw_tables, false, "Plotted data")
+                        .on_hover_text(
+                            "Use the same observable, channels, runs and bath conditions as Plots.",
+                        );
+                    ui.selectable_value(
+                        &mut self.output.raw_tables,
+                        true,
+                        "All solver tables · this run",
+                    );
+                });
             }
-            ui.selectable_value(&mut self.output.page, Page::Tables, "Tables & plot");
-            ui.selectable_value(&mut self.output.page, Page::Log, "Log & files");
-        });
-        if self.output.page == Page::Plots {
+        }
+        if self.output.showing_plots() {
+            self.charts.table_mode = self.output.page == Page::Tables;
             self.plot_page(ui);
             return;
         }
@@ -397,7 +487,10 @@ impl Workbench {
                             overview(ui, summary, &mut self.output, &mut self.exporter);
                         });
                 } else {
-                    hint(ui, "Inspect the matrix export in Tables & plot.");
+                    hint(
+                        ui,
+                        "Open Tables and select All solver tables to inspect the matrices.",
+                    );
                 }
             }
             Page::Compare => {
@@ -421,5 +514,35 @@ impl Workbench {
             Page::Plots => self.plot_page(ui),
             Page::Log => self.show_files(ui),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a rejected setting from a separate solver warrants a retry.
+    #[test]
+    fn offer_retry_for_external_parser_errors_only() {
+        let mut settings = RunSettings {
+            binary: "/old/marxus".into(),
+            ..Default::default()
+        };
+        let error = "[stderr] Error: MarXus header block: unknown keyword 'EckartModel'";
+        assert!(external_parser_error(&settings, error));
+        assert!(external_parser_error(
+            &settings,
+            "[stderr] unknown option '--thermal-fates'"
+        ));
+        assert!(!external_parser_error(
+            &settings,
+            "unknown keyword in a path"
+        ));
+        assert!(!external_parser_error(
+            &settings,
+            "[stderr] residual too large"
+        ));
+        settings.binary = project::WORKBENCH_SOLVER.into();
+        assert!(!external_parser_error(&settings, error));
     }
 }

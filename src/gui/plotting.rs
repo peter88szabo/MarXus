@@ -134,9 +134,20 @@ impl Domain {
                 }
             }
         }
+        let mut ordered = Vec::with_capacity(labels.len());
+        for column in books
+            .iter()
+            .filter_map(|b| b.time_columns.get(&qty))
+            .flatten()
+        {
+            if let Some(label) = labels.take(column) {
+                ordered.push(label);
+            }
+        }
+        ordered.extend(labels);
         let unpack = |set: BTreeSet<_>| set.into_iter().map(f64::from_bits).collect();
         Self {
-            labels: labels.into_iter().collect(),
+            labels: ordered,
             kelvin: unpack(kelvin),
             torr: unpack(torr),
             seconds: unpack(seconds),
@@ -220,8 +231,24 @@ impl Options {
         let pair = ["R->P5", "R->P7"].map(str::to_owned);
         let gamma = pair.iter().all(|l| domain.labels.contains(l))
             && books.iter().any(Book::gamma_channels);
-        let labels = if gamma {
+        let labels = if matches!(
+            q,
+            Quantity::Population | Quantity::TimeYield | Quantity::Flux
+        ) {
+            // A whole small network fits on one time plot at one bath.
+            domain.labels.iter().take(6).cloned().collect()
+        } else if gamma {
             BTreeSet::from(pair)
+        } else if q == Quantity::Yield && domain.labels.iter().any(|s| s.starts_with("stab(")) {
+            // Include a stabilized well beside its competing exit.
+            let first = |stabilized| {
+                domain
+                    .labels
+                    .iter()
+                    .find(|l| l.starts_with("stab(") == stabilized)
+                    .cloned()
+            };
+            [first(false), first(true)].into_iter().flatten().collect()
         } else if q == Quantity::Capture {
             domain
                 .labels
@@ -262,17 +289,40 @@ impl Options {
                 v.iter().map(|x| x.to_bits()).collect()
             }
         };
-        let temperatures = pick(&domain.kelvin);
-        let pressures = if gamma && domain.torr.contains(&760.) {
+        let mut temperatures = pick(&domain.kelvin);
+        let mut pressures = if gamma && domain.torr.contains(&760.) {
             BTreeSet::from([760_f64.to_bits()])
         } else {
             pick(&domain.torr)
         };
+        if along == Along::Time && !domain.kelvin.is_empty() {
+            // Pick an observed (T,p) pair, even on a sparse grid. A
+            // prescribed bath history has no such pair or filter.
+            let t = domain.kelvin[domain.kelvin.len() / 2];
+            let p = if domain.torr.contains(&760.) {
+                760.
+            } else {
+                domain.torr[domain.torr.len() / 2]
+            };
+            let bath = books
+                .iter()
+                .filter_map(|b| b.data.get(&q))
+                .flat_map(|channels| channels.iter())
+                .filter(|(name, _)| labels.contains(*name))
+                .flat_map(|(_, samples)| samples)
+                .filter(|s| s.value.is_some())
+                .filter_map(|s| s.bath)
+                .min_by_key(|b| (b.kelvin != t, b.torr != p));
+            if let Some(bath) = bath {
+                temperatures = BTreeSet::from([bath.kelvin.to_bits()]);
+                pressures = BTreeSet::from([bath.torr.to_bits()]);
+            }
+        }
         // Negative *unselected* escape coefficients need not prevent
         // reading a trace product. Use a logarithm only if every selected
         // value is positive and the range would hide the smaller channel.
         let log_y = along != Along::Comparison
-            && if gamma {
+            && if gamma || matches!(q, Quantity::Flux | Quantity::TimeYield | Quantity::Injected) {
                 let (lo, hi) = books
                     .iter()
                     .filter_map(|b| b.data.get(&q))
@@ -299,7 +349,7 @@ impl Options {
             log_x,
             log_y,
             connections: true,
-            unit: if gamma {
+            unit: if gamma || along == Along::Time {
                 PressureUnit::Torr
             } else {
                 PressureUnit::Atm
@@ -310,12 +360,6 @@ impl Options {
             temp: Window::default(),
             search: String::new(),
         };
-        if along == Along::Time && log_x {
-            let time = &options.domain.seconds;
-            if let (Some(&lo), Some(&hi)) = (time.first(), time.last()) {
-                options.style.x.seed_decades(lo, hi);
-            }
-        }
         options.select_view();
         options
     }
@@ -330,6 +374,12 @@ impl Options {
             &self.along.title(self.unit),
             q.axis,
         );
+        if self.along == Along::Time && self.log_x {
+            let time = &self.domain.seconds;
+            if let (Some(&lo), Some(&hi)) = (time.first(), time.last()) {
+                self.style.x.seed_decades(lo, hi);
+            }
+        }
     }
 
     /// Retain the physical selection by name and raw bath values whenever
@@ -338,12 +388,29 @@ impl Options {
     pub fn update(&mut self, books: &[Book], q: Quantity) {
         let mut next = Self::new(books, q);
         let same = q == self.quantity;
-        let common = self
+        // A terminal bath scan and a time history can have precisely
+        // the same channel names. Enter the latter at all sampled times,
+        // never silently inherit a slice at the final output time.
+        let same_axes = self.domain.seconds.is_empty() == next.domain.seconds.is_empty();
+        // The cumulative column is named by the exit, its flux by q(exit).
+        // Keep exactly the requested channels when changing the observable.
+        let common = next
+            .domain
             .labels
-            .intersection(&next.domain.labels.iter().cloned().collect())
+            .iter()
+            .filter(|label| match (self.quantity, q) {
+                (Quantity::TimeYield, Quantity::Flux) => label
+                    .strip_prefix("q(")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .is_some_and(|s| self.labels.contains(s)),
+                (Quantity::Flux, Quantity::TimeYield) => {
+                    self.labels.contains(&format!("q({label})"))
+                }
+                _ => self.labels.contains(*label),
+            })
             .cloned()
             .collect::<BTreeSet<_>>();
-        if !common.is_empty() {
+        if same_axes && !common.is_empty() {
             next.labels = common;
         }
         let retain = |old: &BTreeSet<u64>, all: &[f64], target: &mut BTreeSet<u64>| {
@@ -356,17 +423,19 @@ impl Options {
                 *target = set;
             }
         };
-        retain(
-            &self.temperatures,
-            &next.domain.kelvin,
-            &mut next.temperatures,
-        );
-        retain(&self.pressures, &next.domain.torr, &mut next.pressures);
-        next.unit = self.unit;
+        if same_axes {
+            retain(
+                &self.temperatures,
+                &next.domain.kelvin,
+                &mut next.temperatures,
+            );
+            retain(&self.pressures, &next.domain.torr, &mut next.pressures);
+            next.unit = self.unit;
+        }
         next.style = std::mem::take(&mut self.style);
         next.views = std::mem::take(&mut self.views);
         next.connections = self.connections;
-        if !next.domain.kelvin.is_empty() {
+        if same_axes && !next.domain.kelvin.is_empty() {
             next.temp = std::mem::take(&mut self.temp);
             next.pressure = std::mem::take(&mut self.pressure);
         }
@@ -376,8 +445,9 @@ impl Options {
         if same {
             next.log_y = self.log_y;
         }
-        if self.along == Along::Time && !next.domain.seconds.is_empty()
-            || self.along != Along::Time && !next.domain.kelvin.is_empty()
+        if same_axes
+            && (self.along == Along::Time && !next.domain.seconds.is_empty()
+                || self.along != Along::Time && !next.domain.kelvin.is_empty())
         {
             next.along = self.along;
             next.log_x = self.log_x;
@@ -395,12 +465,12 @@ impl Options {
     pub fn change_axis(&mut self, to: Along) {
         if to != self.along {
             self.along = to;
-            self.select_view();
             if to == Along::Comparison {
                 self.log_y = false;
             }
             self.log_x = to == Along::Pressure
                 || to == Along::Time && self.domain.seconds.first().is_some_and(|&t| t > 0.);
+            self.select_view();
         }
     }
 
@@ -433,6 +503,7 @@ pub(super) struct Series {
     pub key: String,
     pub name: String,
     pub channel: String,
+    pub condition: String,
     pub run: usize,
     pub points: Vec<Point>,
     pub pen: figure::Pen,
@@ -529,6 +600,57 @@ fn fixed(key: &Key, o: &Options) -> String {
 }
 
 impl Selection {
+    /// For short temperature scans, label each equally spaced bath in K.
+    /// On a log ordinate use one interval per decade when this takes at
+    /// most eight labels. Recompute from the visible series on rerun so
+    /// a changed yield crossing 10% does not leave fractional log ticks.
+    /// This adjusts only automatic presentation, never the source samples.
+    pub fn temperature_ticks(&self, o: &mut Options) {
+        let (x, y) = self.scan_counts(o);
+        o.style.x.scan_ticks(x);
+        o.style.y.scan_ticks(y);
+    }
+
+    /// Determine the counts from distinct displayed temperatures and
+    /// finite positive observations on a log scale. Skip long grids
+    /// and other plot types without another pass over the samples.
+    fn scan_counts(&self, o: &Options) -> (Option<usize>, Option<usize>) {
+        if o.along != Along::Temperature || o.log_x || o.domain.kelvin.len() > 8 {
+            return (None, None);
+        }
+        let mut temperatures = BTreeSet::new();
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for point in self.series.iter().flat_map(|s| &s.points) {
+            let Some(y) = point
+                .sample
+                .value
+                .filter(|v| v.is_finite() && (!o.log_y || *v > 0.))
+            else {
+                continue;
+            };
+            // Bath temperatures are finite and positive, so their bit
+            // patterns sort in physical order without rounding grid keys.
+            temperatures.insert(point.x.to_bits());
+            lo = lo.min(y);
+            hi = hi.max(y);
+        }
+        let t: Vec<_> = temperatures.into_iter().map(f64::from_bits).collect();
+        let x = (t.len() >= 3).then_some(t.len()).filter(|_| {
+            let step = t[1] - t[0];
+            t.windows(2)
+                .all(|p| (p[1] - p[0] - step).abs() <= 1e-10 * step)
+        });
+        let y = if o.log_y && hi > lo {
+            let decades = hi.log10().ceil() - lo.log10().floor();
+            (3.0..=7.0)
+                .contains(&decades)
+                .then_some(decades as usize + 1)
+        } else {
+            None
+        };
+        (x, y)
+    }
+
     /// Calculate the visible series. A missing channel, incompatible method
     /// or unmatched time is reported. It never becomes an empty legend row.
     /// Colors identify a channel at fixed conditions. If only one such
@@ -549,7 +671,12 @@ impl Selection {
                 notes.push(format!("{run} has no {} output.", o.quantity.info().name));
                 continue;
             };
-            for label in &o.labels {
+            for label in o
+                .domain
+                .labels
+                .iter()
+                .filter(|label| o.labels.contains(*label))
+            {
                 let Some(data) = channels.get(label) else {
                     notes.push(format!("{run} has no “{label}” column."));
                     continue;
@@ -607,6 +734,7 @@ impl Selection {
                     series.push(Series {
                         key,
                         name,
+                        condition,
                         channel: label.clone(),
                         run: i,
                         points,

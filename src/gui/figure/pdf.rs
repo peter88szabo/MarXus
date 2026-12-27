@@ -102,10 +102,12 @@ fn color(out: &mut String, c: Color32, stroke: bool) {
 
 /// Convert screen geometry to PDF. A page transform flips the y axis once.
 /// Text matrices undo that flip locally, including for a vertical axis.
+/// For a physical sheet use its two inch dimensions directly (72 pt/in)
+/// rather than round-tripping the height through the logical scale.
 pub(super) fn encode(fig: &Figure, inches: f32) -> Vec<u8> {
     let w = inches * 72.;
     let s = w / fig.size.x;
-    let h = s * fig.size.y;
+    let h = fig.paper_inches.map_or(s * fig.size.y, |d| d.y * 72.);
     let mut out = format!("q\n{s:.9} 0 0 -{s:.9} 0 {h:.5} cm\n1 J 1 j\n");
     let mut fonts = [BTreeMap::new(), BTreeMap::new()];
     for mark in &fig.marks {

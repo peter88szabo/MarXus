@@ -69,10 +69,16 @@ impl Default for TimeIntegrationSettings {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimePoint {
     pub time_s: f64,
+    /// Integrated entrance amount through this sample. One for a unit
+    /// pulse, or t × 1 s⁻¹ for continuous formation starting from zero.
+    pub supplied_amount: f64,
     /// Total population of every well.
     pub well_populations: Vec<f64>,
     /// Yield accumulated in every exit (`TimeEvolution::exits`).
     pub exit_yields: Vec<f64>,
+    /// Instantaneous dY_x/dt in supplied amount units per second, in
+    /// exactly the same order as the cumulative exits.
+    pub exit_fluxes: Vec<f64>,
 }
 
 /// The time evolution at one condition.
@@ -177,6 +183,16 @@ pub(crate) struct MasterEquationSystem<'a> {
 const FACTOR_CACHE: usize = 4;
 
 impl<'a> MasterEquationSystem<'a> {
+    /// Evaluate the exit part of the linear ODE at the given grain
+    /// populations. Each loss coefficient k_xs has units s⁻¹. Constant
+    /// formation into an absorbing region bypasses the retained states
+    /// and contributes directly. Time-dependent source profiles, when
+    /// present in a prepared experiment, are added separately in rhs.
+    fn exit_flux(&self, x: usize, states: &[f64]) -> f64 {
+        self.exit_formation[x]
+            + self.exit_rates[x].iter().map(|&(s, k)| k * states[s]).sum::<f64>()
+    }
+
     /// The system of operator `op` with exits `exit_rates`, without formation; `sources` are added by the caller.
     pub(crate) fn new(op: &'a ChemicalActivationOperator, exit_rates: Vec<Vec<(usize, f64)>>) -> Result<Self, String> {
         let symmetrized = symmetrize(op)?;
@@ -341,9 +357,8 @@ impl StiffSystem for MasterEquationSystem<'_> {
         for s in 0..n {
             dydt[s] = self.formation[s] - jn[s];
         }
-        for (x, rates) in self.exit_rates.iter().enumerate() {
-            dydt[n + x] =
-                self.exit_formation[x] + rates.iter().map(|&(s, k)| k * y[s]).sum::<f64>();
+        for x in 0..self.exit_rates.len() {
+            dydt[n + x] = self.exit_flux(x, &y[..n]);
         }
         for source in &self.sources {
             let r = source.profile.rate(t);
@@ -514,10 +529,18 @@ pub fn integrate_master_equation(
         for (s, &(w, _)) in op.states.iter().enumerate() {
             well_populations[w] += y[s];
         }
+        // Sample the same RHS as the integrator before discarding the
+        // grain populations. Differencing rounded, log-spaced cumulative
+        // yields would lose the early pulse and late-time flux.
         points.push(TimePoint {
             time_s: t_out,
+            supplied_amount: match initial {
+                InitialState::Pulse => 1.0,
+                InitialState::ContinuousFormation => t_out,
+            },
             well_populations,
             exit_yields: y[n..].to_vec(),
+            exit_fluxes: (0..m).map(|x| system.exit_flux(x, &y[..n])).collect(),
         });
     }
     Ok(TimeEvolution {
@@ -638,6 +661,8 @@ mod tests {
         )
         .unwrap();
         for point in &evolution.points {
+            assert_eq!(point.supplied_amount, 1.0);
+            assert_eq!(point.exit_fluxes.len(), evolution.exits.len());
             let total: f64 =
                 point.well_populations.iter().sum::<f64>() + point.exit_yields.iter().sum::<f64>();
             assert!(
@@ -715,6 +740,30 @@ mod tests {
         let op =
             assemble_operator(&network, &conditions(t, p), &options(SteadyState::Final)).unwrap();
         let projected = project_source(&op, &f).unwrap();
+        // Unit formation supplies t units at t seconds. The late
+        // instantaneous flux is independently available from the
+        // retained state vector, even on a sparse logarithmic grid.
+        let last = evolution.points.last().unwrap();
+        assert_eq!(last.supplied_amount, last.time_s);
+        assert!((last.exit_fluxes.iter().sum::<f64>() - 1.0).abs() < 1e-6);
+        // The raw amounts sum to ten for ten seconds of unit feed.
+        // Reported fractions must still sum to 100%, including the
+        // surviving wells, independently of the chosen end time.
+        let groups = crate::masterequation::report_sections::time_integration_groups(
+            &network, &[t], &[p], std::slice::from_ref(&evolution), None, None,
+        );
+        let sum: f64 = groups[..2].iter().flat_map(|g| &g.quantities)
+            .map(|q| q.values[0][0].unwrap()).sum();
+        assert!((sum - 100.0).abs() < 1e-5, "{sum}");
+        let total = groups.last().unwrap().quantities[0].values[0][0].unwrap();
+        assert!((sum - total).abs() < 1e-10);
+        let (_, rates) = exit_definitions(&network, &op, false);
+        for (rate, &flux) in rates.iter().zip(&last.exit_fluxes) {
+            let expected = rate.iter()
+                .map(|&(s, k)| k * evolution.final_state_population[s])
+                .sum::<f64>();
+            assert_eq!(flux, expected);
+        }
         let steady = crate::masterequation::chemical_activation_steady_state::solve_steady_state(
             &op,
             &projected.on_states,

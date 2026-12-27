@@ -4,6 +4,8 @@
 //! solver entry as zero. The machine tables in report_sections.rs already
 //! convert normalized yields to percent. The direct time series in
 //! deck_cli.rs instead carry the supplied amounts.
+mod diagnostics;
+
 use super::{
     archive::{Run, State},
     insights::Summary,
@@ -30,6 +32,7 @@ pub(super) enum Quantity {
     EndNet,
     EndProduct,
     EndPopulation,
+    EndTotal,
     Branch,
     Fate,
     CseFate,
@@ -68,6 +71,21 @@ pub(super) enum Quantity {
     ComparisonPopulation,
     Absolute,
     Relative,
+    SteadyBalance,
+    SteadyResidual,
+    SumRule,
+    EigenRatio,
+    PrecisionFloor,
+    ChemicalEigenvalues,
+    RelaxationEigenvalue,
+    ModeProjection,
+    SpeciesCount,
+    Separation,
+    CseErrors,
+    CseCondition,
+    SpectralReturn,
+    YieldErrors,
+    CaptureResidual,
 }
 
 const FIRST: &str = "Rate coefficient  (s⁻¹)";
@@ -160,6 +178,11 @@ impl Quantity {
                 "Population  (%)",
                 "Population remaining in each well as a percentage of the formed adducts.",
             ),
+            EndTotal => (
+                "Population and exits · last time",
+                "Total accounted for  (%)",
+                "Sum of all well populations and accumulated exits in the terminal solver table.",
+            ),
             Branch => ("Thermal branching", "Branching  (%)", "Share of the total thermal decay coefficient k_uni."),
             Fate => (
                 "Thermal fate of a prepared well",
@@ -248,14 +271,14 @@ impl Quantity {
                 "CSE isomer-to-bimolecular equilibrium coefficient, unity at equilibrium.",
             ),
             Population => (
-                "Well populations",
-                "Population  (amount)",
-                "Population of each well, in the same units as the prepared amounts.",
+                "Well populations over time",
+                "Well population  (amount)",
+                "N(t) in each well, in units of the supplied population. A unit pulse starts with total population 1.",
             ),
             Flux => (
                 "Instantaneous exit flux",
                 "Flux  (amount s⁻¹)",
-                "Time derivative of the cumulative exit amount.",
+                "q(t) = dY/dt from the solver at each sampled time, in amount per second.",
             ),
             Hazard => (
                 "Instantaneous loss hazard",
@@ -275,7 +298,7 @@ impl Quantity {
             Injected => (
                 "Injected amounts",
                 "Injected amount",
-                "Cumulative material supplied by each preparation source.",
+                "Amount supplied through time t by each source. A unit pulse contributes 1, continuous unit formation contributes t in seconds.",
             ),
             Mean => ("Mean internal energy", "Energy  (cm⁻¹)", "Mean energy above the corresponding well minimum."),
             Tail => (
@@ -321,6 +344,21 @@ impl Quantity {
                 "Absolute deviation",
                 "Largest absolute deviation on the output grid.",
             ),
+            SteadyBalance => ("Steady-state mass balance", "Total fraction", "Sum of all steady exit, stabilization and sink fractions. The target is 1."),
+            SteadyResidual => ("Steady-state solve residual", "Relative residual", "Relative residual of J N = F for the specified formation source."),
+            SumRule => ("Thermal sum rule", "Relative deviation", "Relative difference |λ₁ − k_uni| / k_uni for the thermal eigenpair."),
+            EigenRatio => ("Thermal mode separation", "λ₂ / k_uni", "Second eigenvalue divided by the thermal loss rate. Larger values indicate greater separation."),
+            PrecisionFloor => ("Eigenvalue precision floor", "Precision floor  (s⁻¹)", "Numerical resolution estimate for the decay eigenvalues."),
+            ChemicalEigenvalues => ("Chemical eigenvalues", "Eigenvalue  (s⁻¹)", "CSE decay modes in solver order at each bath. Mode indices do not identify a fixed well across mergers."),
+            RelaxationEigenvalue => ("Lowest relaxation eigenvalue", "Eigenvalue  (s⁻¹)", "Lowest relaxation eigenvalue above the CSE subspace, as printed with each rate matrix."),
+            ModeProjection => ("Relaxational projections", "Projection", "Relaxational projections from the CSE matrix header in solver order."),
+            SpeciesCount => ("Kinetic species count", "Number of species", "Number of retained CSE species after well merging."),
+            Separation => ("CSE mode separation", "λ_N / λ_(N+1)", "Last chemical eigenvalue divided by the lowest relaxation eigenvalue."),
+            CseErrors => ("CSE numerical errors", "Dimensionless deviation", "Loss and detailed balance, eigenpair residual and orthogonality diagnostics. Check solver status before interpretation."),
+            CseCondition => ("CSE conditioning", "Dimensionless ratio", "Condition estimates for the CSE projection and yield chain, and the reported cancellation ratio."),
+            SpectralReturn => ("CSE spectral return", SECOND, "Prompt and eventual spectral return coefficients and the absolute deviation of the prompt return."),
+            YieldErrors => ("Long-time yield diagnostics", "Dimensionless deviation", "Loss balance, fate normalization and eventual return checks for the reduced yield chain."),
+            CaptureResidual => ("Capture fate residual", SECOND, "Residual in the balance of capture and eventual fates."),
             Relative => (
                 "Direct vs CSE · relative error",
                 "Relative deviation",
@@ -380,6 +418,12 @@ pub(super) struct Book {
     /// particular a familiar filename or product label is insufficient.
     pub matched: Option<super::examples::Example>,
     pub reactant: Option<String>,
+    /// Origin and normalization of the recorded time coordinate. An old
+    /// CSV with no solution metadata must not be called a unit pulse.
+    pub time_source: Option<&'static str>,
+    /// Keep the solver's order in a transient network (e.g. G2 before
+    /// G13). The map of samples itself is sorted by exact channel name.
+    pub time_columns: BTreeMap<Quantity, Vec<String>>,
     pub data: BTreeMap<Quantity, Channels>,
     pub warnings: Vec<String>,
 }
@@ -428,6 +472,8 @@ fn grid_column(title: &str, header: &str) -> Option<(Quantity, String)> {
         EndYield
     } else if starts("Populations left in the wells") {
         EndPopulation
+    } else if phase == "time integration" && starts("Total: populations + yields") {
+        EndTotal
     } else if starts("Long-time yields, total") {
         LongTime
     } else if starts("Long-time yields, direct") {
@@ -468,15 +514,19 @@ fn grid_column(title: &str, header: &str) -> Option<(Quantity, String)> {
     } else if starts("Association by detailed balance") {
         Association
     } else if starts("Capture, return and net reaction of ") {
-        if !matches!(header, "capture" | "return" | "net") {
-            return None;
-        }
         let pair = group
             .strip_prefix("Capture, return and net reaction of ")?
             .split_whitespace()
             .next()?
             .trim_end_matches(':');
-        return Some((Capture, format!("{pair} {name}")));
+        let q = match header {
+            "capture" | "return" | "net" => Capture,
+            "return spectral" | "return abs. deviation" | "eventual return spectral" if cse => {
+                SpectralReturn
+            }
+            _ => return None,
+        };
+        return Some((q, format!("{pair} {name}")));
     } else if starts("Bimolecular-to-bimolecular rate coefficients")
         || starts("Bimolecular-to-well rate coefficients")
     {
@@ -506,6 +556,24 @@ fn grid_column(title: &str, header: &str) -> Option<(Quantity, String)> {
         } else {
             return None;
         }
+    } else if cse && starts("Diagnostics of the CSE solution") {
+        match header {
+            "species" => SpeciesCount,
+            "separation" => Separation,
+            "loss balance" | "detailed bal." | "eigen rel. residual" | "orthogonality" => CseErrors,
+            "projection cond." | "cancellation" => CseCondition,
+            // Status codes are categorical and remain in the solver table.
+            _ => return None,
+        }
+    } else if cse && starts("Yield chain diagnostics of ") {
+        match header {
+            "loss balance" | "fate mass deviation" | "eventual return relative deviation" => {
+                YieldErrors
+            }
+            "chain inverse condition" => CseCondition,
+            "capture fate residual (cm^3/s)" => CaptureResidual,
+            _ => return None,
+        }
     } else if cse && starts("Isomer-to-bimolecular equilibrium coefficients") {
         Kappa
     } else {
@@ -517,7 +585,7 @@ fn grid_column(title: &str, header: &str) -> Option<(Quantity, String)> {
 /// A time trace is an amount unless an explicit report table defines its
 /// normalization. In particular a shaped pulse need not inject one molecule
 /// in the observation window. Never label an arbitrary amount as percent.
-fn time_column(title: &str, h: &str) -> Option<(Quantity, String)> {
+pub(super) fn time_column(title: &str, h: &str) -> Option<(Quantity, String)> {
     use Quantity::*;
     let kind = if title.starts_with("CSE description in time") {
         if h.starts_with("Y(") {
@@ -533,7 +601,7 @@ fn time_column(title: &str, h: &str) -> Option<(Quantity, String)> {
         }
     } else if h.starts_with("N(") {
         Population
-    } else if (title.starts_with("time evolution:") && !h.is_empty()) || h.starts_with("Y(") {
+    } else if h.starts_with("Y(") {
         TimeYield
     } else if h.starts_with("q(") {
         Flux
@@ -563,6 +631,12 @@ fn time_column(title: &str, h: &str) -> Option<(Quantity, String)> {
         Incubation
     } else if h.starts_with("Z(") {
         Collisions
+    } else if title.starts_with("time evolution:")
+        && (h.contains("->") || h.starts_with("escape(") || h.starts_with("stab("))
+    {
+        // Direct runs use the bare channel name for cumulative yield.
+        // Match it last so q(A->P) can never be mistaken for Y(A->P).
+        TimeYield
     } else {
         return None;
     };
@@ -577,6 +651,32 @@ fn time_column(title: &str, h: &str) -> Option<(Quantity, String)> {
 }
 
 impl Book {
+    /// Use the actual time columns before the deck's example defaults.
+    /// An input can be run with a different method via the run controls.
+    pub fn preferred(&self) -> Quantity {
+        use Quantity::*;
+        if self.data.contains_key(&Population) {
+            return Population;
+        }
+        if let Some(example) = self.matched {
+            return example.info().sample.initial;
+        }
+        [OverallYield, ProductYield, LongTime]
+            .into_iter()
+            .find(|q| {
+                self.data
+                    .get(q)
+                    .is_some_and(|c| c.contains_key("R->P5") && c.contains_key("R->P7"))
+            })
+            .or_else(|| {
+                [Thermal, Yield, PreparedYield, LongTime, Phenomenological]
+                    .into_iter()
+                    .find(|q| self.data.contains_key(q))
+            })
+            .or_else(|| self.data.keys().next().copied())
+            .unwrap_or(LongTime)
+    }
+
     /// Recognize the labeled product pair on a modified copy for the
     /// selection and numerical readout only. An overlay still requires
     /// the digest and settings of a complete, verified baseline.
@@ -627,10 +727,30 @@ impl Book {
                 .and_then(|(_, v)| v.split_whitespace().next())
                 .map(|x| x.trim_end_matches(':').to_owned())
         });
+        let time_source = if primary
+            .tables
+            .iter()
+            .any(|t| t.title.starts_with("prepared time integration"))
+        {
+            Some("Prepared source")
+        } else {
+            primary.model_settings.iter().find_map(|setting| {
+                let plan = setting.strip_prefix("setting.solution: TimeIntegration(")?;
+                if plan.contains("initial_state: Pulse") {
+                    Some("Pulse · unit initial amount")
+                } else if plan.contains("initial_state: ContinuousFormation") {
+                    Some("Continuous formation · 1 unit/s")
+                } else {
+                    None
+                }
+            })
+        };
         let mut book = Self {
             run,
             matched: super::examples::Example::matching_gamma(primary, tables),
             reactant,
+            time_source,
+            time_columns: BTreeMap::new(),
             data: BTreeMap::new(),
             warnings,
         };
@@ -651,6 +771,7 @@ impl Book {
                 book.grid(table, remaining, true)?;
             }
         }
+        book.cse_spectra(primary, remaining)?;
         book.species_branching(tables, remaining)?;
         // Use the very same single-channel test as Overview. Keep the
         // original printed values in Tables for independent verification.
@@ -663,7 +784,7 @@ impl Book {
         });
         if book.data.is_empty() {
             return Err(
-                "No supported finite observable was found. Inspect Tables & plot for the original columns."
+                "No supported finite observable was found. Open Tables and choose All solver tables for the original columns."
                     .into(),
             );
         }
@@ -792,6 +913,23 @@ impl Book {
                 // to evaluate k_uni. Fractions are dimensionless.
                 match (steady, eigen, h.as_str()) {
                     (true, false, "k_tot[1/s]") => Some((Quantity::SteadyLoss, "k_tot".to_owned())),
+                    (true, false, "mass_balance") => {
+                        Some((Quantity::SteadyBalance, "mass balance".into()))
+                    }
+                    (true, false, "residual") => {
+                        Some((Quantity::SteadyResidual, "residual".into()))
+                    }
+                    // These three are also in the companion diagnostics
+                    // group. Use the primary values exactly once.
+                    (false, true, "precision_floor[1/s]") => {
+                        Some((Quantity::PrecisionFloor, "floor".into()))
+                    }
+                    (false, true, "sum_rule_deviation") => {
+                        Some((Quantity::SumRule, "sum rule".into()))
+                    }
+                    (false, true, "lambda_2/k_uni") => {
+                        Some((Quantity::EigenRatio, "λ₂ / k_uni".into()))
+                    }
                     (true, false, h) => h
                         .strip_prefix("fpop(")
                         .and_then(|v| v.strip_suffix(')'))
@@ -859,7 +997,15 @@ impl Book {
                 label.push_str(&format!("  [{}]", *n));
             }
             Self::reserve(remaining, table.rows.len())?;
-            let series = self.data.entry(qty).or_default().entry(label).or_default();
+            let series = self
+                .data
+                .entry(qty)
+                .or_default()
+                .entry(label.clone())
+                .or_insert_with(|| {
+                    self.time_columns.entry(qty).or_default().push(label);
+                    Vec::new()
+                });
             for row in &table.rows {
                 let t = cell(row, 0)
                     .filter(|v| *v >= 0.)
@@ -896,6 +1042,52 @@ mod tests {
             },
         };
         Book::read(run, &primary, &tables, &mut 10000)
+    }
+
+    /// Direct integration uses bare exit names. Historical results lack
+    /// instantaneous flux. An end-point scan must never replace the time
+    /// grid, even if a channel name and the temperature grid are shared.
+    #[test]
+    fn direct_time_curves_restore_all_seconds_and_keep_exit_columns_distinct() {
+        use super::super::plotting::{Along, Options, Selection};
+        use Quantity::*;
+        let main = "# time evolution: T = 300 K, p = 760 Torr\n\
+            t[s],N(G2),N(G4),G4->P5,escape(G4),q(G4->P5),q(escape(G4)),injected(entrance),k_inst,balance\n\
+            1e-9,0.8,0.1,0.08,0.02,0.4,0.05,1,0.5,0\n\
+            1e-3,0,0,0.95,0.05,0,0,1,,0\n";
+        let end = "# time integration: Populations left in the wells at the last output time (% of the formed adducts)\n\
+            T[K],P[Torr],N(G2),N(G4)\n300,760,0,0\n400,760,0,0\n";
+        let book = example(main, end).unwrap();
+        assert_eq!(book.preferred(), Population);
+        assert_eq!(book.data[&TimeYield].len(), 2);
+        assert_eq!(book.data[&TimeYield]["G4->P5"][1].value, Some(0.95));
+        assert_eq!(book.data[&Flux]["q(G4->P5)"][0].value, Some(0.4));
+        assert_eq!(book.data[&Hazard]["k_inst"][1].value, None);
+        let books = [book];
+        let mut o = Options::new(&books, EndPopulation);
+        assert_eq!(o.along, Along::Temperature);
+        for q in [Population, TimeYield, Flux, Injected, Hazard, Balance] {
+            o.update(&books, q);
+            assert_eq!(o.along, Along::Time);
+            assert!(o.log_x);
+            let selection = Selection::build(&books, &o).unwrap();
+            assert!(selection.series.iter().all(|s| s.points.len() == 2));
+            assert_eq!(
+                selection.csv(&books, &o).lines().count(),
+                1 + 2 * selection.series.len()
+            );
+        }
+        o.update(&books, TimeYield);
+        o.labels.remove("G4->P5");
+        o.update(&books, Flux);
+        assert_eq!(o.labels.iter().next().unwrap(), "q(escape(G4))");
+        assert_eq!(o.labels.len(), 1);
+        o.update(&books, TimeYield);
+        assert_eq!(o.labels.iter().next().unwrap(), "escape(G4)");
+        let legacy = example("# time evolution: T = 300 K, p = 760 Torr\nt[s],N(G2),G4->P5,escape(G4)\n1e-9,0.9,0.08,0.02\n", end).unwrap();
+        assert_eq!(legacy.data[&TimeYield].len(), 2);
+        assert!(!legacy.data.contains_key(&Flux));
+        assert_eq!(legacy.time_source, None);
     }
 
     /// Assert that label, dimensionality and normalization come from the

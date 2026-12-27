@@ -181,6 +181,11 @@ fn io(error: std::io::Error) -> String {
     error.to_string()
 }
 
+/// Write one fixed bath on its sampled time grid (s). Preserve the
+/// original leading columns N_w and Y_x in source amount units, then
+/// append the instantaneous q_x (amount/s), cumulative input, loss per
+/// surviving molecule (s⁻¹) and dimensionless population imbalance.
+/// A vanishing surviving population leaves the hazard undefined.
 fn write_direct_time_evolution_machine<W: Write>(
     machine: &mut W,
     network: &ChemicalActivationNetwork,
@@ -194,6 +199,8 @@ fn write_direct_time_evolution_machine<W: Write>(
     let mut header = vec!["t[s]".to_string()];
     header.extend(network.wells.iter().map(|w| format!("N({})", w.name)));
     header.extend(evolution.exits.iter().cloned());
+    header.extend(evolution.exits.iter().map(|x| format!("q({x})")));
+    header.extend(["injected(entrance)".into(), "k_inst".into(), "balance".into()]);
     let header: Vec<String> = header.iter().map(|field| csv_label(field)).collect();
     writeln!(machine, "{}", header.join(","))?;
     for point in &evolution.points {
@@ -203,8 +210,22 @@ fn write_direct_time_evolution_machine<W: Write>(
                 .well_populations
                 .iter()
                 .chain(&point.exit_yields)
+                .chain(&point.exit_fluxes)
                 .map(|v| format!("{v:.6e}")),
         );
+        let population = point.well_populations.iter().sum::<f64>();
+        let present = population + point.exit_yields.iter().sum::<f64>();
+        let supplied = point.supplied_amount;
+        // All direct output times are positive, so both a pulse and
+        // continuous unit formation have already supplied some material.
+        let balance = (present - supplied) / supplied;
+        row.push(format!("{supplied:.6e}"));
+        row.push(if population > 0.0 {
+            format!("{:.6e}", point.exit_fluxes.iter().sum::<f64>() / population)
+        } else {
+            String::new()
+        });
+        row.push(format!("{balance:.6e}"));
         writeln!(machine, "{}", row.join(","))?;
     }
     Ok(())
@@ -256,7 +277,9 @@ fn direct_evolution_result_estimate(network: &ChemicalActivationNetwork, times: 
     let (grains, wells, _, exits) = network_result_counts(network);
     estimated_result_bytes(
         times
-            .saturating_mul(wells.saturating_add(exits).saturating_add(4))
+            // Per point retain N, Y and q. Include three Vec descriptors
+            // and the two scalar fields in the concurrent result budget.
+            .saturating_mul(wells.saturating_add(exits.saturating_mul(2)).saturating_add(11))
             .saturating_add(grains)
             .saturating_add(16usize.saturating_mul(exits)),
     )

@@ -16,6 +16,14 @@ pub(in crate::gui) struct AxisStyle {
     pub ticks: usize,
     numbers: usize,
     minors: usize,
+    /// Old layouts contain explicit counts. Preserve those counts on
+    /// load, even if they happen to match today's default.
+    #[serde(default)]
+    follow_samples: bool,
+    /// Valid only for the current selection. Recompute on redraw because
+    /// a different series may have a different temperature or yield range.
+    #[serde(skip)]
+    scan_grid: bool,
     grid: usize,
     notation: Notation,
     precision: usize,
@@ -32,6 +40,8 @@ impl Default for AxisStyle {
             ticks: 6,
             numbers: 6,
             minors: 0,
+            follow_samples: true,
+            scan_grid: false,
             grid: 1,
             notation: Notation::Auto,
             precision: 2,
@@ -48,18 +58,36 @@ fn whole_decades(lo: f64, hi: f64) -> bool {
 }
 
 impl AxisStyle {
+    /// Use the selected scan to propose a small number of labels. A change
+    /// to the counts or limits takes priority until the axis is reset.
+    pub fn scan_ticks(&mut self, count: Option<usize>) {
+        self.scan_grid = false;
+        if !self.follow_samples || !self.min.trim().is_empty() || !self.max.trim().is_empty() {
+            return;
+        }
+        if let Some(count) = count.filter(|n| (3..=8).contains(n)) {
+            self.scan_grid = true;
+            self.ticks = count;
+            self.numbers = count;
+        }
+    }
+
     /// For an initial log-time view spanning whole decades, prefer labeled
     /// ticks at powers of ten. Example: 1 ps to 1 ms in seconds gives the
     /// four endpoints of three-decade intervals. Minor ticks recover the
     /// two intervening powers of ten. Keep arbitrary grids at the usual
-    /// default. Use this once, before the user edits or restores a layout.
+    /// default. Preserve explicit limits and hand-edited tick counts.
     pub fn seed_decades(&mut self, lo: f64, hi: f64) {
+        if !self.follow_samples || !self.min.trim().is_empty() || !self.max.trim().is_empty() {
+            return;
+        }
         let span = hi.log10() - lo.log10();
         if !(3.0..=60.0).contains(&span) || !whole_decades(lo.log10(), hi.log10()) {
             return;
         }
         let count = span.round() as usize;
-        if let Some(n) = [4, 5, 3, 6]
+        // The default 1 ps to 100 s window spans fourteen decades.
+        if let Some(n) = [4, 5, 3, 6, 7]
             .into_iter()
             .find(|&n| count.is_multiple_of(n) && count / n <= 11)
         {
@@ -131,6 +159,7 @@ impl AxisStyle {
                 return;
             }
             ui.horizontal_wrapped(|ui| {
+                let old = (self.ticks, self.numbers, self.minors);
                 let all = self.numbers == self.ticks;
                 if ui
                     .add(
@@ -162,6 +191,9 @@ impl AxisStyle {
                         .prefix("Minor  "),
                 )
                 .on_hover_text("Extra small tick marks per major interval.");
+                if old != (self.ticks, self.numbers, self.minors) {
+                    self.follow_samples = false;
+                }
                 ui.add(
                     egui::DragValue::new(&mut self.grid)
                         .range(0..=10)
@@ -273,7 +305,15 @@ impl Axis {
         let mut end = b;
         let exact_decades =
             log && whole_decades(a, b) && (raw - raw.round()).abs() < 1e-10 && raw >= 0.99;
-        if (lower.is_none() || upper.is_none()) && !exact_decades {
+        if style.scan_grid && lower.is_none() && upper.is_none() {
+            // Linear baths keep the exact sample endpoints, even when
+            // the first temperature is off a round number (e.g. 273.15 K).
+            // For trace yields round the limits out to powers of ten.
+            if log {
+                start = a.floor();
+                end = b.ceil();
+            }
+        } else if (lower.is_none() || upper.is_none()) && !exact_decades {
             for factor in [
                 1., 1.2, 1.5, 2., 2.5, 3., 4., 5., 6., 7.5, 8., 10., 12., 15., 20.,
             ] {
@@ -515,8 +555,12 @@ pub(in crate::gui) struct Style {
     #[serde(default)]
     pub every_marker: bool,
     pub height: f32,
+    #[serde(default)]
+    pub paper: Paper,
     pub decimals: usize,
     pub show_title: bool,
+    #[serde(default)]
+    pub hide_caption: bool,
     pub show_legend: bool,
     #[serde(default, skip_serializing_if = "series::Choices::is_empty")]
     pub(super) choices: series::Choices,
@@ -548,8 +592,10 @@ impl Default for Style {
             marker: 3.5,
             every_marker: false,
             height: 255.,
+            paper: paper::Paper::Single,
             decimals: 2,
             show_title: true,
+            hide_caption: false,
             show_legend: true,
             choices: Default::default(),
             layout: Layout::default(),
@@ -592,6 +638,7 @@ impl Style {
             || !(0.5..=9.).contains(&self.line_width)
             || !(0.0..=14.).contains(&self.marker)
             || !(130.0..=1200.).contains(&self.height)
+            || !self.paper.valid()
             || self.decimals > 8
             || self.title.chars().count() > 4096
         {
@@ -631,9 +678,14 @@ impl Style {
                 ui.checkbox(&mut self.show_title, "Title");
                 ui.add(egui::TextEdit::singleline(&mut self.title).desired_width(286.).hint_text(names.main));
                 ui.checkbox(&mut self.show_legend, "Legend");
+                if !pes {
+                    ui.toggle_value(&mut self.hide_caption, "Hide caption")
+                        .on_hover_text("Omit the run details from the figure. Keep conditions and units in the manuscript caption.");
+                }
                 if ui.button("Restore defaults").clicked() {
                     let layout = std::mem::take(&mut self.layout);
                     *self = Self { layout, expanded: true, ..Self::default() };
+                    if pes { self.paper = Paper::Double; }
                     self.layout.styles.retain(|part, _| matches!(part, Part::Note(_)));
                     self.layout.border = false;
                     self.layout.stack = false;
@@ -662,7 +714,9 @@ impl Style {
                         "For connected curves, draw a symbol at every point kept for rendering. Turn off Lines for every original sample.",
                     );
                 }
-                ui.add(egui::DragValue::new(&mut self.height).speed(1.).range(130.0..=1200.).prefix("Plot height  "));
+                if self.paper.inches().is_none() {
+                    ui.add(egui::DragValue::new(&mut self.height).speed(1.).range(130.0..=1200.).prefix("Plot height  "));
+                }
             });
             theme::hint(
                 ui,
@@ -671,9 +725,10 @@ impl Style {
         });
     }
 
-    /// Build a paper frame with enough space for the actual tick strings,
-    /// title, caption and the optional annotation margin above and below a
-    /// PES. The caller adds the data and extends the page for a legend.
+    /// Reserve the actual tick strings, headings, legend and axis titles.
+    /// The last argument gives the minimum logical width required by bar
+    /// categories or stationary points and all visible legend labels.
+    /// Only the free-width layout depends on the window size.
     pub fn frame(
         &self,
         width: f32,
@@ -681,6 +736,7 @@ impl Style {
         xt: Option<&TickSet>,
         yt: &TickSet,
         pad: f32,
+        (minimum_width, labels): (f32, &[&str]),
     ) -> Frame {
         let pick = |custom: &str, default: &str| {
             if custom.trim().is_empty() {
@@ -708,17 +764,6 @@ impl Style {
         let left = (ytitle * 1.35 + ny + 34.).max(nx * 0.55 + 12.);
         let right = (nx * 0.55 + 10.).max(19.);
         let xnums = if nx > 0. { xnum * 1.25 + 12. } else { 0. };
-        let title_h = if title.is_empty() {
-            0.
-        } else {
-            title_size * 1.3 + 2.
-        };
-        let note_h = if names.note.is_empty() {
-            0.
-        } else {
-            caption_size * 1.3 + 3.
-        };
-        let top = 12. + title_h + note_h + ynum * 0.65 + pad;
         let bottom = 14. + xtitle * 1.32 + xnums + pad;
         let gaps = |axis: &AxisStyle| {
             if axis.numbers < 2 {
@@ -732,30 +777,71 @@ impl Style {
         } else {
             0.
         };
-        let min_y = gaps(&self.y) * ynum * 1.44;
-        let w = width
-            .max(measure(&title, title_size, true) + 40.)
-            .max(measure(names.note, caption_size, false) + 38.)
+        let min_y = (gaps(&self.y) * ynum * 1.44).max(measure(&y, ytitle, true) + 12.);
+        let inches = self.paper.inches();
+        let caption = if self.hide_caption { "" } else { names.note };
+        let mut w = inches
+            .map_or(width, |d| d.x * paper::UNITS_PER_INCH)
+            .max(minimum_width)
             .max(left + right + measure(&x, xtitle, true) + 20.)
-            .max(left + right + min_x);
-        let h = self.height.max(measure(&y, ytitle, true) + 12.).max(min_y);
+            .max(left + right + min_x.max(110.));
+        if inches.is_none() {
+            w = w
+                .max(measure(&title, title_size, true) + 40.)
+                .max(measure(caption, caption_size, false) + 38.);
+        }
+        let headings = |w: f32| {
+            let main = layout::wrap(&title, title_size, true, w - 38.);
+            let note = layout::wrap(caption, caption_size, false, w - 38.);
+            let title_h = if main.is_empty() {
+                0.
+            } else {
+                main.len() as f32 * title_size * 1.3 + 2.
+            };
+            let note_h = if note.is_empty() {
+                0.
+            } else {
+                note.len() as f32 * caption_size * 1.3 + 3.
+            };
+            let top = 12. + title_h + note_h + ynum * 0.65 + pad;
+            (main, note, title_h, top)
+        };
+        let key_h = |w| {
+            if self.show_legend {
+                let font = layout.size(&Part::Legend, self.legend_size);
+                layout::Legend::arrange(labels.iter().copied(), w, font, layout.stack).margin()
+            } else {
+                0.
+            }
+        };
+        // On a very crowded sheet increase the logical dimensions together,
+        // retaining the requested aspect. Reflow the key and headings at
+        // the wider measure, never stretch axes or text on the final image.
+        let mut header = headings(w);
+        let h = if let Some(page) = inches {
+            let mut margin = key_h(w);
+            let minimum = min_y.max(130.);
+            let need = (header.3 + minimum + bottom + margin) * page.x / page.y;
+            if need > w {
+                w = need;
+                header = headings(w);
+                margin = key_h(w);
+            }
+            w * page.y / page.x - header.3 - bottom - margin
+        } else {
+            self.height.max(min_y)
+        };
+        let (main, note, title_h, top) = header;
         let r = Rect::from_min_max(pos2(left, top), pos2(w - right, top + h));
         let mut f = Figure::new(w, top + h + bottom);
+        f.paper_inches = inches;
         f.set_plot(r);
-        f.heading(
-            layout,
-            Part::Title,
-            pos2(19., 10.),
-            Align2::LEFT_TOP,
-            &title,
-            title_size,
-        );
-        f.heading(
+        f.heading_lines(layout, Part::Title, pos2(19., 10.), &main, title_size);
+        f.heading_lines(
             layout,
             Part::Caption,
             pos2(19., 10. + title_h),
-            Align2::LEFT_TOP,
-            names.note,
+            &note,
             caption_size,
         );
         if let Some(t) = xt {
@@ -785,6 +871,38 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The edited B4P5 result just exceeds 10% at 330 K. Its log axis
+    /// should include that point above the 10% tick. A saved manual grid
+    /// or user limits must take priority on the next run.
+    #[test]
+    fn scan_tick_counts_respect_user_and_legacy_settings() {
+        let mut style = AxisStyle::default();
+        style.scan_ticks(Some(7));
+        let temperatures = Axis::new(273.15, 333.15, false, &style).unwrap();
+        assert_eq!((temperatures.low, temperatures.high), (273.15, 333.15));
+        let axis = Axis::new(1.95e-4, 10.50324, true, &style).unwrap();
+        assert_eq!((axis.low, axis.high), (-4., 2.));
+        let ticks = TickSet::new(axis, &style);
+        assert_eq!(
+            ticks
+                .labels
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["1e-4", "0.001", "0.01", "0.1", "1", "10", "100"]
+        );
+        style.max = "12".into();
+        style.scan_ticks(Some(4));
+        assert_eq!(style.ticks, 7);
+        style.max.clear();
+        let mut json = serde_json::to_value(&style).unwrap();
+        json.as_object_mut().unwrap().remove("follow_samples");
+        let mut legacy: AxisStyle = serde_json::from_value(json).unwrap();
+        legacy.scan_ticks(Some(6));
+        assert_eq!((legacy.ticks, legacy.numbers), (7, 7));
+    }
     /// Verify that physical labels, logarithms and the view window share
     /// an inverse map and that the number count is independent of ticks.
     #[test]
@@ -823,6 +941,8 @@ mod tests {
             style.seed_decades(left, 1e-3);
             assert_eq!(style.ticks, 6);
         }
+        style.seed_decades(1e-12, 100.);
+        assert_eq!((style.ticks, style.numbers, style.minors), (8, 8, 1));
         style.seed_decades(1e-12, 1e-3);
         assert_eq!((style.ticks, style.numbers, style.minors), (4, 4, 2));
         let axis = Axis::new(1e-12, 1e-3, true, &style).unwrap();

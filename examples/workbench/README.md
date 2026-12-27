@@ -1,6 +1,8 @@
 # Workbench examples
 
-Press **Alt+0**, choose an example, then press **Run example** to calculate or **Load example** to edit it first. F6 checks the loaded copy and F5 runs it. **View results** opens the stored calculation without changing the current document. The 16 runnable entries include 22 input and output pairs when the Gamma scans and CSE calculations are counted separately. The library also offers 11 original validation inputs and four PES-only entries.
+Press **Alt+0**, choose an example, then press **F5** or **Run example**. Each of the 16 entries opens a complete master-equation calculation. Counting the separate Gamma barrier heights and CSE calculations gives 22 input and output pairs. Every diagram uses the same input as the run button.
+
+**Load example** opens an editable copy. F6 checks that copy and F5 runs it. **View results** shows the stored calculation without changing the current document.
 
 These teaching calculations exercise four master-equation methods. A successful calculation checks the workflow. Assess graining, input data, physical assumptions and method validity separately before using a rate in a mechanism.
 
@@ -14,25 +16,15 @@ Click the diagram or **View full PES**. Use the system picker at the top to swit
 | --- | ---: | ---: | ---: | ---: | --- |
 | Z,Z-OH-allyl + O₂, Case 1 | 5 | 4 | 9 | 17 | April 2026 model, product yields, barrier scan and CSE rates |
 | Z,Z-OH-allyl + O₂, Case 2 | 5 | 4 | 9 | 16 | November 2025 model with G13, product yields, barrier scan and CSE rates |
-| Acetyl + O₂ at 298 K | 2 | 3 | 4 | 6 | MESMER-derived inputs with two dummy exits, runnable variant |
-| [Vinyl + O₂](surfaces/c2h3o2.json) | 8 | 9 | 19 | 33 | PES only |
-| [C₃H₃ isomers](surfaces/c3h3.json) | 6 | 4 | 16 | 20 | PES only |
-| [Nitromethane](surfaces/ch3no2.json) | 4 | 5 | 10 | 14 | PES only |
-| [Ethyl + O₂](surfaces/c2h5o2.json) | 2 | 5 | 7 | 10 | PES only |
+| [Acetyl + O₂ at 298 K](acetyl.inp) | 2 | 3 | 4 | 6 | Stabilization in He at seven pressures, with two dummy exits |
 
 **Reading the diagram.** The ordinate is the input zero-point-corrected energy minus the selected reference, multiplied by 4.184 for kJ/mol. For example, with R as zero, the Case 1 values for G2, B23 and P5 are −16.40, +3.10 and −28.90 kcal/mol. None of these levels receives a second ZPE correction. Horizontal placement reduces overlap and has no physical scale. Splines and straight lines represent connectivity. Only a horizontal bar represents an assigned energy. A crossing of two curves does not create another state.
 
 **Channel models.** B12 connects R and G2 without a unique tight saddle. B6P7 connects **G4 and P7** in Case 1, but **G6 and P7** in Case 2. The plot follows the supplied endpoints. In Case 2 B6P7 is also a phase-space channel. Dashed links identify connections without a single fixed tight saddle. Escape rates are listed in s⁻¹. Dummy exits are identified by name in the key without assigning them a zero energy.
 
-**Provenance.** The four additional MESS surfaces contain energies and connectivity only. The original inputs use external Rotd files, variational paths or other models outside the supported MarXus kinetics input. Each JSON file records its source filename, SHA-256, E + ZPE values in kcal/mol, the explicit barrier endpoints and the type of connection. A null value means no unique fixed energy was assigned. In particular a tabulated-core offset is not a transition-state energy. To check the records against the corresponding MESS examples, set `EX` to this directory and `MESS_EXAMPLES` to the directory containing the four original example subdirectories, then run the following command from a calculation directory.
-
-```sh
-python3 "$EX/surfaces/extract.py" "$MESS_EXAMPLES" --out "$EX/surfaces" --check
-```
-
 ## Five-well Gamma calculations
 
-Use **Start → Case 1** or **Case 2** and press **Run example**. Press **Load example** to work on a copy or **View results** to inspect the stored numbers immediately. Each family has one entry. Select **CSE rates · diagnostic** in **Examples** for a separate, slower eigensolve. The original, unchanged input is available under **Original MESS input**.
+Use **Start → Case 1** or **Case 2** and press **Run example**. Press **Load example** to work on a copy or **View results** to inspect the stored numbers immediately. Each family has one entry. Select **CSE rates · diagnostic** in **Examples** for a separate, slower eigensolve. Select a B4P5 height in **Product yields** to choose a scan point. **Preview MarXus input** shows the exact input you will run.
 
 The two networks include R and the channels P1, P5 (IEPOX + OH), P7 (hemiacetal + HO₂) and G4 escape. The table gives percentages of eventual net reaction at 300 K and 760 Torr. The MESS columns use independently reconstructed eventual yields from the signed species tables.
 
@@ -52,7 +44,9 @@ The two networks include R and the channels P1, P5 (IEPOX + OH), P7 (hemiacetal 
 
 **What to check in the source.** The Case 1 B6P7 record names G4 even though its mnemonic and its 14.7 kcal/mol Eckart depth suggest G6. Its height above G4 is 16.1 kcal/mol. B4P5 retains the two supplied depths, 17.0 and 23.0 kcal/mol, as the saddle changes. The 11.5 kcal/mol saddle lies 18.0 and 24.0 kcal/mol above the respective E + ZPE endpoints. Confirm the intended connectivity and depth convention before altering either. Classical Eckart depths need not equal zero-point energy differences.
 
-The `references` folder contains byte-preserved original inputs with a `.mess` extension and compact CSVs of signed and derived MESS values. See the [product curves](results/P5-P7.png), [pressure scan](results/P5-P7-pressure.png) and [barrier scan](results/B4P5-scan.png). Run `python3 "$EX/results/plot_products.py" --root "$EX" --output .` in a calculation directory to regenerate the PNGs with Matplotlib.
+The `references` folder contains byte-preserved original inputs with a `.mess` extension and compact CSVs of signed and derived MESS values. See the [product curves](results/P5-P7.png), [pressure scan](results/P5-P7-pressure.png) and [barrier scan](results/B4P5-scan.png). These multi-panel figures and the energy diagrams use a 7 × 5 inch page at 600 dpi. Run `python3 "$EX/results/plot_products.py" --root "$EX" --output .` in a calculation directory to regenerate the product PNGs with Matplotlib.
+
+In the Workbench, single plots default to 3.5 × 3 inches. Use **Figure size** to change both the preview and the exported size. From the Case 2 plot choose **Edit barriers**, select **B4P5** and change **ZeroEnergy** to scan the saddle relative to G2. **Apply & run** (F5) creates a separate calculation and leaves both Eckart depths unchanged.
 
 ## Six comparisons
 
@@ -83,8 +77,7 @@ For the preparation study, each input has a unit initial population of W1 and no
 - The C₂H₃ inputs use the molecular data and illustrative collision parameters of `examples/c2h3_chemical_activation.inp`. The two Start inputs are one directory above this file. The Eckart parameters come from `validation/c2h3_mess_example/input/c2h3_tight_short.inp`. The pulse and feed case adapts `examples/c2h3_prepared_experiment.inp`, uses a 15 cm⁻¹ grain and samples eight times per decade. Its explicit bath segments supersede the static condition list.
 - The C₂H₄ + HO₂ inputs derive from `validation/c2h4_ho2_hindered_rotors/input/`. Both omit tunneling. W2 has two exits, so total thermal loss cannot by itself determine the reverse entrance rate. The Workbench flags and omits the ambiguous association series.
 - The acetyl input derives from `validation/acetyl_o2_mesmer/input/acetyl_o2.inp`. It keeps the inverse Laplace transform (ILT) entrance, omits the interconversion tunneling block and uses a 12 cm⁻¹ grain with an absorbing boundary. It illustrates the model and does not reproduce the original MESMER calculation.
-- **Archived comparison** in the relevant original inputs shows the checked-in MESS and MESMER tables independently of the teaching decks.
-- Removing tunneling changes the physical model. These illustrative variants avoid reactive grains in a thermal reservoir without relaxing the solver checks. The unmodified sources are available under **Original inputs**.
+- Removing tunneling changes the physical model. These illustrative variants avoid reactive grains in a thermal reservoir without relaxing the solver checks. The unmodified validation inputs and their archived MESS and MESMER comparison tables remain in the source checkout under `validation/`.
 
 ## Reproduce the results
 

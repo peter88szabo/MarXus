@@ -61,6 +61,9 @@ impl Workbench {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 9.;
                 ui.push_id((self.document_id, self.tab), |ui| {
+                    if matches!(self.tab, Tab::Species | Tab::Source | Tab::Conditions) {
+                        self.editor_links(ui);
+                    }
                     if self.species_ui_pending()
                         && !matches!(self.tab, Tab::Conditions | Tab::Species)
                     {
@@ -92,6 +95,17 @@ impl Workbench {
         self.utilities(&ctx);
     }
 
+    /// Resolve the single example shown on Start or in the browser.
+    /// Share the target between the toolbar and F5, so a hidden document
+    /// can never be launched by searching, comparing or inspecting a PES.
+    fn selected_example(&self) -> Option<Example> {
+        match self.tab {
+            Tab::Home => Some(self.featured),
+            Tab::Examples => self.gallery.runnable_selection(),
+            _ => None,
+        }
+    }
+
     /// Keep a keyboard equivalent for the main mouse actions. Do not
     /// consume text-editing keys (notably Undo, Copy or ordinary Enter).
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -112,20 +126,12 @@ impl Workbench {
         } else if key(Modifiers::NONE, Key::F1) {
             self.help_dialog = true;
         } else if key(Modifiers::NONE, Key::F5) {
-            if self.tab == Tab::Examples {
-                if let Some(case) = self.gallery.runnable_selection() {
-                    self.request_open(PendingOpen::RunExample(case, ctx.clone()));
-                } else {
-                    self.set_message("Choose one ready-to-run example before pressing F5.", false);
-                }
-            } else if self.tab == Tab::Home
-                && self.project.deck_text.is_empty()
-                && self.project.deck_path.is_none()
-                && self.featured.info().sample.is_some()
-            {
-                self.request_open(PendingOpen::RunExample(self.featured, ctx.clone()));
+            if let Some(case) = self.selected_example() {
+                self.request_open(PendingOpen::RunExample(case, ctx.clone()));
+            } else if self.tab == Tab::Examples {
+                self.set_message("Select one calculation to run with F5.", false);
             } else {
-                self.begin_validation(ctx, true);
+                self.run_from_toolbar(ctx);
             }
         } else if key(Modifiers::NONE, Key::F6) {
             if self.tab == Tab::Examples {
@@ -150,7 +156,7 @@ impl Workbench {
                     if tab == Tab::Examples {
                         self.browse_examples();
                     } else {
-                        self.navigate(tab);
+                        self.navigate_sidebar(tab);
                     }
                     break;
                 }
@@ -185,6 +191,12 @@ impl Workbench {
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().to_string())
             .or_else(|| self.example.map(|x| format!("{}  ·  Example", x.label())))
+            .or_else(|| {
+                self.project
+                    .run_copy
+                    .as_ref()
+                    .map(|(_, label)| format!("Copy of {label}"))
+            })
             .unwrap_or_else(|| {
                 if self.project.deck_text.is_empty() {
                     "No open input".into()
@@ -327,7 +339,7 @@ impl Workbench {
                         if tab == Tab::Examples {
                             self.browse_examples();
                         } else {
-                            self.navigate(tab);
+                            self.navigate_sidebar(tab);
                         }
                     }
                 }
@@ -354,8 +366,9 @@ impl Workbench {
             });
     }
 
-    /// Keep save destinations explicit. Nothing invokes the solver from
-    /// Open, from file drops or from a sample selection.
+    /// Keep save destinations explicit. Keep the selected example's run
+    /// action visible even when the user has scrolled past its diagram.
+    /// Selecting a model or loading an input never starts the solver.
     fn toolbar(&mut self, ui: &mut Ui) {
         let c = colors(ui);
         let width = ui.available_width();
@@ -449,9 +462,15 @@ impl Workbench {
             if dirty {
                 hover.push_str("\nUnsaved changes");
             }
+            let apply = self.can_apply_and_run();
+            let example = self.selected_example();
             let w = (width
                 - if self.run_handle.is_some() {
                     462.
+                } else if self.tab == Tab::Examples && example.is_some() {
+                    570.
+                } else if apply {
+                    535.
                 } else {
                     474.
                 })
@@ -488,8 +507,17 @@ impl Workbench {
                     if ui.button("View run").clicked() {
                         self.navigate(Tab::Results);
                     }
-                } else if self.tab == Tab::Examples {
-                    if ui
+                } else if matches!(self.tab, Tab::Home | Tab::Examples) && !self.busy() {
+                    if let Some(case) = example {
+                        if ui
+                            .add(theme::primary("Run example   F5"))
+                            .on_hover_text(case.label())
+                            .clicked()
+                        {
+                            self.request_open(PendingOpen::RunExample(case, ctx.clone()));
+                        }
+                    }
+                    if self.tab == Tab::Examples && ui
                         .button(if opened {
                             "Return to input"
                         } else {
@@ -504,18 +532,6 @@ impl Workbench {
                         } else {
                             Tab::Source
                         });
-                    }
-                } else if self.tab == Tab::Home
-                    && !opened
-                    && !self.busy()
-                    && self.featured.info().sample.is_some()
-                {
-                    if ui
-                        .add(theme::primary("Run example   F5"))
-                        .on_hover_text(self.featured.label())
-                        .clicked()
-                    {
-                        self.request_open(PendingOpen::RunExample(self.featured, ctx.clone()));
                     }
                 } else if self.busy() {
                     ui.label(if self.results.is_loading() {
@@ -532,12 +548,16 @@ impl Workbench {
                         "Apply or discard your pending edits first."
                     };
                     if ui
-                        .add_enabled(ready, theme::primary("Run   F5"))
-                        .on_hover_text("Check this input and run a new calculation")
+                        .add_enabled(ready || apply, theme::primary(if apply { "Apply & run   F5" } else { "Run   F5" }))
+                        .on_hover_text(if apply {
+                            "Apply all species and condition edits, validate and run in a new folder"
+                        } else {
+                            "Check this input and run a new calculation"
+                        })
                         .on_disabled_hover_text(reason)
                         .clicked()
                     {
-                        self.begin_validation(&ctx, true);
+                        self.run_from_toolbar(&ctx);
                     }
                     if ui
                         .add_enabled(ready, egui::Button::new("Check"))
@@ -655,14 +675,16 @@ impl Workbench {
                 theme::section(ui, "Working with MarXus");
                 egui::ScrollArea::vertical().id_salt("marxus-help").max_height((ctx.content_rect().height() - 170.).max(156.)).auto_shrink([false, true]).show(ui, |ui| {
                     ui.strong("Browse examples");
-                    ui.label("Use Alt+0 to find an example. View stored results or compare a study without replacing your input. Load example opens an editable copy. Run example checks and starts a fresh calculation.");
+                    ui.label("Use Alt+0 to find an example. F5 runs the selected calculation on Start or in Examples. Load example opens an editable copy. You can also view saved results or compare runs without replacing your input.");
                     ui.strong("Build and run");
-                    ui.label("Open a MESS input or try Branching study on Start. Inspect a level in Network & PES. Apply species and condition edits before saving or running.");
+                    ui.label("Open a MESS input or load Branching study in Examples. Inspect a level in Network & PES. Apply changes updates your input. Save writes it to disk.");
+                    ui.label("From a plot, choose Edit input, Edit species or Edit barriers. For Case 2, select B4P5 and edit ZeroEnergy relative to G2. Apply & run (F5) checks the change and keeps the previous run.");
                     ui.label("Check builds the network. Run checks it again and writes a new folder. Review conservation and solver warnings before interpreting the numbers.");
                     ui.strong("Compare parameter sets");
                     ui.label("Use Overlay examples under Plots & export to compare your run with the built-in results.");
                     ui.label("Save a named system in Systems & runs. Duplicate it, change one parameter and run again. Check the completed runs and choose Plot selected. Use Compare energies to verify barrier changes.");
                     ui.strong("Make a figure");
+                    ui.label("Figure size sets the printed width and height. Choose single column, square, double column or custom dimensions. Window resizing changes only the preview for these sizes.");
                     ui.label("In Results, choose an observable, products and pressures for a temperature plot, or temperatures for a pressure plot. Use Focus on figure for more space.");
                     ui.label("Drag labels or the legend. Right-click a title, number, axis or level to edit it. Click blank plot space for a note. Layout saves and restores styling and annotations. Save figure exports PNG, JPEG or vector PDF.");
                     ui.separator();

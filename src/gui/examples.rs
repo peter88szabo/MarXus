@@ -3,7 +3,8 @@
 //! changes the active project, its run selection or its filesystem paths.
 
 mod catalog;
-mod surfaces;
+#[cfg(test)]
+pub(super) mod surfaces;
 pub(super) use catalog::Example;
 
 use super::project::Project;
@@ -18,15 +19,10 @@ pub(super) struct Study {
 }
 
 impl Example {
-    /// Resolve the complete topology. Runnable and original inputs always
-    /// go through the production parser. The additional reference records
-    /// have no kinetics, and are deliberately confined to the browser.
+    /// Parse the same complete kinetic input used for editing and execution.
+    /// The diagram therefore shares the solver's energies and connectivity.
     pub fn summary(self) -> Result<super::project::DeckSummary, String> {
-        let x = self.info();
-        if x.pes_only {
-            return surfaces::read(x.input);
-        }
-        let deck = crate::masterequation::mess_input::parse_mess_input(x.input)?;
+        let deck = crate::masterequation::mess_input::parse_mess_input(self.info().input)?;
         Ok(super::project::DeckSummary::from_deck(&deck))
     }
 
@@ -63,11 +59,10 @@ impl Example {
         self.gamma_family().is_some()
     }
 
-    /// Unedited kinetic input for inspection. Keep it physically separate
-    /// from the runnable adapter so legacy MESS output filenames never
-    /// become writes in the user's working directory. Both perturbations
-    /// of the November model use the same unaltered 12.7 source.
-    pub fn original_mess(self) -> Option<&'static str> {
+    /// Audit each runnable Gamma model against its unedited MESS source.
+    /// Case 2's two perturbations share the 12.7 kcal/mol reference.
+    #[cfg(test)]
+    fn original_mess(self) -> Option<&'static str> {
         use Example::*;
         Some(match self {
             CaseOne | RatesOne => include_str!("../../examples/workbench/references/zz_case1.mess"),
@@ -106,7 +101,7 @@ impl Example {
             .copied()
             .filter(|x| x.gamma_products())
             .find(|x| {
-                let sample = x.info().sample.unwrap();
+                let sample = x.info().sample;
                 let header = sample
                     .primary
                     .split_once("\n\n")
@@ -163,13 +158,9 @@ impl Example {
         self.info().input.to_owned()
     }
 
-    /// No source path or project destination is attached. Original
-    /// validation decks may require choices before a solver can run.
-    /// Permit inspection of their text even if a future parser rejects it.
+    /// Make a pathless, editable copy of this exact deck. Propagate a
+    /// parser error before replacing an active project or starting a run.
     pub fn open(self) -> Result<Project, String> {
-        if self.info().pes_only {
-            return Err("This MESS reference contains energies and connections only.".into());
-        }
         let deck = self.deck();
         let mut project = Project {
             saved_deck_text: deck.clone(),
@@ -177,11 +168,7 @@ impl Example {
             deck_text: deck,
             ..Project::default()
         };
-        if let Err(error) = project.refresh_summary() {
-            if self.info().sample.is_some() {
-                return Err(error);
-            }
-        }
+        project.refresh_summary()?;
         Ok(project)
     }
 
@@ -352,50 +339,63 @@ mod tests {
         for &case in Example::ALL {
             let item = case.info();
             assert!(paths.insert(item.path) && names.insert(item.label));
-            if item.pes_only {
-                assert!(case.open_in("private runs").is_err());
-                assert!(case.summary().unwrap().wells.len() > 1);
-                assert!(item.sample.is_none() && case.study().is_none());
-                continue;
-            }
+            assert!(item.path.ends_with(".inp"));
             let mut p = case.open_in("private runs").unwrap();
             assert!(p.deck_path.is_none() && p.project_path.is_none() && !p.is_dirty());
             assert_eq!(p.settings.run_root, "private runs");
             assert!(p.summary.is_some(), "{case:?} {:?}", p.summary_error);
-            if item.sample.is_some() {
-                if let Err(e) = edit_copy(case) {
-                    form_errors.push(format!("{case:?}: {e}"));
-                }
+            if let Err(e) = edit_copy(case) {
+                form_errors.push(format!("{case:?}: {e}"));
             }
             p.deck_text.push_str("! a personal edit\n");
             assert!(p.is_dirty());
             assert_eq!(case.open().unwrap().deck_text, item.input);
-            if let Some(link) = item.related {
-                assert_ne!(link.info().sample.is_some(), item.sample.is_some());
-            }
             if let Some(group) = case.study() {
                 assert!(group.cases.contains(&case));
                 for member in group.cases {
                     assert_eq!(member.study().unwrap().cases, group.cases);
-                    assert_eq!(
-                        member.info().sample.unwrap().initial,
-                        item.sample.unwrap().initial
-                    );
+                    assert_eq!(member.info().sample.initial, item.sample.initial);
                 }
             }
         }
         assert!(form_errors.is_empty(), "{form_errors:?}");
     }
 
+    /// Catch edits to a runnable deck that would leave its displayed
+    /// reference plots out of date. Every table pair must identify one
+    /// input. On hosts with sha256sum, use the solver's own provenance
+    /// function to verify the exact bytes compiled into the Workbench.
+    #[test]
+    fn every_stored_result_pair_matches_the_runnable_input() {
+        for &case in Example::ALL {
+            let entry = case.info();
+            let sample = entry.sample;
+            let hashes = |text: &'static str| {
+                text.lines()
+                    .filter_map(|line| line.strip_prefix("# setting.deck-sha256: "))
+                    .collect::<Vec<_>>()
+            };
+            let primary = hashes(sample.primary);
+            assert_eq!(primary.len(), 1, "{case:?}");
+            assert_eq!(hashes(sample.tables), primary, "{case:?}");
+            if let Some(digest) = crate::utils::provenance::bytes_sha256(entry.input.as_bytes()) {
+                assert_eq!(primary[0], digest, "{case:?}");
+            }
+        }
+    }
+
     /// Exercise the same builder as F6 on every teaching deck. Count
     /// actual baths, not unused Cartesian grids for a time history.
     #[test]
-    fn every_teaching_case_builds_without_external_inputs() {
+    fn every_menu_entry_builds_the_exact_input_without_external_files() {
         use Example::*;
-        for &case in Example::ALL.iter().filter(|x| x.info().sample.is_some()) {
+        for &case in Example::ALL {
             let p = case.open_in("example runs").unwrap();
             let actual = validate_deck_snapshot(&p.deck_text, &p.settings, &p.base_dir())
                 .unwrap_or_else(|e| panic!("{case:?}: {e}"));
+            assert!(p.settings.uses_workbench(), "{case:?}");
+            assert_eq!(actual.snapshot.deck_text, case.info().input, "{case:?}");
+            assert!(actual.snapshot.files.is_empty(), "{case:?}");
             let s = &actual.summary;
             assert!(
                 s.deck.input_warnings.is_empty(),

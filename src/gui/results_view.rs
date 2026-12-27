@@ -123,6 +123,16 @@ impl ResultsView {
         self.sources.iter().find_map(|s| s.summary.as_ref())
     }
 
+    /// A reopened project has no gallery selection. Identify the Gamma
+    /// example from the deck digest and solver settings in both outputs,
+    /// using the same acceptance criteria as the MESS overlay.
+    pub(super) fn matches_gamma_example(&self) -> bool {
+        let [primary, companion] = self.sources.as_slice() else {
+            return false;
+        };
+        super::examples::Example::matching_gamma(&primary.document, &companion.document).is_some()
+    }
+
     /// Reset column choices when switching tables. Time defaults to log
     /// seconds, pressure sweeps to pressure instead of a constant temperature.
     fn select_table(&mut self, idx: usize) {
@@ -138,7 +148,14 @@ impl ResultsView {
         {
             let pos = |target: &str| table.headers.iter().position(|s| s == target);
             self.plot_x = pos("t[s]").or_else(|| pos("P[Torr]")).unwrap_or(0);
-            self.plot_y = pos("k_uni[1/s]").or_else(|| pos("k_tot[1/s]")).unwrap_or(1);
+            self.plot_y = pos("k_uni[1/s]")
+                .or_else(|| pos("k_tot[1/s]"))
+                .or_else(|| {
+                    pos("P[Torr]")
+                        .map(|i| i + 1)
+                        .filter(|&i| i < table.headers.len())
+                })
+                .unwrap_or(1);
             self.plot_log_x = pos("t[s]").is_some();
         }
     }
@@ -156,18 +173,35 @@ impl ResultsView {
         }
         self.source = self.source.min(self.sources.len() - 1);
         let mut source = self.source;
-        egui::ComboBox::from_id_salt("csv-source")
-            .selected_text(&self.sources[source].name)
-            .width(242.)
-            .show_ui(ui, |ui| {
-                for (i, s) in self.sources.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut source,
-                        i,
-                        format!("{}  ·  {} tables", s.name, s.document.tables.len()),
-                    );
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            for (i, s) in self.sources.iter().enumerate() {
+                let label = if s.name == "results_tables.csv" {
+                    "Temperature & pressure tables"
+                } else if s
+                    .document
+                    .tables
+                    .iter()
+                    .any(|t| t.headers.first().is_some_and(|h| h == "t[s]"))
+                {
+                    "Time histories"
+                } else if s
+                    .document
+                    .tables
+                    .iter()
+                    .any(|t| t.headers.first().is_some_and(|h| h == "From\\To"))
+                {
+                    "CSE matrices"
+                } else {
+                    "Primary results"
+                };
+                ui.selectable_value(
+                    &mut source,
+                    i,
+                    format!("{label}  ·  {}", s.document.tables.len()),
+                )
+                .on_hover_text(&s.name);
+            }
+        });
         if source != self.source {
             self.source = source;
             self.select_table(
@@ -503,6 +537,27 @@ fn selected_csv(table: &CsvTable, rows: &[usize]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reopened Case 2 projects should open the product plot even with a
+    /// different filename. A missing or mismatched companion cannot match.
+    #[test]
+    fn case_two_results_are_recognized_from_the_complete_pair() {
+        use crate::gui::{examples::Example, results::parse_csv_document};
+        let sample = Example::CaseTwo.info().sample;
+        let source = |text| LoadedSource {
+            name: "recovered".into(),
+            path: PathBuf::new(),
+            document: parse_csv_document(text).unwrap(),
+            summary: None,
+        };
+        let mut results = ResultsView::default();
+        results.sources.push(source(sample.primary));
+        assert!(!results.matches_gamma_example());
+        results.sources.push(source(sample.tables));
+        assert!(results.matches_gamma_example());
+        results.sources[1] = source(Example::CaseOne.info().sample.tables);
+        assert!(!results.matches_gamma_example());
+    }
 
     #[test]
     fn numeric_sort_uses_numbers_not_lexical_order() {

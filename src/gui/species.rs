@@ -7,9 +7,12 @@
 //! construct a fresh editor from the returned deck (or retain the old editor
 //! with its old base text).
 //!
-//! Existing names and advanced constructions are read-only.  Changed simple
-//! species own only their interior source span (and a barrier header when its
-//! endpoints change); every byte outside those spans is copied verbatim.
+//! Existing names identify connections throughout the deck. Comments
+//! inside a supported molecule are annotations, independent of the model.
+//! Numeric edits keep the original spelling of unchanged source values.
+
+mod annotations;
+mod parameters;
 
 use crate::barrierless::phasespace::types::PstTstLevel;
 use crate::constants::{CLIGHT_SI, CM1_TO_HARTREE, CM1_TO_K, CM1_TO_KCAL};
@@ -527,6 +530,11 @@ pub struct SpeciesDraft {
     source: Option<SourceRecord>,
     original_semantic: Option<SemanticFields>,
     read_only_reason: Option<String>,
+    annotated: bool,
+    /// Direct numerical fields of species whose model cannot be rebuilt.
+    /// These use the source units printed beside each input.
+    pub(super) parameters: Vec<parameters::Parameter>,
+    level_token: Option<LevelToken>,
     deleted: bool,
 }
 
@@ -535,6 +543,7 @@ impl SpeciesDraft {
         self.existing_name.is_some()
     }
 
+    /// The ordinary form cannot reconstruct an unsupported model.
     pub fn is_read_only(&self) -> bool {
         self.read_only_reason.is_some()
     }
@@ -2023,14 +2032,15 @@ fn source_count_allowed(
     *count <= maximum
 }
 
-/// Reject regeneration unless every line in the owned span is a renderer-known
-/// keyword, block, or data row.  This deliberately errs toward read-only raw
-/// Deck source: parser-accepted extensions must never disappear on an edit.
+/// Check every code line, including rows with inline comments. Remember
+/// annotations independently of the chemistry. A later unsupported keyword
+/// or duplicate still prevents reconstruction of an advanced model.
 fn source_regeneration_reason(
     text: &str,
     layout: &DeckLayout,
     record: &SourceRecord,
     reason: &mut Option<String>,
+    annotated: &mut bool,
 ) {
     if record.kind == SourceKind::Dummy {
         return;
@@ -2088,24 +2098,13 @@ fn source_regeneration_reason(
             if allowed_marker {
                 continue;
             }
-            add_reason(
-                reason,
-                &raw_source_error(
-                    record,
-                    index,
-                    &format!("comment inside a regenerated span: {}", raw.trim()),
-                ),
-            );
-            return;
+            *annotated = true;
         }
 
         let parts = tokens(text, line);
         if parts.is_empty() {
-            add_reason(
-                reason,
-                &raw_source_error(record, index, "blank lines inside a regenerated span"),
-            );
-            return;
+            *annotated = true;
+            continue;
         }
         let enclosing = enclosing_source_block(layout, record, index);
 
@@ -2982,8 +2981,21 @@ impl SpeciesEditor {
                     SpeciesData::Barrier(barrier)
                 }
             };
-            source_regeneration_reason(text, &layout, record, &mut reason);
+            let mut annotated = false;
+            source_regeneration_reason(text, &layout, record, &mut reason, &mut annotated);
+            // Stale offsets are never used. Apply checks the entire base
+            // text, and a successful edit is followed by a fresh projection.
+            let level_token = if reason.is_none() {
+                LevelToken::find(text, &layout, record)
+            } else {
+                None
+            };
 
+            let parameters = if reason.is_some() && !(bare_energy_marker || bare_ground_marker) {
+                parameters::read(text, record)
+            } else {
+                Vec::new()
+            };
             let id = drafts.len() as DraftId + 1;
             let mut draft = SpeciesDraft {
                 id,
@@ -2993,6 +3005,9 @@ impl SpeciesEditor {
                 source: Some(record.clone()),
                 original_semantic: None,
                 read_only_reason: reason,
+                annotated,
+                parameters,
+                level_token,
                 deleted: false,
             };
             draft.original_semantic = Some(
@@ -3082,6 +3097,9 @@ impl SpeciesEditor {
             source: None,
             original_semantic: None,
             read_only_reason: None,
+            annotated: false,
+            parameters: Vec::new(),
+            level_token: None,
             deleted: false,
         });
         id
@@ -3196,6 +3214,29 @@ impl SpeciesEditor {
             convert_energy_list(&next.global.lj_epsilons, old_unit, new_unit)?;
         for draft in &mut next.drafts {
             convert_species_energy_unit(draft, old_unit, new_unit)?;
+            // Going through cm⁻¹ can turn a source value such as 12.7 into
+            // 12.700000000000001. Recover the exact spelling only when the
+            // conversion agrees to roundoff and no ZPE conversion is active.
+            if let Some(token) = draft.level_token.filter(|t| t.unit == new_unit) {
+                let raw = &next.base_text[token.start..token.end];
+                let level = match &mut draft.data {
+                    SpeciesData::Well { rrho, .. }
+                    | SpeciesData::Barrier(BarrierDraft { rrho, .. })
+                        if rrho.energy_mode == EnergyMode::UseGiven =>
+                    {
+                        &mut rrho.zero_energy
+                    }
+                    SpeciesData::Bimolecular(p) if p.energy_mode == EnergyMode::UseGiven => {
+                        &mut p.ground_energy
+                    }
+                    _ => continue,
+                };
+                if let (Ok(a), Ok(b)) = (raw.parse::<f64>(), level.parse::<f64>()) {
+                    if (a - b).abs() <= 4. * f64::EPSILON * a.abs() {
+                        *level = raw.to_owned();
+                    }
+                }
+            }
         }
         next.global.energy_unit = new_unit;
         *self = next;
@@ -3314,6 +3355,10 @@ impl SpeciesEditor {
         self.global_edits(base_text, &layout, &mut edits)?;
         let mut additions = String::new();
         let unit = self.global.energy_unit;
+        // Lazily render just the changed annotated blocks before and after
+        // editing, in the same display units. Never infer a change by
+        // comparing formatted display numbers against original deck text.
+        let mut baseline = None;
 
         for draft in &self.drafts {
             if draft.deleted {
@@ -3368,13 +3413,60 @@ impl SpeciesEditor {
             }
 
             if draft.source.is_some() {
+                // Advanced models keep the exact order, block structure,
+                // units, comments and number of fields of the input.
+                for parameter in &draft.parameters {
+                    parameter.edits(base_text, &mut edits)?;
+                }
                 if changed.is_empty() {
+                    continue;
+                }
+                // This path owns exactly one number. Any other change,
+                // including a second field, still requires a writable block.
+                if let Some(level) = single_level_edit(draft, &changed, unit)? {
+                    edits.push(level);
                     continue;
                 }
                 if let Some(reason) = &draft.read_only_reason {
                     return Err(format!("Species '{}' is read-only: {reason}", draft.name));
                 }
+                let start = edits.len();
                 self.existing_species_edits(base_text, &layout, draft, &changed, &mut edits)?;
+                if draft.annotated {
+                    if baseline.is_none() {
+                        let mut original = self.reload(base_text)?;
+                        original.set_global_energy_unit(unit)?;
+                        baseline = Some(original);
+                    }
+                    let original = baseline.as_ref().unwrap();
+                    let before = original
+                        .draft(draft.id)
+                        .filter(|d| d.name == draft.name)
+                        .ok_or_else(|| {
+                            format!("Cannot locate the original species '{}'", draft.name)
+                        })?;
+                    let mut rendered = Vec::new();
+                    original.existing_species_edits(
+                        base_text,
+                        &layout,
+                        before,
+                        &changed,
+                        &mut rendered,
+                    )?;
+                    for (old, new) in rendered.iter().zip(&mut edits[start..]) {
+                        if draft
+                            .source
+                            .as_ref()
+                            .is_some_and(|s| new.start == s.content_start)
+                        {
+                            new.replacement = annotations::merge(
+                                &base_text[new.start..new.end],
+                                &old.replacement,
+                                &new.replacement,
+                            )?;
+                        }
+                    }
+                }
             } else {
                 if let Some(reason) = &draft.read_only_reason {
                     return Err(format!("Species '{}' is read-only: {reason}", draft.name));
@@ -3408,8 +3500,8 @@ impl SpeciesEditor {
         format!("{model_indent}  ")
     }
 
-    /// Limit a validated edit to the source owned by this one species.
-    /// Simple changes to a level replace only its numeric token.
+    /// Limit structural edits to the source owned by this one species.
+    /// The caller handles single levels and restores any source annotations.
     fn existing_species_edits(
         &self,
         text: &str,
@@ -3423,10 +3515,6 @@ impl SpeciesEditor {
             .as_ref()
             .ok_or_else(|| "Existing draft has no source span".to_string())?;
         let unit = self.global.energy_unit;
-        if let Some(level) = single_level_edit(text, layout, source, draft, changed, unit)? {
-            edits.push(level);
-            return Ok(());
-        }
         let newline = preferred_newline(text, layout.lines[source.header_line]);
         match &draft.data {
             SpeciesData::Dummy => {
@@ -4630,15 +4718,60 @@ fn threshold_cm1(bimo: &BimolecularDraft, unit: EnergyUnit) -> Result<f64, Strin
     finite(ground_cm1, "GroundEnergy with harmonic ZPE")
 }
 
-/// Keep a barrier scan auditable. If exactly one energy changed, write
-/// just the corresponding numeric token, preserving the original unit,
-/// optional defaults, wrapping and CRLF. New or ambiguous fields and
-/// structural edits use the ordinary validated block writer instead.
-/// This runs only after the existing source ownership and read-only checks.
+/// Byte offsets in the immutable base deck. The unit belongs to the source
+/// keyword and can differ from the current display unit.
+#[derive(Clone, Copy, Debug)]
+struct LevelToken {
+    start: usize,
+    end: usize,
+    unit: EnergyUnit,
+}
+
+impl LevelToken {
+    /// Require one explicit, finite energy on a direct row of the owner's
+    /// RRHO or bimolecular block. Fragment levels and Eckart well depths
+    /// are independent parameters and must never be selected by this edit.
+    fn find(text: &str, layout: &DeckLayout, source: &SourceRecord) -> Option<Self> {
+        let (key, owner) = match source.kind {
+            SourceKind::Well | SourceKind::Barrier => {
+                ("ZeroEnergy", owning_rrho_block(layout, source)?.start_line)
+            }
+            SourceKind::Bimolecular => ("GroundEnergy", source.header_line),
+            SourceKind::Dummy => return None,
+        };
+        let mut matches = (source.header_line + 1..source.close_line)
+            .filter(|&i| token(text, layout.lines[i]).is_some_and(|k| keyword_base(k) == key));
+        let index = matches.next()?;
+        if matches.next().is_some()
+            || enclosing_source_block(layout, source, index)?.start_line != owner
+        {
+            return None;
+        }
+        let line = layout.lines[index];
+        let fields = tokens(text, line);
+        let [keyword, value] = fields.as_slice() else {
+            return None;
+        };
+        parse_number(value, key).ok()?;
+        let tag = crate::masterequation::mess_input::unit_tag(keyword)?;
+        let unit = match tag.to_ascii_lowercase().as_str() {
+            "kcal/mol" => EnergyUnit::KcalMol,
+            "kj/mol" => EnergyUnit::KjMol,
+            "1/cm" | "cm-1" => EnergyUnit::Cm1,
+            _ => return None,
+        };
+        let raw = line_text(text, line);
+        let end = line.start + (raw.len() - raw.trim_start().len()) + line_code(text, line).len();
+        let start = end.checked_sub(value.len())?;
+        (text.get(start..end)? == *value).then_some(Self { start, end, unit })
+    }
+}
+
+/// Substitute just one energy in the original unit, preserving whitespace,
+/// comments, optional defaults and CRLF. Unchanged mode and ZPE convention
+/// are enforced by the semantic difference check. All edits, including
+/// energy-only changes, pass through the usual final deck parser.
 fn single_level_edit(
-    text: &str,
-    layout: &DeckLayout,
-    source: &SourceRecord,
     draft: &SpeciesDraft,
     changed: &HashSet<String>,
     unit: EnergyUnit,
@@ -4646,66 +4779,38 @@ fn single_level_edit(
     if changed.len() != 1 {
         return Ok(None);
     }
-    let (key, cm1, raw, mode) = match &draft.data {
+    let Some(token) = draft.level_token else {
+        return Ok(None);
+    };
+    let (cm1, raw, mode) = match &draft.data {
         SpeciesData::Well { rrho, .. } if changed.contains("rrho.zero_energy") => (
-            "ZeroEnergy",
             level_cm1(rrho, unit, RrhoFlavor::Normal)?,
             &rrho.zero_energy,
             rrho.energy_mode,
         ),
         SpeciesData::Barrier(b) if changed.contains("rrho.zero_energy") => (
-            "ZeroEnergy",
             level_cm1(&b.rrho, unit, barrier_render(b).flavor())?,
             &b.rrho.zero_energy,
             b.rrho.energy_mode,
         ),
         SpeciesData::Bimolecular(pair) if changed.contains("ground_energy") => (
-            "GroundEnergy",
             threshold_cm1(pair, unit)?,
             &pair.ground_energy,
             pair.energy_mode,
         ),
         _ => return Ok(None),
     };
-    let mut matches = layout.lines[source.header_line + 1..source.close_line]
-        .iter()
-        .copied()
-        .filter(|&line| {
-            token(text, line)
-                .is_some_and(|k| k.split_once('[').is_some_and(|(name, _)| name == key))
-        });
-    let (Some(line), None) = (matches.next(), matches.next()) else {
-        return Ok(None);
-    };
-    let fields = tokens(text, line);
-    let [keyword, value] = fields.as_slice() else {
-        return Ok(None);
-    };
-    let Some(tag) = crate::masterequation::mess_input::unit_tag(keyword) else {
-        return Ok(None);
-    };
-    let original = match tag.to_ascii_lowercase().as_str() {
-        "kcal/mol" => EnergyUnit::KcalMol,
-        "kj/mol" => EnergyUnit::KjMol,
-        "1/cm" | "cm-1" => EnergyUnit::Cm1,
-        _ => return Ok(None),
-    };
-    let replacement = if unit == original && mode == EnergyMode::UseGiven {
+    let replacement = if unit == token.unit && mode == EnergyMode::UseGiven {
         raw.trim().to_owned()
     } else {
         num(finite(
-            energy_from_cm1(cm1, original),
+            energy_from_cm1(cm1, token.unit),
             "Energy in source units",
         )?)
     };
-    // line_code trims both ends. Include indentation but leave any
-    // whitespace or comments following the old number byte-for-byte.
-    let end = line.start
-        + (line_text(text, line).len() - line_text(text, line).trim_start().len())
-        + line_code(text, line).len();
     Ok(Some(Edit {
-        start: end - value.len(),
-        end,
+        start: token.start,
+        end: token.end,
         replacement,
     }))
 }
@@ -6119,7 +6224,7 @@ mod tests {
     }
 
     #[test]
-    fn in_span_comments_are_read_only_with_lf_and_crlf_but_header_comments_survive() {
+    fn edits_preserve_comments_inside_and_outside_the_model_with_lf_and_crlf() {
         for newline in ["\n", "\r\n"] {
             let species = simple_well("W", false).replacen(
                 "        ZeroEnergy[1/cm]  0\n",
@@ -6133,12 +6238,19 @@ mod tests {
                 deck
             };
             let mut editor = SpeciesEditor::from_deck(&deck).expect("commented deck loads");
-            let reason = editor.drafts[0].read_only_reason().expect("raw comment");
-            assert!(reason.contains("raw Deck"), "{reason}");
-            assert!(reason.contains("comment"), "{reason}");
+            assert!(!editor.drafts[0].is_read_only());
             let id = editor.drafts[0].id;
             well_rrho_mut(editor.draft_mut(id).unwrap()).zero_energy = "25".into();
-            assert!(editor.apply(&deck).unwrap_err().contains("raw Deck"));
+            assert_eq!(
+                editor.apply(&deck).unwrap(),
+                deck.replace("0 # keep raw comment", "25 # keep raw comment")
+            );
+            well_rrho_mut(editor.draft_mut(id).unwrap()).symmetry_factor = "3".into();
+            assert_eq!(
+                editor.apply(&deck).unwrap(),
+                deck.replace("0 # keep raw comment", "25 # keep raw comment")
+                    .replace("SymmetryFactor  1", "SymmetryFactor  3")
+            );
             assert_eq!(editor.base_text(), deck);
             assert!(editor
                 .base_text()
@@ -6242,6 +6354,240 @@ mod tests {
         let ts = parsed.barriers.iter().find(|b| b.name == "TS1").unwrap();
         close(ts.rrho.zero_energy_cm1, 3.50 / CM1_TO_KCAL);
         assert!(out.contains("ZeroEnergy[kcal/mol] 3."));
+    }
+
+    /// Repeat a 1 kcal/mol downward scan on the actual commented Gamma
+    /// inputs. The level is measured from the input zero (G2). Neither
+    /// Eckart depth, the 50 real modes nor any source comment should move.
+    #[test]
+    fn gamma_barrier_scan_preserves_every_other_byte() {
+        for (deck, before, after) in [
+            (
+                include_str!("../../examples/workbench/zz_case1_steady.inp"),
+                "11.5",
+                "10.5",
+            ),
+            (
+                include_str!("../../examples/workbench/zz_case2_steady.inp"),
+                "12.7",
+                "11.7",
+            ),
+        ] {
+            for newline in ["\n", "\r\n"] {
+                let deck = deck.replace('\n', newline);
+                let mut editor = SpeciesEditor::from_deck(&deck).unwrap();
+                editor.set_global_energy_unit(EnergyUnit::KcalMol).unwrap();
+                let ts = editor.drafts.iter_mut().find(|d| d.name == "B4P5").unwrap();
+                assert!(!ts.is_read_only(), "{:?}", ts.read_only_reason());
+                let id = ts.id;
+                let rrho = &mut barrier_mut(ts).rrho;
+                assert_eq!(rrho.zero_energy, before);
+                rrho.zero_energy = after.into();
+                let expected = deck.replace(
+                    &format!("ZeroEnergy[kcal/mol]                       {before}{newline}"),
+                    &format!("ZeroEnergy[kcal/mol]                       {after}{newline}"),
+                );
+                assert_ne!(expected, deck);
+                assert_eq!(editor.apply(&deck).unwrap(), expected);
+                assert!(editor.apply(&expected).unwrap_err().contains("Stale base"));
+                let mut converted = editor.clone();
+                converted
+                    .set_energy_mode(id, EnergyMode::BareElectronic)
+                    .unwrap();
+                assert!(converted.apply(&deck).unwrap().contains(BARE_ENERGY_MARKER));
+                editor.set_global_energy_unit(EnergyUnit::KjMol).unwrap();
+                let output = editor.apply(&deck).unwrap();
+                let parsed = parse_mess_input(&output).unwrap();
+                let ts = parsed.barriers.iter().find(|b| b.name == "B4P5").unwrap();
+                close(
+                    ts.rrho.zero_energy_cm1 * CM1_TO_KCAL,
+                    after.parse().unwrap(),
+                );
+                let ts = barrier_mut(editor.draft_mut(id).unwrap());
+                ts.rrho.zero_energy = "NaN".into();
+                assert!(editor.apply(&deck).is_err());
+            }
+        }
+    }
+
+    /// Simulate applying changes from the well, reactant and barrier
+    /// forms together. Preserve every unrelated byte, including the two
+    /// different orders of core and tunneling blocks and wrapped arrays.
+    #[test]
+    fn case_two_forms_edit_more_than_energy_without_reformatting_the_deck() {
+        let deck = include_str!("../../examples/workbench/zz_case2_steady.inp");
+        let mut editor = SpeciesEditor::from_deck(deck).unwrap();
+        editor.set_global_energy_unit(EnergyUnit::KcalMol).unwrap();
+        for draft in &editor.drafts {
+            assert!(
+                !draft.is_read_only() || !draft.parameters.is_empty(),
+                "{} {:?}",
+                draft.name,
+                draft.read_only_reason()
+            );
+        }
+        let ts = editor.drafts.iter_mut().find(|d| d.name == "B4P5").unwrap();
+        let barrier = barrier_mut(ts);
+        barrier.rrho.zero_energy = "11.7".into();
+        barrier.rrho.symmetry_factor = "1".into();
+        barrier.rrho.frequencies = barrier.rrho.frequencies.replace("3736.16", "3736.25");
+        let BarrierModelDraft::Tight(TightDraft {
+            tunneling: TunnelingDraft::Eckart(e),
+        }) = &mut barrier.model
+        else {
+            panic!("Case 2 B4P5 should be an Eckart barrier")
+        };
+        e.imaginary_frequency = "989.25".into();
+        e.well_depths[1] = "24.5".into();
+        let well = editor.drafts.iter_mut().find(|d| d.name == "G2").unwrap();
+        let rrho = well_rrho_mut(well);
+        rrho.frequencies = rrho.frequencies.replace("3738.35", "3738.36");
+        let r = editor.drafts.iter_mut().find(|d| d.name == "R").unwrap();
+        let SpeciesData::Bimolecular(pair) = &mut r.data else {
+            unreachable!()
+        };
+        pair.ground_energy = "16.4".into();
+        let p5 = editor.drafts.iter_mut().find(|d| d.name == "P5").unwrap();
+        let levels = p5
+            .parameters
+            .iter_mut()
+            .find(|p| p.label.starts_with("OH  ·  ElectronicLevels"))
+            .unwrap();
+        levels.value = "0 2\n145 2".into();
+        let ground = &mut p5.parameters[0];
+        assert_eq!(ground.label, "GroundEnergy[kcal/mol]");
+        ground.value = "-11.2".into();
+        let out = editor.apply(deck).unwrap();
+        let (before, ts) = deck.split_once("Barrier       B4P5").unwrap();
+        let expected = before
+            .replacen("3738.35", "3738.36", 1)
+            .replacen("16.3 ", "16.4 ", 1)
+            + "Barrier       B4P5"
+            + &ts
+                .replacen("988.9", "989.25", 1)
+                .replacen("23.8 ", "24.5 ", 1)
+                .replacen(
+                    "SymmetryFactor                          0.5",
+                    "SymmetryFactor                          1",
+                    1,
+                )
+                .replacen("3736.16", "3736.25", 1)
+                .replacen("12.7\n", "11.7\n", 1)
+                .replacen("140     2", "145     2", 1)
+                .replacen("-11.1\n", "-11.2\n", 1);
+        assert_eq!(out.lines().count(), expected.lines().count());
+        for (i, (a, b)) in out.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(a, b, "line {}", i + 1);
+        }
+    }
+
+    /// Updating an excited level and a rotor potential must never discard
+    /// an advanced block or regenerate unrelated atoms. Invalid edits are
+    /// transactional, including an attempted change of the array length.
+    #[test]
+    fn fixed_structure_forms_preserve_rotors_levels_and_source_units() {
+        let deck = include_str!("../../examples/workbench/electronic_levels.inp");
+        let mut editor = SpeciesEditor::from_deck(deck).unwrap();
+        let id = editor.drafts.iter().find(|d| d.name == "W2").unwrap().id;
+        let change = |editor: &mut SpeciesEditor, name: &str, from: &str, to: &str| {
+            let field = editor
+                .draft_mut(id)
+                .unwrap()
+                .parameters
+                .iter_mut()
+                .find(|f| f.label.contains(name))
+                .unwrap();
+            assert!(field.value.contains(from));
+            field.value = field.value.replacen(from, to, 1);
+        };
+        change(&mut editor, "Rotor 1  ·  Potential", "0.1161", "0.121");
+        change(&mut editor, "ElectronicLevels", "500", "510");
+        change(&mut editor, "ZeroEnergy", "-15.74", "-15.5");
+        change(&mut editor, "Frequencies", "361.67", "363");
+        let expected = deck
+            .replacen("0.1161", "0.121", 1)
+            .replacen("500\t2", "510\t2", 1)
+            .replacen("-15.74", "-15.5", 1)
+            .replacen("361.67", "363", 1);
+        assert_eq!(editor.apply(deck).unwrap(), expected);
+        let mut invalid = editor.clone();
+        change(&mut invalid, "ElectronicLevels", "510", "NaN");
+        assert!(invalid.apply(deck).is_err());
+        change(&mut editor, "Frequencies", "363", "363 400");
+        assert!(editor.apply(deck).is_err());
+        assert_eq!(editor.base_text(), deck);
+    }
+
+    /// Check the full species index behind the PES for every example.
+    /// Every real species needs an energy field or a normal editable form.
+    #[test]
+    fn all_example_species_reached_from_the_pes_have_editable_forms() {
+        // Use exactly the field exposed at the top of each form.
+        fn level(d: &mut SpeciesDraft) -> Option<&mut String> {
+            if d.is_read_only() {
+                return d
+                    .parameters
+                    .first_mut()
+                    .filter(|p| {
+                        p.label.starts_with("GroundEnergy") || p.label.starts_with("ZeroEnergy")
+                    })
+                    .map(|p| &mut p.value);
+            }
+            match &mut d.data {
+                SpeciesData::Well { rrho, .. } => Some(&mut rrho.zero_energy),
+                SpeciesData::Bimolecular(p) => Some(&mut p.ground_energy),
+                SpeciesData::Barrier(b) => Some(&mut b.rrho.zero_energy),
+                SpeciesData::Dummy => None,
+            }
+        }
+        for &case in super::super::examples::Example::ALL {
+            let deck = case.deck();
+            let mut editor =
+                SpeciesEditor::from_deck(&deck).unwrap_or_else(|e| panic!("{case:?}: {e}"));
+            assert_eq!(editor.apply(&deck).unwrap(), deck);
+            let mut expected = HashMap::new();
+            for d in &mut editor.drafts {
+                if matches!(d.data, SpeciesData::Dummy) {
+                    continue;
+                }
+                let name = d.name.clone();
+                let field =
+                    level(d).unwrap_or_else(|| panic!("{case:?} {name} has no editable level"));
+                let next = field.parse::<f64>().unwrap() + 0.125;
+                *field = next.to_string();
+                expected.insert(name, next);
+            }
+            let candidate = editor
+                .apply(&deck)
+                .unwrap_or_else(|e| panic!("{case:?} {e}"));
+            let mut reloaded = SpeciesEditor::from_deck(&candidate).unwrap();
+            for d in &mut reloaded.drafts {
+                if let Some(value) = expected.remove(&d.name) {
+                    let found = level(d).unwrap().parse::<f64>().unwrap();
+                    assert!(
+                        (value - found).abs() < 1e-8,
+                        "{case:?} {} {value} vs {found}",
+                        d.name
+                    );
+                }
+            }
+            assert!(expected.is_empty(), "{case:?} {expected:?}");
+        }
+    }
+
+    /// A comment must not mask a later unsupported row inside the block.
+    #[test]
+    fn formatting_does_not_unlock_advanced_species() {
+        let well = simple_well("W", false).replacen(
+            "      RRHO\n",
+            "      RRHO\n        ! keep me\n        Stoichiometry H1\n",
+            1,
+        );
+        let deck = insert_before_model_end(&SpeciesEditor::default_template(), &well);
+        let mut editor = SpeciesEditor::from_deck(&deck).unwrap();
+        assert!(editor.drafts[0].is_read_only());
+        well_rrho_mut(&mut editor.drafts[0]).zero_energy = "5".into();
+        assert!(editor.apply(&deck).unwrap_err().contains("Stoichiometry"));
     }
 
     #[test]

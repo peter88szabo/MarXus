@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::project::SnapshotFile;
+use super::project::{SnapshotFile, SolverBinary};
 
 const EVENT_CHANNEL_CAPACITY: usize = 1024;
 const MAX_EVENTS_PER_POLL: usize = 120;
@@ -30,7 +30,7 @@ static NEXT_RUN_DIRECTORY_ID: AtomicU64 = AtomicU64::new(0);
 /// Everything needed to snapshot and execute one run.
 #[derive(Debug, Clone)]
 pub struct RunRequest {
-    pub binary: PathBuf,
+    pub binary: SolverBinary,
     pub run_root: PathBuf,
     pub deck_file_name: String,
     pub deck_text: String,
@@ -39,6 +39,21 @@ pub struct RunRequest {
     pub arguments: Vec<String>,
     /// External Preparation input snapshots written into the isolated run directory.
     pub auxiliary_files: Vec<SnapshotFile>,
+}
+
+/// Launch the same image that performed preflight. On Linux the child
+/// inherits the Workbench image until exec, so /proc/self/exe still names
+/// that image if a rebuild removed or replaced the original file. Keep the
+/// human-readable path as argv[0]. Explicit solvers always use their own
+/// path, as does the Workbench on platforms without Linux procfs.
+fn solver_command(binary: &SolverBinary) -> Command {
+    #[cfg(target_os = "linux")]
+    if let SolverBinary::Workbench(path) = binary {
+        let mut command = Command::new("/proc/self/exe");
+        command.arg0(path);
+        return command;
+    }
+    Command::new(binary.path())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +137,7 @@ impl RunHandle {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(4)
             .clamp(1, 4);
-        let mut command = Command::new(&request.binary);
+        let mut command = solver_command(&request.binary);
         command
             .arg("--input")
             .arg(&deck_path)
@@ -141,7 +156,8 @@ impl RunHandle {
 
         // Debug formatting records exact argument boundaries without inventing
         // shell quoting or executing any part of the command line.
-        let command_record = command_record(&command, &request.deck_file_name, &run_dir);
+        let command_record =
+            command_record(&command, &request.binary, &request.deck_file_name, &run_dir);
         write_new_file(&command_path, command_record.as_bytes())?;
         let report_file = create_new_file(&report_path)?;
         let console_file = create_new_file(&console_path)?;
@@ -149,7 +165,7 @@ impl RunHandle {
         let mut child = command.spawn().map_err(|error| {
             format!(
                 "failed to start MarXus executable {}: {error}",
-                request.binary.display()
+                request.binary.path().display()
             )
         })?;
         let (sender, receiver) = mpsc::sync_channel(EVENT_CHANNEL_CAPACITY);
@@ -346,7 +362,15 @@ fn sanitize_deck_file_name(name: &str) -> String {
         .collect()
 }
 
-fn command_record(command: &Command, deck_file_name: &str, run_dir: &Path) -> String {
+/// Record the selected executable and exact arguments for this snapshot.
+/// Identify a launch from the running Workbench separately, since a
+/// process-local executable link would mean something else in a terminal.
+fn command_record(
+    command: &Command,
+    binary: &SolverBinary,
+    deck_file_name: &str,
+    run_dir: &Path,
+) -> String {
     let mut record = String::from(
         "# MarXus GUI run command; one argument per line. This is metadata, not a shell script.\n",
     );
@@ -355,7 +379,10 @@ fn command_record(command: &Command, deck_file_name: &str, run_dir: &Path) -> St
         sanitize_deck_file_name(deck_file_name)
     ));
     record.push_str(&format!("working_directory={:?}\n", run_dir.as_os_str()));
-    record.push_str(&format!("executable={:?}\n", command.get_program()));
+    record.push_str(&format!("executable={:?}\n", binary.path().as_os_str()));
+    if matches!(binary, SolverBinary::Workbench(_)) {
+        record.push_str("solver_source=\"running Workbench\"\n");
+    }
     for argument in command.get_args() {
         record.push_str(&format!("argument={argument:?}\n"));
     }
@@ -606,7 +633,7 @@ mod tests {
 
     fn request(binary: &Path, run_root: &Path) -> RunRequest {
         RunRequest {
-            binary: binary.to_path_buf(),
+            binary: SolverBinary::External(binary.to_path_buf()),
             run_root: run_root.to_path_buf(),
             deck_file_name: "deck.inp".into(),
             deck_text: "deck snapshot\n".into(),
@@ -614,6 +641,33 @@ mod tests {
             arguments: Vec::new(),
             auxiliary_files: Vec::new(),
         }
+    }
+
+    /// Simulate a launcher that disappeared after preflight. Re-executing
+    /// this test binary with --list proves the child still uses our image
+    /// without running any tests recursively or starting a calculation.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn workbench_launch_survives_a_missing_executable_file() {
+        let temporary = TestDirectory::new("rebuild");
+        let missing = temporary.path.join("marxus");
+        let binary = SolverBinary::Workbench(missing.clone());
+        let mut command = solver_command(&binary);
+        command.arg("--list").current_dir(&temporary.path);
+        let record = command_record(&command, &binary, "deck.inp", &temporary.path);
+        assert!(record.contains(&format!("executable={:?}\n", missing.as_os_str())));
+        assert!(record.contains("solver_source=\"running Workbench\""));
+        assert!(!record.contains("/proc/self/exe"));
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("gui::runner::tests::"));
+
+        // A missing user override must fail, never silently change solvers.
+        let external = SolverBinary::External(missing);
+        assert_eq!(
+            solver_command(&external).output().unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     fn start_error(request: RunRequest) -> String {

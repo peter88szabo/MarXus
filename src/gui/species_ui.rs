@@ -47,6 +47,7 @@ pub struct SpeciesUi {
     grain_entry: String,
     ranges: super::ranges::Ranges,
     filter: String,
+    barriers_only: bool,
     selected: Option<DraftId>,
     identities: IdentityStore,
     eckart_cache: HashMap<DraftId, EckartDraft>,
@@ -123,6 +124,7 @@ impl SpeciesUi {
             frequency_scale: "1".into(),
             grain_entry: String::new(),
             filter: String::new(),
+            barriers_only: false,
             selected: None,
             identities: IdentityStore::default(),
             eckart_cache: HashMap::new(),
@@ -174,14 +176,17 @@ impl SpeciesUi {
         self.ranges = super::ranges::Ranges::new(&self.editor.global);
         self.selected = None;
         self.filter.clear();
+        self.barriers_only = false;
         self.eckart_cache.clear();
         self.error = None;
         Ok(())
     }
 
-    /// Retain the chosen physical display units when applying a form. Conversion
-    /// uses the editor's unit routines and does not change the stored input.
-    pub fn retain_units(&mut self, old: &Self) {
+    /// Retain the chosen display units and list filters when applying a form.
+    /// Conversion uses the editor's unit routines and leaves the input intact.
+    pub(super) fn retain_view(&mut self, old: &Self) {
+        self.barriers_only = old.barriers_only;
+        self.filter.clone_from(&old.filter);
         let _ = self
             .editor
             .set_global_energy_unit(old.editor.global.energy_unit());
@@ -201,7 +206,16 @@ impl SpeciesUi {
         {
             self.selected = Some(d.id);
             self.filter.clear();
+            self.barriers_only = false;
         }
+    }
+
+    /// Open the full species index or a barrier-only index from Results.
+    /// Leave the selected draft intact when possible, including pending
+    /// numerical changes. The filter never modifies the input.
+    pub(super) fn show_barriers_only(&mut self, barriers_only: bool) {
+        self.filter.clear();
+        self.barriers_only = barriers_only;
     }
 
     /// Retain the selected molecule when applying a batch of form edits.
@@ -264,7 +278,7 @@ impl SpeciesUi {
                     notice(ui, "Check this field", error, c.red);
                 });
         } else if self.pending() {
-            hint(ui,"Apply changes updates both forms together. Save the input to keep changes on disk.");
+            hint(ui, "Apply changes updates the input. Apply & run checks it and starts a new run. Save to keep the edited file.");
         }
         let mut actions = vec![];
         let mut source = None;
@@ -304,10 +318,14 @@ impl SpeciesUi {
             ui.ctx().request_repaint();
         } else if discard {
             let chosen = self.selected_name();
+            let barriers = self.barriers_only;
+            let filter = self.filter.clone();
             let result = self.discard_current(current_deck);
             if let Some(name) = chosen {
                 self.select(&name);
             }
+            self.barriers_only = barriers;
+            self.filter = filter;
             return result;
         } else if apply {
             return self.apply_current(current_deck);
@@ -322,7 +340,9 @@ impl SpeciesUi {
         }
     }
 
-    fn apply_current(&mut self, current_deck: &str) -> SpeciesUiOutcome {
+    /// Validate the complete pending transaction for Apply or Apply & run.
+    /// On any failure keep the drafts and expose the issue on the form.
+    pub(super) fn apply_current(&mut self, current_deck: &str) -> SpeciesUiOutcome {
         if let Some(reason) = self.apply_block.clone() {
             self.error = Some(format!("Unable to apply changes. {reason}"));
             return SpeciesUiOutcome::Dirty;
@@ -370,6 +390,9 @@ impl SpeciesUi {
                 UiAction::Add(kind) => {
                     self.selected = Some(self.editor.add_draft(kind));
                     self.filter.clear();
+                    if matches!(kind, SpeciesKind::Well | SpeciesKind::Bimolecular) {
+                        self.barriers_only = false;
+                    }
                     Ok(true)
                 }
                 UiAction::Remove(id) => match self.editor.remove_draft(id) {
@@ -1104,6 +1127,23 @@ fn show_global_form(
     changed
 }
 
+/// Accept the common shorthand B45 for B4P5 in the filter. Keep exact
+/// names and identities for selection, editing and serialization. A real
+/// B45 and a B4P5 remain two separate choices if both exist.
+fn species_matches(draft: &SpeciesDraft, needle: &str) -> bool {
+    let name = draft.name.to_lowercase();
+    name.contains(needle)
+        || kind_label(draft.kind()).to_lowercase().contains(needle)
+        || matches!(&draft.data, SpeciesData::Barrier(b)
+            if "barrier".contains(needle)
+                || b.left.to_lowercase().contains(needle)
+                || b.right.to_lowercase().contains(needle)
+                || name.strip_prefix('b').and_then(|s| s.split_once('p')).is_some_and(|(l,r)|
+                    !l.is_empty() && !r.is_empty()
+                    && l.bytes().chain(r.bytes()).all(|c| c.is_ascii_digit())
+                    && format!("b{l}{r}") == needle))
+}
+
 /// A persistent searchable index on wide windows and a compact selector on
 /// smaller ones. Only the chosen form is laid out, even for large networks.
 /// Refer to a draft by its internal ID while the user is still typing its name.
@@ -1119,6 +1159,7 @@ fn show_species_form(
         identities,
         selected,
         filter,
+        barriers_only,
         ..
     } = pane;
     let c = colors(ui);
@@ -1146,6 +1187,7 @@ fn show_species_form(
             });
         });
         if !active.is_empty() {
+            ui.toggle_value(barriers_only, "Barriers only");
             ui.add(
                 egui::TextEdit::singleline(filter)
                     .desired_width(162.)
@@ -1153,9 +1195,6 @@ fn show_species_form(
             );
             if !filter.is_empty() && ui.button("Clear").clicked() {
                 filter.clear();
-            }
-            if wide {
-                hint(ui, format!("{} network entries", active.len()));
             }
         }
         ui.label("Energy units");
@@ -1186,6 +1225,7 @@ fn show_species_form(
     let needle = filter.trim().to_lowercase();
     let entries: Vec<_> = active
         .into_iter()
+        .filter(|d| !*barriers_only || matches!(d.data, SpeciesData::Barrier(_)))
         .filter_map(|d| {
             let name = if d.name.trim().is_empty() {
                 "Untitled"
@@ -1193,20 +1233,30 @@ fn show_species_form(
                 d.name.as_str()
             };
             let kind = kind_label(d.kind());
-            (name.to_lowercase().contains(&needle) || kind.to_lowercase().contains(&needle))
-                .then(|| (d.id, name.to_string(), kind, d.is_read_only()))
+            let access = if !d.parameters.is_empty() {
+                "  ·  parameters"
+            } else if d.is_read_only() {
+                "  ·  read only"
+            } else {
+                ""
+            };
+            (species_matches(d, &needle)
+                || (d.name.is_empty() && name.to_lowercase().contains(&needle)))
+            .then(|| (d.id, name.to_string(), kind, access))
         })
         .collect();
     if entries.is_empty() {
-        hint(ui, "No matches. Clear the filter to show the full network.");
+        hint(
+            ui,
+            "No matches. Clear the filter or turn off Barriers only to see other entries.",
+        );
         return false;
     }
     if !entries.iter().any(|(id, ..)| Some(*id) == *selected) {
         *selected = Some(entries[0].0);
     }
     let index = |ui: &mut egui::Ui, selected: &mut Option<DraftId>| {
-        for (id, name, kind, locked) in &entries {
-            let suffix = if *locked { "  ·  read only" } else { "" };
+        for (id, name, kind, suffix) in &entries {
             let text = format!("{name}    {kind}{suffix}");
             let response = ui.add_sized(
                 [ui.available_width(), 34.],
@@ -1243,6 +1293,8 @@ fn show_species_form(
         let name = draft.name.clone();
         let reason = draft.read_only_reason().map(str::to_owned);
         let read_only = draft.is_read_only();
+        let parameters = !draft.parameters.is_empty();
+        let reference = barrier_reference(editor, draft);
         let kind = kind_label(draft.kind());
         let saved = draft.name_is_read_only();
         let keyword = match draft.kind() {
@@ -1250,31 +1302,66 @@ fn show_species_form(
             SpeciesKind::Bimolecular => "Bimolecular",
             _ => "Barrier",
         };
-        egui::ScrollArea::vertical().id_salt(("editor",&identity)).auto_shrink([false,false]).show(ui,|ui|{
-            card(ui,|ui|{
-                ui.horizontal_wrapped(|ui|{
-                    section(ui,if name.is_empty(){format!("New {kind}")}else{name.clone()});
-                    badge(ui,kind,c.blue);
-                    if read_only{badge(ui,"Read only",c.amber);}
-                    if saved && ui.button("Show source").clicked(){*source=Some((keyword,name.clone()));}
-                });
-                if let Some(reason)=&reason{
-                    hint(ui,reason);
-                    hint(ui,"Use the source editor for this model. Its original text is preserved when editing other entries.");
-                }
-                ui.push_id(("species-form",&identity),|ui|{
-                    ui.add_enabled_ui(enabled&&!read_only,|ui|{
-                        let Some(draft)=editor.draft_mut(id)else{return;};
-                        changed|=show_species_draft(ui,draft,&entity,identities,unit,&endpoints,role,actions);
+        egui::ScrollArea::vertical()
+            .id_salt(("editor", &identity))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                card(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let title = if name.is_empty() {
+                            format!("New {kind}")
+                        } else {
+                            name.clone()
+                        };
+                        section(ui, title);
+                        badge(ui, kind, c.blue);
+                        if parameters {
+                            badge(ui, "Edit parameters", c.accent);
+                        } else if read_only {
+                            badge(ui, "Read only", c.amber);
+                        }
+                        if saved && ui.button("Show source").clicked() {
+                            *source = Some((keyword, name.clone()));
+                        }
                     });
+                    if parameters {
+                        hint(ui, "Edit the values in their original units below. Atom order, array sizes and model structure stay fixed.");
+                    } else if let Some(reason) = &reason {
+                        hint(ui, reason);
+                        hint(ui, "Use the source editor for this model. Its original text is preserved when editing other entries.");
+                    }
+                    ui.push_id(("species-form", &identity), |ui| {
+                        let Some(draft) = editor.draft_mut(id) else { return };
+                        if parameters {
+                            ui.add_enabled_ui(enabled, |ui| {
+                                for (i, p) in draft.parameters.iter_mut().enumerate() {
+                                    let id = (&entity, "parameter", i);
+                                    changed |= if p.rows == 0 {
+                                        text_row(ui, id, &p.label, &mut p.value, p.hint)
+                                    } else {
+                                        multiline_row(ui, id, &p.label, &mut p.value, p.rows, p.hint)
+                                    };
+                                }
+                            });
+                            return;
+                        }
+                        ui.add_enabled_ui(enabled && !read_only, |ui| {
+                            changed |= show_level(ui, draft, &entity, unit, reference, actions);
+                            changed |= show_species_draft(
+                                ui, draft, &entity, identities, unit, &endpoints, role, actions,
+                            );
+                        });
+                    });
+                    ui.separator();
+                    let remove = egui::Button::new(RichText::new("Remove from network").color(c.red));
+                    if ui.add_enabled(enabled, remove)
+                        .on_hover_text("Removal takes effect when you apply changes. Discard restores the input.")
+                        .clicked()
+                    {
+                        actions.push(UiAction::Remove(id));
+                    }
                 });
-                ui.separator();
-                if ui.add_enabled(enabled,egui::Button::new(RichText::new("Remove from network").color(c.red)))
-                    .on_hover_text("Removal takes effect when you apply changes. Discard restores the input.").clicked(){
-                    actions.push(UiAction::Remove(id));
-                }
             });
-        });
     };
     if wide {
         theme::split(
@@ -1299,6 +1386,126 @@ fn show_species_form(
     } else {
         body(ui, *selected);
     }
+    changed
+}
+
+/// The deck level is measured from the input zero. A local barrier height
+/// is a difference of two levels, not the independent Eckart depth. Keep
+/// this extra readout only when both displayed energies already include ZPE.
+#[derive(Default)]
+struct BarrierReference {
+    zero_well: Option<String>,
+    left_energy: Option<f64>,
+}
+
+/// Read from the current drafts so changing a well and its barrier together
+/// gives a consistent difference in the chosen display unit. Do not assign
+/// a named origin if more than one well happens to have zero energy.
+fn barrier_reference(editor: &SpeciesEditor, draft: &SpeciesDraft) -> BarrierReference {
+    let mut reference = BarrierReference::default();
+    let SpeciesData::Barrier(b) = &draft.data else {
+        return reference;
+    };
+    if b.rrho.energy_mode() != EnergyMode::UseGiven {
+        return reference;
+    }
+    let mut zeros = 0;
+    for well in editor.drafts.iter().filter(|d| !d.is_deleted()) {
+        if let SpeciesData::Well { rrho, .. } = &well.data {
+            if rrho.energy_mode() == EnergyMode::UseGiven {
+                let energy = rrho
+                    .zero_energy
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite());
+                if energy == Some(0.) {
+                    zeros += 1;
+                    reference.zero_well = (zeros == 1).then(|| well.name.clone());
+                }
+                if well.name == b.left {
+                    reference.left_energy = energy;
+                }
+            }
+        }
+    }
+    reference
+}
+
+/// Keep the stationary-point level visible above model and geometry details.
+/// The single field edits the same draft used by Apply and Discard.
+fn show_level(
+    ui: &mut egui::Ui,
+    draft: &mut SpeciesDraft,
+    entity: &UiEntity,
+    unit: EnergyUnit,
+    reference: BarrierReference,
+    actions: &mut Vec<UiAction>,
+) -> bool {
+    let read_only = draft.is_read_only();
+    let (label, mode, value) = match &mut draft.data {
+        SpeciesData::Well { rrho, .. } => ("ZeroEnergy", rrho.energy_mode(), &mut rrho.zero_energy),
+        SpeciesData::Bimolecular(pair) => {
+            ("GroundEnergy", pair.energy_mode(), &mut pair.ground_energy)
+        }
+        SpeciesData::Barrier(b) => {
+            ui.strong(format!("Barrier energy   ·   {} → {}", b.left, b.right));
+            ("ZeroEnergy", b.rrho.energy_mode(), &mut b.rrho.zero_energy)
+        }
+        SpeciesData::Dummy => return false,
+    };
+    let units = energy_unit_label(unit);
+    let mut changed = text_row(
+        ui,
+        (entity, label, mode == EnergyMode::UseGiven, units),
+        &format!("{label} [{units}]"),
+        value,
+        "Energy relative to the input zero, independent of the PES display reference",
+    );
+    if let SpeciesData::Barrier(b) = &draft.data {
+        if mode == EnergyMode::UseGiven {
+            let mut note = reference.zero_well.map_or_else(
+                || "Relative to the input zero".to_owned(),
+                |name| format!("Input zero at {name}"),
+            );
+            if let (Some(left), Ok(level)) = (
+                reference.left_energy,
+                b.rrho.zero_energy.trim().parse::<f64>(),
+            ) {
+                let height = level - left;
+                if height.is_finite() {
+                    note.push_str(&format!(
+                        "   ·   {} − {} = {height:.4} {units}",
+                        draft.name, b.left
+                    ));
+                }
+            }
+            hint(ui, note);
+        }
+        if matches!(
+            &b.model,
+            BarrierModelDraft::Tight(TightDraft {
+                tunneling: TunnelingDraft::Eckart(_)
+            })
+        ) {
+            hint(
+                ui,
+                "Changing ZeroEnergy leaves both Eckart well depths fixed.",
+            );
+        }
+    }
+    if !read_only {
+        changed |= energy_mode_selector(
+            ui,
+            (entity, "energy-mode"),
+            draft.id,
+            mode,
+            "Energy mode",
+            actions,
+        );
+        hint(ui, "E + ZPE is ready for the solver. For electronic energy alone, Apply adds harmonic ZPE from the chosen frequency set.");
+    }
+    ui.separator();
     changed
 }
 
@@ -1345,10 +1552,6 @@ fn show_species_draft(
                         entity,
                         rrho,
                         RrhoFlavorUi::Normal,
-                        unit,
-                        id,
-                        true,
-                        "ZeroEnergy",
                         actions,
                     );
                 });
@@ -1398,27 +1601,9 @@ fn show_bimolecular_form(
         };
         ui.label(text);
     }
-    ui.separator();
-    let ground_label = format!("GroundEnergy [{}]", energy_unit_label(unit));
-    changed |= text_row(
-        ui,
-        (entity, "bimolecular.ground_energy", energy_unit_label(unit)),
-        &ground_label,
-        &mut bimo.ground_energy,
-        "Bimolecular asymptote energy in the global display unit",
-    );
-    changed |= energy_mode_selector(
-        ui,
-        (entity, "bimolecular.ground_energy_mode"),
-        id,
-        bimo.energy_mode(),
-        "Pair energy convention",
-        actions,
-    );
-    hint(ui,"For electronic energy alone, Apply adds the harmonic ZPE of both fragments. Atoms contribute zero.");
     hint(
         ui,
-        "Existing fragment names and fragment energies stay fixed. Edit the pair energy above.",
+        "Fragment names and energies stay fixed. The pair ZPE includes both fragments. Atoms contribute zero.",
     );
 
     for fragment_index in 0..2 {
@@ -1472,10 +1657,6 @@ fn show_bimolecular_form(
                         &fragment_entity,
                         &mut fragment.rrho,
                         RrhoFlavorUi::Normal,
-                        unit,
-                        id,
-                        false,
-                        "Fragment ZeroEnergy",
                         actions,
                     );
                 });
@@ -1554,10 +1735,6 @@ fn show_barrier_form(
                 entity,
                 &mut barrier.rrho,
                 flavor,
-                unit,
-                id,
-                true,
-                "ZeroEnergy",
                 actions,
             );
         });
@@ -1582,17 +1759,14 @@ fn show_barrier_form(
     changed
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Edit the modes and rotational model after the separately permissioned
+/// energy field. Fragment energies are handled by the pair form.
 fn show_rrho_form(
     ui: &mut egui::Ui,
     target: RrhoTarget,
     entity: &UiEntity,
     rrho: &mut RrhoDraft,
     flavor: RrhoFlavorUi,
-    unit: EnergyUnit,
-    draft_id: DraftId,
-    show_energy: bool,
-    energy_label: &str,
     actions: &mut Vec<UiAction>,
 ) -> bool {
     let mut changed = false;
@@ -1606,26 +1780,6 @@ fn show_rrho_form(
     ui.push_id(("rrho-form", entity, flavor, layout), |ui| {
         let allow_atom = normal_rotor && matches!(target, RrhoTarget::Fragment(_, _));
         let atom = rrho.input == RrhoInput::Atom;
-
-        if show_energy {
-            let label = format!("{} [{}]", energy_label, energy_unit_label(unit));
-            changed |= text_row(
-                ui,
-                (entity, flavor, layout, energy_unit_label(unit), "rrho.zero_energy"),
-                &label,
-                &mut rrho.zero_energy,
-                "Energy relative to the input zero, independent of the PES reference",
-            );
-            changed |= energy_mode_selector(
-                ui,
-                (entity, flavor, layout, "rrho.energy_mode"),
-                draft_id,
-                rrho.energy_mode(),
-                "Energy mode",
-                actions,
-            );
-    hint(ui,"E + ZPE is ready for the solver. For electronic energy alone, Apply adds harmonic ZPE from the chosen frequency set.");
-        }
 
         if normal_rotor {
             let options: &[(RrhoInput, &str)] = if allow_atom {
@@ -2346,6 +2500,52 @@ fn import_pst_xyz(
 mod tests {
     use super::super::examples::Example;
     use super::*;
+
+    /// Simulate the plotted-input shortcut and barrier filter, including
+    /// discard, failure and retry on the real commented Case 2 block.
+    #[test]
+    fn case_two_barrier_can_be_found_edited_and_retried() {
+        let deck = Example::CaseTwo.deck();
+        let mut pane = SpeciesUi::from_deck(&deck).unwrap();
+        pane.show_barriers_only(true);
+        let ts = pane
+            .editor
+            .drafts
+            .iter()
+            .find(|d| species_matches(d, "b45"))
+            .unwrap();
+        assert_eq!(ts.name, "B4P5");
+        assert!(!ts.is_read_only());
+        let reference = barrier_reference(&pane.editor, ts);
+        assert_eq!(reference.zero_well.as_deref(), Some("G2"));
+        assert!((reference.left_energy.unwrap() + 3.1).abs() < 1e-10);
+        let id = ts.id;
+        let change = |pane: &mut SpeciesUi, value: &str| {
+            let SpeciesData::Barrier(b) = &mut pane.editor.draft_mut(id).unwrap().data else {
+                unreachable!()
+            };
+            b.rrho.zero_energy = value.into();
+            pane.dirty = true;
+        };
+        change(&mut pane, "11.7");
+        assert_eq!(pane.discard_current(&deck), SpeciesUiOutcome::Discarded);
+        assert!(!pane.pending());
+        assert_eq!(pane.editor.apply(&deck).unwrap(), deck);
+        change(&mut pane, "not a number");
+        assert_eq!(pane.apply_current(&deck), SpeciesUiOutcome::Dirty);
+        assert!(pane.pending());
+        change(&mut pane, "11.7");
+        let SpeciesUiOutcome::Applied(result) = pane.apply_current(&deck) else {
+            panic!("expected a validated edit")
+        };
+        assert_eq!(
+            result,
+            deck.replace(
+                "ZeroEnergy[kcal/mol]                       12.7",
+                "ZeroEnergy[kcal/mol]                       11.7"
+            )
+        );
+    }
 
     /// A view change must leave the exact original input available to the
     /// solver. Pressure units are chosen from the deck on the first load.

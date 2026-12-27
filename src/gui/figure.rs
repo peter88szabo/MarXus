@@ -3,6 +3,8 @@
 //! including legends and tick labels. Pointer highlights never enter it.
 mod axes;
 mod layout;
+mod paper;
+pub(super) use paper::Paper;
 mod preset;
 mod properties;
 mod series;
@@ -111,6 +113,9 @@ enum Mark {
 #[derive(Clone)]
 pub(super) struct Figure {
     pub size: Vec2,
+    /// Full sheet in inches, including the legend. Only free-width layouts
+    /// use a separate export width and a height derived from the preview.
+    pub paper_inches: Option<Vec2>,
     marks: Vec<Mark>,
     handles: Vec<layout::Handle>,
     legend_rows: Vec<(Rect, String)>,
@@ -123,6 +128,7 @@ impl Figure {
     pub fn new(width: f32, height: f32) -> Self {
         Self {
             size: vec2(width, height),
+            paper_inches: None,
             marks: Vec::new(),
             handles: Vec::new(),
             legend_rows: Vec::new(),

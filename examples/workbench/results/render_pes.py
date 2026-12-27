@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-CASES = ("ZZ-Case1", "ZZ-Case2", "acetyl-O2", "vinyl-O2", "C3H3", "CH3NO2", "ethyl-O2")
+CASES = ("ZZ-Case1", "ZZ-Case2", "acetyl-O2")
 TEST = "gui::workbench::network::pes::tests::multiwell_figures_keep_the_full_network_on_export"
 
 

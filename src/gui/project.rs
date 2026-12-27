@@ -24,6 +24,8 @@ use crate::masterequation::solution_method::{
 
 pub const PROJECT_FORMAT: &str = "marxus-workbench";
 pub const PROJECT_VERSION: u32 = 1;
+/// Portable solver selection used for new projects and for manual recovery.
+pub(super) const WORKBENCH_SOLVER: &str = "marxus";
 pub const METHODS: [&str; 4] = [
     "steady-state-olzmann",
     "steady-state-absorbing-barrier",
@@ -38,23 +40,33 @@ pub const COLLISION_INTEGRALS: [&str; 2] = ["neufeld", "troe"];
 pub const ROTOR_MODELS: [&str; 2] = ["pitzer", "bond-axis"];
 pub const CSE_CRITERIA: [&str; 2] = ["projection", "eigenvalue-ratio"];
 
-/// Use the same executable for the Workbench and its child calculations.
-/// An explicit override wins. A relocated launcher can find the canonical
-/// command beside itself, falling back to PATH if the file is absent.
+/// A project stores the portable name for the running Workbench, or the
+/// user's explicit override. Never probe for a sibling executable here.
+/// A rebuild can remove it while the user is switching between examples.
 fn default_binary() -> String {
-    if let Some(path) = std::env::var_os("MARXUS_BINARY") {
-        return PathBuf::from(path).display().to_string();
+    std::env::var_os("MARXUS_BINARY").map_or_else(
+        || WORKBENCH_SOLVER.into(),
+        |path| PathBuf::from(path).display().to_string(),
+    )
+}
+
+/// Keep the running build distinct from an explicitly selected program.
+/// The path identifies the solver for the preview and the run record. On
+/// Linux the runner can execute the running image even during an upgrade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SolverBinary {
+    Workbench(PathBuf),
+    External(PathBuf),
+}
+
+impl SolverBinary {
+    /// Return the program name or path seen by the user. Process-local
+    /// handles must never be copied into a saved project or CLI preview.
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            Self::Workbench(path) | Self::External(path) => path,
+        }
     }
-    let name = if cfg!(windows) {
-        "marxus.exe"
-    } else {
-        "marxus"
-    };
-    std::env::current_exe()
-        .ok()
-        .map(|exe| exe.with_file_name(name))
-        .filter(|candidate| candidate.is_file())
-        .map_or_else(|| name.into(), |path| path.display().to_string())
 }
 
 /// Migrate only the former command name and the known distribution paths
@@ -67,7 +79,7 @@ fn read_solver_name<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String
         || path.ends_with("target/release/MarXus")
         || path.ends_with("target/debug/MarXus");
     if saved == "MarXus" || known {
-        Ok(path.with_file_name("marxus").display().to_string())
+        Ok(path.with_file_name(WORKBENCH_SOLVER).display().to_string())
     } else {
         Ok(saved)
     }
@@ -366,12 +378,30 @@ impl RunSettings {
         Ok(args)
     }
 
-    /// Resolve path-like executables before the runner changes its working
-    /// directory. Bare names remain untouched for normal PATH lookup.
-    pub fn resolved_binary(&self) -> Result<PathBuf, String> {
+    /// Only a bare standard name selects this Workbench. A user-provided
+    /// path such as /opt/other/marxus is always an external solver.
+    pub(super) fn uses_workbench(&self) -> bool {
+        let name = self.binary.trim();
+        matches!(name, WORKBENCH_SOLVER | "MarXus")
+            || (cfg!(windows) && name.eq_ignore_ascii_case("marxus.exe"))
+    }
+
+    /// Resolve the standard command, including older saved projects, to the
+    /// build that validated the input. Looking up "marxus" on PATH can select
+    /// an older parser that rejects a valid EckartModel or collision kernel.
+    /// Resolve explicit paths before changing the child's working directory.
+    /// Other command names still use PATH, as requested by the user.
+    pub(super) fn resolved_binary(&self) -> Result<SolverBinary, String> {
+        if self.uses_workbench() {
+            return std::env::current_exe()
+                .map(SolverBinary::Workbench)
+                .map_err(|error| format!(
+                    "Cannot locate the running Workbench ({error}). Restart it or select a solver in Calculation."
+                ));
+        }
         let binary = PathBuf::from(self.binary.trim());
         if binary.components().count() <= 1 {
-            return Ok(binary);
+            return Ok(SolverBinary::External(binary));
         }
         let absolute = if binary.is_absolute() {
             binary
@@ -392,15 +422,19 @@ impl RunSettings {
                 resolved.display()
             ));
         }
-        Ok(resolved)
+        Ok(SolverBinary::External(resolved))
     }
 
+    /// Expand the standard command in the preview so a terminal will not
+    /// look up another version on PATH. Leave an explicit override as typed
+    /// to avoid inspecting a remote filesystem on every UI frame.
     pub fn command_preview(&self, deck: &Path, csv: &Path) -> Result<String, String> {
-        let mut parts = vec![
-            self.binary.trim().to_string(),
-            "--input".into(),
-            deck.display().to_string(),
-        ];
+        let binary = if self.uses_workbench() {
+            self.resolved_binary()?.path().display().to_string()
+        } else {
+            self.binary.trim().to_string()
+        };
+        let mut parts = vec![binary, "--input".into(), deck.display().to_string()];
         parts.extend(self.cli_arguments()?);
         parts.push("--csv".into());
         parts.push(csv.display().to_string());
@@ -762,6 +796,9 @@ pub struct Project {
     pub deck_text: String,
     pub deck_path: Option<PathBuf>,
     pub project_path: Option<PathBuf>,
+    /// Origin for a detached run copy. Provides relative data paths and
+    /// a display label only, never a default destination for Save.
+    pub(super) run_copy: Option<(PathBuf, String)>,
     pub saved_deck_text: String,
     /// Independent checkpoint for the project destination. Saving a deck must
     /// not make an older project file appear up to date (or vice versa).
@@ -779,6 +816,7 @@ impl Default for Project {
             deck_text: String::new(),
             deck_path: None,
             project_path: None,
+            run_copy: None,
             saved_deck_text: String::new(),
             saved_project_deck_text: String::new(),
             saved_settings: settings.clone(),
@@ -812,6 +850,7 @@ impl Project {
             .as_deref()
             .and_then(Path::parent)
             .or_else(|| self.project_path.as_deref().and_then(Path::parent))
+            .or_else(|| self.run_copy.as_ref().map(|(dir, _)| dir.as_path()))
             .map(Path::to_path_buf)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."))
@@ -849,6 +888,7 @@ impl Project {
         let mut project = Self {
             deck_text: document.deck_text.clone(),
             project_path: Some(path.to_path_buf()),
+            run_copy: None,
             saved_deck_text: document.deck_text.clone(),
             saved_project_deck_text: document.deck_text,
             settings: document.settings.clone(),
@@ -857,6 +897,33 @@ impl Project {
         };
         let _ = project.refresh_summary();
         Ok(project)
+    }
+
+    /// Open a detached working copy of the plotted snapshot. Use the exact
+    /// executed input and its physical overrides, retaining this session's
+    /// run root and processor count. A saved run cannot pick an executable.
+    /// Older runs with just input.inp use the deck's own method and defaults.
+    pub(super) fn from_run(dir: &Path, label: &str, local: &RunSettings) -> Result<Self, String> {
+        let input = dir.join("input.inp");
+        let path = dir.join(super::archive::PROJECT);
+        let mut copy = Self::open_deck(&input)?;
+        if path
+            .try_exists()
+            .map_err(|e| format!("Cannot inspect {}. {e}", path.display()))?
+        {
+            let saved = Self::open_project(&path)?;
+            if saved.deck_text != copy.deck_text {
+                return Err("The saved project and input.inp differ. Check the run files before editing a copy.".into());
+            }
+            copy.settings = saved.settings;
+        }
+        copy.deck_path = None;
+        copy.run_copy = Some((dir.to_owned(), label.to_owned()));
+        copy.settings.binary = WORKBENCH_SOLVER.into();
+        copy.settings.run_root = local.run_root.clone();
+        copy.settings.cores = local.cores;
+        copy.saved_settings = copy.settings.clone();
+        Ok(copy)
     }
 
     pub fn document(&self) -> ProjectDocument {
@@ -1260,6 +1327,61 @@ mod tests {
         assert_eq!(missing.binary, default_binary());
     }
 
+    /// Reopen the bare command recorded by the failed Case 2 example.
+    /// Neither the saved form nor the former alias may search PATH for a
+    /// second parser. The preview should identify the actual executable.
+    #[test]
+    fn case_two_saved_command_uses_the_workbench_that_read_the_deck() {
+        let exe = std::env::current_exe().unwrap();
+        let project = super::super::examples::Example::CaseTwo.open().unwrap();
+        if std::env::var_os("MARXUS_BINARY").is_none() {
+            assert_eq!(
+                project.settings.resolved_binary().unwrap(),
+                SolverBinary::Workbench(exe.clone())
+            );
+        }
+        let mut document = project.document();
+        assert!(document.deck_text.contains("EckartModel Mess"));
+        for name in ["marxus", "MarXus"] {
+            document.settings.binary = name.into();
+            let json = serde_json::to_string(&document).unwrap();
+            let reopened: ProjectDocument = serde_json::from_str(&json).unwrap();
+            assert_eq!(reopened.deck_text, project.deck_text);
+            assert_eq!(
+                reopened.settings.resolved_binary().unwrap(),
+                SolverBinary::Workbench(exe.clone())
+            );
+            let preview = reopened
+                .settings
+                .command_preview(Path::new("input.inp"), Path::new("results.csv"))
+                .unwrap();
+            assert!(preview.starts_with(&format!(
+                "{} --input input.inp",
+                quote_for_display(&exe.display().to_string())
+            )));
+        }
+    }
+
+    /// A named custom command and an explicit file path must stay external.
+    /// Even a path matching this process remains an intentional file choice.
+    #[test]
+    fn external_solver_selections_are_preserved() {
+        let mut settings = RunSettings {
+            binary: "other-marxus".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            settings.resolved_binary().unwrap(),
+            SolverBinary::External("other-marxus".into())
+        );
+        let exe = std::env::current_exe().unwrap();
+        settings.binary = exe.display().to_string();
+        assert_eq!(
+            settings.resolved_binary().unwrap(),
+            SolverBinary::External(exe.canonicalize().unwrap())
+        );
+    }
+
     #[test]
     fn defaults_are_valid_and_capped() {
         let settings = RunSettings::default();
@@ -1361,6 +1483,48 @@ mod tests {
         assert_eq!(document.deck_text, DECK);
         assert_eq!(document.settings.barrier_kt, "7");
         assert!(project.is_dirty());
+    }
+
+    /// Opening a historical plot for editing must not give Save a path
+    /// inside the run folder or adopt a solver command from its metadata.
+    /// Numerical settings and the base for auxiliary files must survive.
+    #[test]
+    fn editing_saved_results_detaches_files_and_retains_physical_settings() {
+        let dir = TemporarySnapshotDirectory::new().unwrap();
+        let input = dir.path().join("input.inp");
+        let original = super::super::examples::Example::CaseTwo.deck();
+        std::fs::write(&input, &original).unwrap();
+        let local = RunSettings {
+            run_root: "/chosen/results".into(),
+            cores: 2,
+            ..Default::default()
+        };
+        let legacy = Project::from_run(dir.path(), "#4", &local).unwrap();
+        assert_eq!(legacy.deck_text, original);
+        assert!(legacy.project_path.is_none() && legacy.deck_path.is_none());
+        let mut stored = Project::open_deck(&input).unwrap();
+        stored.settings.binary = "/other/solver".into();
+        stored.settings.barrier_kt = "7.5".into();
+        let json = stored.project_json().unwrap();
+        std::fs::write(dir.path().join(super::super::archive::PROJECT), &json).unwrap();
+        let mut copy = Project::from_run(dir.path(), "#4", &local).unwrap();
+        assert_eq!(copy.base_dir(), dir.path());
+        assert_eq!(copy.settings.run_root, local.run_root);
+        assert_eq!(copy.settings.cores, local.cores);
+        assert!(copy.settings.uses_workbench());
+        assert_eq!(copy.settings.barrier_kt, "7.5");
+        assert!(copy.project_path.is_none() && copy.deck_path.is_none());
+        assert!(!copy.is_dirty());
+        copy.deck_text.push_str("\n! new input\n");
+        assert!(copy.is_dirty());
+        copy.save_deck(&dir.path().join("edited.inp")).unwrap();
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(super::super::archive::PROJECT)).unwrap(),
+            json
+        );
+        std::fs::write(&input, "different text").unwrap();
+        assert!(Project::from_run(dir.path(), "#4", &local).is_err());
     }
 
     #[test]

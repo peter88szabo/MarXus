@@ -2,7 +2,9 @@
 //! worker and replaced atomically. Controls operate on the extracted data,
 //! so changing a plot never issues a command or modifies a saved system.
 mod mess;
+mod methods;
 mod samples;
+mod values;
 use super::network::energies;
 use super::*;
 use crate::gui::{
@@ -46,6 +48,7 @@ pub(super) struct Charts {
     mess: mess::Overlay,
     available: BTreeSet<Quantity>,
     expanded: bool,
+    pub(super) table_mode: bool,
     energy_view: energies::Comparison,
 }
 
@@ -106,28 +109,16 @@ impl Charts {
                 },
             };
             if task.paths == keys {
+                if keys.directories.len() == 1 && self.last.directories != keys.directories {
+                    // A fresh run can override the method of the input deck.
+                    // Keep the filters for overlays of the same run only.
+                    self.settings = None;
+                }
                 self.last = keys.clone();
-                // Match the opening view of a bundled result when the
-                // solver finishes a fresh run, including edited variants
-                // of the network. A later selection still takes priority.
-                let first = loaded.books.first();
-                let preferred = first
-                    .and_then(|b| b.matched)
-                    .and_then(|x| x.info().sample.map(|s| s.initial))
-                    .or_else(|| {
-                        [
-                            Quantity::OverallYield,
-                            Quantity::ProductYield,
-                            Quantity::LongTime,
-                        ]
-                        .into_iter()
-                        .find(|q| {
-                            first
-                                .and_then(|b| b.data.get(q))
-                                .is_some_and(|c| c.contains_key("R->P5") && c.contains_key("R->P7"))
-                        })
-                    })
-                    .unwrap_or(Quantity::LongTime);
+                let preferred = loaded
+                    .books
+                    .first()
+                    .map_or(Quantity::LongTime, Book::preferred);
                 self.install(loaded, preferred);
             }
             self.loading = None;
@@ -209,7 +200,14 @@ impl Charts {
 fn channels(ui: &mut Ui, o: &mut Options) {
     let labels = &o.domain.labels;
     ui.horizontal_wrapped(|ui| {
-        ui.strong("Products & channels");
+        ui.strong(match o.quantity {
+            Quantity::Population | Quantity::ThermalPopulation | Quantity::SteadyPopulation => {
+                "Wells"
+            }
+            Quantity::TimeYield | Quantity::Flux => "Exit channels",
+            Quantity::ChemicalEigenvalues | Quantity::ModeProjection => "Modes",
+            _ => "Series",
+        });
         if ["R->P5", "R->P7"]
             .iter()
             .all(|x| labels.iter().any(|l| l == x))
@@ -364,7 +362,7 @@ fn limits(ui: &mut Ui, name: &str, w: &mut Window) {
 
 /// Select the abscissa and the exact fixed time for prepared cross-sections.
 /// Time histories with no single bath cannot define k(T) or k(p).
-fn axes(ui: &mut Ui, o: &mut Options) {
+fn axes(ui: &mut Ui, o: &mut Options, table: bool) {
     let mut along = o.along;
     if !o.domain.seconds.is_empty() {
         ui.selectable_value(&mut along, Along::Time, "Time");
@@ -372,10 +370,14 @@ fn axes(ui: &mut Ui, o: &mut Options) {
     if !o.domain.kelvin.is_empty() {
         ui.selectable_value(&mut along, Along::Temperature, "Temperature");
         ui.selectable_value(&mut along, Along::Pressure, "Pressure");
-        ui.selectable_value(&mut along, Along::Comparison, "Bars");
+        ui.selectable_value(
+            &mut along,
+            Along::Comparison,
+            if table { "Values" } else { "Bars" },
+        );
     }
     o.change_axis(along);
-    if along != Along::Comparison {
+    if !table && along != Along::Comparison {
         if ui.max_rect().width() > 420. {
             ui.separator();
         } else {
@@ -536,35 +538,20 @@ impl Charts {
         let Some(o) = &mut self.settings else {
             return;
         };
+        methods::choices(ui, &self.data.books, &self.available, o);
         self.mess.controls(ui, &mut self.data.books, o.quantity);
         let books = &self.data.books;
-        let side_by_side = ui.available_width() >= 956. && !self.expanded;
+        // A single-column sheet fits beside the controls on a laptop.
+        // On smaller displays start with a visible plot and let the user
+        // open the settings above it without losing the data selection.
+        let side_by_side = ui.available_width() >= 745. && !self.expanded;
+        let side_width = (ui.available_width() - 526.).clamp(280., 330.);
         let mut pane = |ui: &mut Ui, index: usize| {
             if index == 0 {
                 card(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.;
                     let compact = ui.available_width() < 440.;
                     ui.strong("Observable");
-                    if self.available.contains(&Quantity::SpeciesBranch)
-                        && books.iter().any(Book::gamma_channels)
-                    {
-                        ui.horizontal_wrapped(|ui| {
-                            for (q, title) in [
-                                (Quantity::Bimolecular, "Direct rates"),
-                                (Quantity::SpeciesBranch, "Spreadsheet %"),
-                                (Quantity::LongTime, "Long-time %"),
-                            ] {
-                                if self.available.contains(&q)
-                                    && ui
-                                        .selectable_label(o.quantity == q, title)
-                                        .on_hover_text(q.info().help)
-                                        .clicked()
-                                {
-                                    o.update(books, q);
-                                }
-                            }
-                        });
-                    }
                     ui.horizontal_wrapped(|ui| {
                         let mut q = o.quantity;
                         egui::ComboBox::from_id_salt("quantity")
@@ -583,15 +570,18 @@ impl Charts {
                             o.update(books, q);
                         }
                         if !compact {
-                            axes(ui, o);
+                            axes(ui, o, self.table_mode);
                         }
                     });
                     if compact {
-                        ui.horizontal_wrapped(|ui| axes(ui, o));
+                        ui.horizontal_wrapped(|ui| axes(ui, o, self.table_mode));
                     }
                     hint(ui, o.quantity.info().help);
                     ui.separator();
                     filters(ui, o);
+                    if self.table_mode {
+                        return;
+                    }
                     ui.separator();
                     let info = o.quantity.info();
                     let names = Titles {
@@ -613,17 +603,19 @@ impl Charts {
                 note: "",
             };
             let selection = Selection::build(books, o);
-            let entries = selection
-                .iter()
-                .flat_map(|data| data.series.iter())
-                .map(|s| Entry {
-                    key: &s.key,
-                    name: &s.name,
-                    pen: s.pen,
-                })
-                .collect::<Vec<_>>();
-            o.style
-                .properties(ui, &names, false, o.along == Along::Comparison, &entries);
+            if !self.table_mode {
+                let entries = selection
+                    .iter()
+                    .flat_map(|data| data.series.iter())
+                    .map(|s| Entry {
+                        key: &s.key,
+                        name: &s.name,
+                        pen: s.pen,
+                    })
+                    .collect::<Vec<_>>();
+                o.style
+                    .properties(ui, &names, false, o.along == Along::Comparison, &entries);
+            }
             let data = match selection {
                 Ok(data) => data,
                 Err(e) => {
@@ -645,8 +637,13 @@ impl Charts {
                     });
                 }
             }
+            if self.table_mode {
+                values::show(ui, books, &data, o, exporter);
+                return;
+            }
             // Keep the selected bath and both numerical product values
             // visible before the chart and its possibly long legend.
+            data.temperature_ticks(o);
             self.mess.values(ui, books, &data, o);
             let mut prepared = None;
             card(ui, |ui| {
@@ -657,12 +654,7 @@ impl Charts {
                         return;
                     }
                 };
-                egui::ScrollArea::horizontal()
-                    .auto_shrink([false, true])
-                    .id_salt("figure-width")
-                    .show(ui, |ui| {
-                        plot.show(ui, &mut o.style.layout);
-                    });
+                plot.show(ui, &mut o.style.layout, self.expanded);
                 if data.missing + plot.omitted > 0 {
                     ui.colored_label(
                         c.amber,
@@ -704,7 +696,7 @@ impl Charts {
             // while editing axis limits, labels and type sizes. The outer
             // page still scrolls if a tall legend exceeds the viewport.
             let height = (ui.clip_rect().height() - 88.).max(285.);
-            theme::split(ui, 330., |ui, i| {
+            theme::split(ui, side_width, |ui, i| {
                 if i == 0 {
                     egui::ScrollArea::vertical()
                         .id_salt("plot-controls")
@@ -717,7 +709,13 @@ impl Charts {
             });
         } else {
             if !self.expanded {
-                pane(ui, 0);
+                egui::CollapsingHeader::new(if self.table_mode {
+                    "Table settings"
+                } else {
+                    "Plot settings"
+                })
+                .id_salt("compact-plot-controls")
+                .show(ui, |ui| pane(ui, 0));
             }
             pane(ui, 1);
         }
@@ -734,11 +732,15 @@ impl Workbench {
             .show(ui, |ui| {
                 let charts = &mut self.charts;
                 ui.horizontal_wrapped(|ui| {
+                    if self.run_state != RunDisplay::Success {
+                        ui.selectable_value(&mut charts.table_mode, false, "Plots");
+                        ui.selectable_value(&mut charts.table_mode, true, "Tables");
+                    }
                     if ui
                         .button(if charts.expanded {
                             "Show controls"
                         } else {
-                            "Focus on figure"
+                            if charts.table_mode { "Focus on table" } else { "Focus on figure" }
                         })
                         .clicked()
                     {
@@ -765,7 +767,11 @@ impl Workbench {
                     if self.library.checked.len() + charts.references.len() > 1 {
                         ui.toggle_value(&mut charts.energy_view.open, "Compare energies");
                     }
-                    hint(ui, "Each series keeps its own calculated grid.");
+                    if !charts.table_mode {
+                        if let Some(o) = &mut charts.settings {
+                            o.style.paper_controls(ui);
+                        }
+                    }
                 });
                 if !charts.expanded || self.library.checked.is_empty() {
                     self.library.choose_runs(ui);

@@ -336,7 +336,144 @@ fn columns(cards: &[(f32, f32, f32)], pitch: f32) -> (Vec<f32>, f32) {
     (x, right)
 }
 
-/// Build a full-width diagram. Horizontal distance is a layout convenience.
+/// One kinetic link. The three indices address fixed levels in the plotted
+/// order. A channel can have no fixed saddle (ILT/PST) or a dummy endpoint.
+struct Connection {
+    barrier: usize,
+    left: Option<usize>,
+    right: Option<usize>,
+    ts: Option<usize>,
+    pen: Pen,
+}
+
+/// Use the same role, color and label side on the plateaus and in the key.
+fn level_role(x: Item) -> (egui::Color32, &'static str, bool) {
+    match x {
+        Item::Well(_) => (PALETTE[0], "Well", false),
+        Item::Barrier(_) => (PALETTE[1], "Transition state", true),
+        _ => (PALETTE[2], "Bimolecular", false),
+    }
+}
+
+/// Resolve connectivity and the complete legend before placing any levels.
+/// The key includes unplottable asymptotes, kinetic links and escape rates,
+/// so all their rows must be reserved inside the selected print height.
+fn plan_connections(
+    d: &DeckSummary,
+    s: &Selection,
+    chain: &[Item],
+    levels: &[(Item, f64, String)],
+) -> (Vec<Connection>, Vec<(Pen, String)>) {
+    let style = &s.style;
+    let mut legend = Vec::new();
+    let bar = style.line_width + 1.6;
+    for (x, _, _) in levels {
+        let (color, role, _) = level_role(*x);
+        if !legend.iter().any(|(_, name)| name == role) {
+            legend.push((
+                Pen {
+                    color,
+                    dash: 0.,
+                    shape: figure::Shape::Dot,
+                    width: bar,
+                    marker: 0.,
+                },
+                role.to_owned(),
+            ));
+        }
+    }
+    let mut connections = Vec::new();
+    let mut paths = Vec::new();
+    for &item in chain {
+        let Item::Barrier(k) = item else {
+            continue;
+        };
+        let b = &d.barriers[k];
+        let endpoint = |name: &str| {
+            levels
+                .iter()
+                .position(|(s, _, _)| !matches!(s, Item::Barrier(_)) && s.name(d) == name)
+        };
+        let left = endpoint(&b.left);
+        let right = endpoint(&b.right);
+        let pen = Pen {
+            color: if s.channel.is_some() || s.muted_links || d.barriers.len() < 2 {
+                MUTED
+            } else {
+                const LINKS: [u32; 7] = [
+                    0x466384, 0x765198, 0x00826f, 0x985925, 0x3e68ae, 0xa34667, 0x54772f,
+                ];
+                theme::rgb(LINKS[k % LINKS.len()])
+            },
+            dash: 0.,
+            shape: figure::Shape::Dot,
+            width: style.line_width,
+            marker: 0.,
+        };
+        let ts = levels.iter().position(|(x, _, _)| *x == item);
+        paths.push(Connection {
+            barrier: k,
+            left,
+            right,
+            ts,
+            pen,
+        });
+        if ts.is_none() && left.is_some() && right.is_some() {
+            let broken = Pen { dash: 6., ..pen };
+            connections.push((
+                broken,
+                format!(
+                    "{}  ·  {} ↔ {}  ({})",
+                    b.name,
+                    b.left,
+                    b.right,
+                    if b.advanced.contains("ILT") {
+                        "ILT"
+                    } else if b.kind == "Phase-space theory" {
+                        "PST"
+                    } else {
+                        &b.kind
+                    }
+                ),
+            ));
+        }
+        for (endpoint, name) in [(left, &b.left), (right, &b.right)] {
+            if endpoint.is_none() {
+                connections.push((
+                    pen,
+                    format!(
+                        "{}  ·  {} ↔ {}  (no E + ZPE for {name})",
+                        b.name, b.left, b.right
+                    ),
+                ));
+            }
+        }
+    }
+    legend.extend(connections);
+    // An Escape Constant removes population from a well at a specified
+    // pseudo-first-order rate. It does not define another molecular
+    // energy or transition state. Keep its identity and units in the key.
+    for &item in chain {
+        if let Item::Well(i) = item {
+            let w = &d.wells[i];
+            if let Some(k) = w.escape_rate_s_inv {
+                legend.push((
+                    Pen {
+                        color: PALETTE[0],
+                        shape: figure::Shape::Dot,
+                        width: 0.,
+                        dash: 0.,
+                        marker: 3.,
+                    },
+                    format!("{} escape   {k:e} s⁻¹", w.name),
+                ));
+            }
+        }
+    }
+    (paths, legend)
+}
+
+/// Build a publication diagram. Horizontal distance is a layout convenience.
 /// Each level has its true energy ordinate. Endpoint-tangent cubic splines
 /// are monotonic within each link and cannot overshoot either stationary
 /// point. The connecting line is not a calculated intrinsic reaction path.
@@ -387,26 +524,37 @@ fn diagram(
     }
     let axis = Axis::new(low, high, false, &style.y)?;
     let ticks = TickSet::new(axis, &style.y);
-    let mut layout = style.frame(width, names, None, &ticks, pad);
-    let mut cards = Vec::with_capacity(levels.len());
-    for ((x, e, _), (radius, clearance)) in levels.iter().zip(metrics) {
-        let u = axis
-            .fraction(*e)
-            .ok_or("The Y limits would hide a stationary point. Widen them or reset the Y axis.")?;
-        let y = layout.plot.bottom() - layout.plot.height() * u;
-        let (top, bottom) = if matches!(x, Item::Barrier(_)) {
-            (y - clearance, y + 6.)
-        } else {
-            (y - 6., y + clearance)
-        };
-        cards.push((top, bottom, radius));
-    }
+    let (paths, legend) = plan_connections(d, s, chain, &levels);
+    let labels: Vec<_> = legend.iter().map(|(_, label)| label.as_str()).collect();
     let pitch = (style.label_size * 2.45).clamp(34., 56.);
-    let (positions, wanted) = columns(&cards, pitch);
-    if wanted > layout.plot.width() {
-        let more = wanted - layout.plot.width();
-        layout = style.frame(layout.figure.size.x + more, names, None, &ticks, pad);
-    }
+    // The energy ordinate always comes from the same axis. Expanding
+    // the logical sheet for crowded names can change its physical scale,
+    // so recompute the obstacle bounds before routing the splines.
+    let arrange = |minimum| -> Result<_, String> {
+        let layout = style.frame(width, names, None, &ticks, pad, (minimum, &labels));
+        let mut cards = Vec::with_capacity(levels.len());
+        for ((x, e, _), &(radius, clearance)) in levels.iter().zip(&metrics) {
+            let u = axis.fraction(*e).ok_or(
+                "The Y limits would hide a stationary point. Widen them or reset the Y axis.",
+            )?;
+            let y = layout.plot.bottom() - layout.plot.height() * u;
+            let (top, bottom) = if matches!(x, Item::Barrier(_)) {
+                (y - clearance, y + 6.)
+            } else {
+                (y - 6., y + clearance)
+            };
+            cards.push((top, bottom, radius));
+        }
+        let (positions, wanted) = columns(&cards, pitch);
+        Ok((layout, cards, positions, wanted))
+    };
+    let initial = arrange(0.)?;
+    let more = initial.3 - initial.0.plot.width();
+    let (layout, cards, positions, wanted) = if more > 0. {
+        arrange(initial.0.figure.size.x + more)?
+    } else {
+        initial
+    };
     let r = layout.plot;
     let mut fig = layout.figure;
     let surplus = (r.width() - wanted).max(0.) / levels.len() as f32;
@@ -434,20 +582,15 @@ fn diagram(
             5.,
         );
     }
-    let mut connections = Vec::new();
     let mut routes = Vec::new();
-    for &item in chain {
-        let Item::Barrier(k) = item else {
-            continue;
-        };
-        let b = &d.barriers[k];
-        let endpoint = |name: &str| {
-            levels
-                .iter()
-                .position(|(s, _, _)| !matches!(s, Item::Barrier(_)) && s.name(d) == name)
-        };
-        let left = endpoint(&b.left);
-        let right = endpoint(&b.right);
+    for Connection {
+        barrier,
+        left,
+        right,
+        ts,
+        pen,
+    } in paths
+    {
         let start = fig.mark_position();
         let mut link = |i: usize, j: usize, pen: Pen| {
             let dx = if i < j { half } else { -half };
@@ -470,82 +613,22 @@ fn diagram(
             }
             connect(&mut fig, start, end, pen, s.straight, &between, half);
         };
-        let pen = Pen {
-            color: if s.channel.is_some() || s.muted_links || d.barriers.len() < 2 {
-                MUTED
-            } else {
-                const LINKS: [u32; 7] = [
-                    0x466384, 0x765198, 0x00826f, 0x985925, 0x3e68ae, 0xa34667, 0x54772f,
-                ];
-                theme::rgb(LINKS[k % LINKS.len()])
-            },
-            dash: 0.,
-            shape: figure::Shape::Dot,
-            width: style.line_width,
-            marker: 0.,
-        };
-        let ts = levels.iter().position(|(x, _, _)| *x == item);
         if let Some(i) = ts {
             for j in [left, right].into_iter().flatten() {
                 link(i, j, pen);
             }
         } else if let (Some(i), Some(j)) = (left, right) {
-            let broken = Pen { dash: 6., ..pen };
-            link(i, j, broken);
-            connections.push((
-                broken,
-                format!(
-                    "{}  ·  {} ↔ {}  ({})",
-                    b.name,
-                    b.left,
-                    b.right,
-                    if b.advanced.contains("ILT") {
-                        "ILT"
-                    } else if b.kind == "Phase-space theory" {
-                        "PST"
-                    } else {
-                        &b.kind
-                    }
-                ),
-            ));
+            link(i, j, Pen { dash: 6., ..pen });
         }
         routes.push(Route {
-            barrier: k,
+            barrier,
             paint: start..fig.mark_position(),
         });
-        for (endpoint, name) in [(left, &b.left), (right, &b.right)] {
-            if endpoint.is_none() {
-                connections.push((
-                    pen,
-                    format!(
-                        "{}  ·  {} ↔ {}  (no E + ZPE for {name})",
-                        b.name, b.left, b.right
-                    ),
-                ));
-            }
-        }
     }
     let mut hits = Vec::new();
-    let mut legend = Vec::new();
     let bar = style.line_width + 1.6;
     for ((x, e, value), p) in levels.into_iter().zip(centers) {
-        let (color, role, up) = match x {
-            Item::Well(_) => (PALETTE[0], "Well", false),
-            Item::Barrier(_) => (PALETTE[1], "Transition state", true),
-            _ => (PALETTE[2], "Bimolecular", false),
-        };
-        if !legend.iter().any(|(_, name)| name == role) {
-            legend.push((
-                Pen {
-                    color,
-                    dash: 0.,
-                    shape: figure::Shape::Dot,
-                    width: bar,
-                    marker: 0.,
-                },
-                role.to_owned(),
-            ));
-        }
+        let (color, _, up) = level_role(x);
         let sign = if up { -1. } else { 1. };
         let offset = |distance: f32| p + vec2(0., sign * distance);
         let key = |field| Part::Level(x.kind().into(), x.name(d).to_owned(), field);
@@ -601,27 +684,6 @@ fn diagram(
             value: e,
         });
     }
-    legend.extend(connections);
-    // An Escape Constant removes population from a well at a specified
-    // pseudo-first-order rate. It does not define another molecular
-    // energy or transition state. Keep its identity and units in the key.
-    for &item in chain {
-        if let Item::Well(i) = item {
-            let w = &d.wells[i];
-            if let Some(k) = w.escape_rate_s_inv {
-                legend.push((
-                    Pen {
-                        color: PALETTE[0],
-                        shape: figure::Shape::Dot,
-                        width: 0.,
-                        dash: 0.,
-                        marker: 3.,
-                    },
-                    format!("{} escape   {k:e} s⁻¹", w.name),
-                ));
-            }
-        }
-    }
     fig.finish(style, &legend);
     Ok(Diagram { fig, hits, routes })
 }
@@ -634,6 +696,9 @@ fn overview(d: &DeckSummary, width: f32, chain: &[Item]) -> Result<Diagram, Stri
     let entrance = d.reactant.as_deref();
     let z = zero(d, &mut s, entrance);
     let style = &mut s.style;
+    // The browser thumbnail has no export controls. Keep the compact,
+    // adaptive height and leave the full-size figure's paper untouched.
+    style.paper = figure::Paper::Free;
     style.show_title = false;
     style.number_size = 12.;
     style.axis_size = 13.;
@@ -707,6 +772,7 @@ pub(super) fn profile(
         note: &note,
     };
     s.style.edit(ui, &names, true, false);
+    ui.horizontal_wrapped(|ui| s.style.paper_controls(ui));
     s.style.properties(ui, &names, true, false, &[]);
     let view = match diagram(d, s, &chain, z, ui.available_width(), &names) {
         Ok(view) => view,
@@ -738,8 +804,10 @@ pub(super) fn profile(
             // figure handles drive both label dragging and path emphasis.
             // A change requests one repaint even when the mouse stops.
             let live = s.hovered.filter(|x| view.hits.iter().any(|h| h.item == *x)).and_then(|x| view.trace(d, x));
-            let (response, current) = live.as_ref().unwrap_or(&view.fig)
-                .interactive(ui, zoom, &mut s.style.layout);
+            ui.set_width(available.max(view.fig.size.x * zoom));
+            let (response, current) = ui.vertical_centered(|ui| {
+                live.as_ref().unwrap_or(&view.fig).interactive(ui, zoom, &mut s.style.layout)
+            }).inner;
             let screen = egui::emath::TSTransform::new(response.rect.min.to_vec2(), zoom);
             let mut active = None;
             for hit in &view.hits {
@@ -786,11 +854,7 @@ mod tests {
         for (case, filename) in [
             (CaseOne, "PES-ZZ-Case1"),
             (CaseTwo, "PES-ZZ-Case2"),
-            (OriginalAcetyl, "PES-acetyl-O2"),
-            (VinylOxygen, "PES-vinyl-O2"),
-            (Propargyl, "PES-C3H3"),
-            (Nitromethane, "PES-CH3NO2"),
-            (EthylOxygen, "PES-ethyl-O2"),
+            (Acetyl, "PES-acetyl-O2"),
         ] {
             let d = case.summary().unwrap();
             let entrance = d.reactant.as_deref();
@@ -808,6 +872,10 @@ mod tests {
             let chain = order(&d, None, entrance);
             let view = diagram(&d, &s, &chain, &z, 1110., &names).unwrap();
             check_cards(&view, &d, case);
+            view.fig.check_paper(case.label());
+            assert_eq!(view.fig.paper_inches, Some(vec2(7., 5.)));
+            let narrow = diagram(&d, &s, &chain, &z, 440., &names).unwrap();
+            assert_eq!(narrow.fig.size, view.fig.size);
             assert_eq!(view.routes.len(), d.barriers.len());
             assert_eq!(
                 view.hits.len(),
@@ -856,7 +924,7 @@ mod tests {
     /// list metadata. Every fixed level must have a bar, a name and a
     /// number. Their hit areas must stay on the paper without overlapping
     /// another species at the natural layout, including on narrow screens.
-    fn check_cards(view: &Diagram, d: &DeckSummary, case: Example) {
+    fn check_cards(view: &Diagram, d: &DeckSummary, case: impl std::fmt::Debug) {
         let fields: Vec<_> = view.fig.level_fields_for_test().collect();
         assert_eq!(fields.len(), view.hits.len() * 3);
         let paper = Rect::from_min_size(Pos2::ZERO, view.fig.size);
@@ -900,47 +968,103 @@ mod tests {
     /// A preview must agree one-to-one with the source, including cyclic
     /// graphs, disconnected species, loose barriers and unresolved exits.
     /// Exercise both display units without rounding the underlying output.
+    fn check_levels(case: &str, d: &DeckSummary) {
+        let entrance = d.reactant.as_deref();
+        let chain = order(d, None, entrance);
+        let all = items(d);
+        assert_eq!(all.len(), chain.len());
+        assert!(all.iter().all(|x| chain.contains(x)), "{case:?}");
+        let fixed: Vec<_> = all.iter().filter(|x| x.energy(d).is_some()).collect();
+        for width in [340., 685., 1080.] {
+            let v = overview(d, width, &chain).unwrap_or_else(|e| panic!("{case:?}: {e}"));
+            assert_eq!(v.hits.len(), fixed.len(), "{case:?}");
+            check_cards(&v, d, case);
+            for &x in &fixed {
+                assert!(v.hits.iter().any(|h| h.item == *x));
+            }
+            for x in all.iter().filter(|x| x.energy(d).is_none()) {
+                assert!(
+                    v.fig.key_for_test().any(|label| label.contains(x.name(d))),
+                    "{case:?} missing {x:?}"
+                );
+            }
+        }
+        let mut s = Selection {
+            unit: 1,
+            ..Default::default()
+        };
+        let z = zero(d, &mut s, entrance);
+        let titles = Titles {
+            main: case,
+            x: "Reaction coordinate",
+            y: "E + ZPE  (kJ/mol)",
+            note: "Schematic connections",
+        };
+        let v = diagram(d, &s, &chain, &z, 995., &titles).unwrap();
+        check_cards(&v, d, case);
+        assert_eq!(v.hits.len(), fixed.len());
+        for hit in &v.hits {
+            assert_eq!(hit.value, (hit.item.energy(d).unwrap() - z.origin) * 4.184);
+        }
+    }
+
+    /// Check every selectable kinetic input, including both B4P5 scans.
     #[test]
     fn every_thumbnail_and_full_pes_contains_all_supplied_levels() {
         for &case in Example::ALL {
-            let d = case.summary().unwrap();
-            let entrance = d.reactant.as_deref();
-            let chain = order(&d, None, entrance);
-            let all = items(&d);
-            assert_eq!(all.len(), chain.len());
-            assert!(all.iter().all(|x| chain.contains(x)), "{case:?}");
-            let fixed: Vec<_> = all.iter().filter(|x| x.energy(&d).is_some()).collect();
-            for width in [340., 685., 1080.] {
-                let v = overview(&d, width, &chain).unwrap_or_else(|e| panic!("{case:?}: {e}"));
-                assert_eq!(v.hits.len(), fixed.len(), "{case:?}");
-                check_cards(&v, &d, case);
-                for &x in &fixed {
-                    assert!(v.hits.iter().any(|h| h.item == *x));
-                }
-                for x in all.iter().filter(|x| x.energy(&d).is_none()) {
-                    assert!(
-                        v.fig.key_for_test().any(|label| label.contains(x.name(&d))),
-                        "{case:?} missing {x:?}"
-                    );
-                }
-            }
-            let mut s = Selection {
-                unit: 1,
-                ..Default::default()
-            };
-            let z = zero(&d, &mut s, entrance);
-            let titles = Titles {
-                main: case.label(),
-                x: "Reaction coordinate",
-                y: "E + ZPE  (kJ/mol)",
-                note: "Schematic connections",
-            };
-            let v = diagram(&d, &s, &chain, &z, 995., &titles).unwrap();
-            check_cards(&v, &d, case);
-            assert_eq!(v.hits.len(), fixed.len());
-            for hit in &v.hits {
-                assert_eq!(hit.value, (hit.item.energy(&d).unwrap() - z.origin) * 4.184);
-            }
+            check_levels(case.label(), &case.summary().unwrap());
+        }
+    }
+
+    /// Compare the rendered network to independent counts of wells, pairs,
+    /// channels and assigned levels. A dummy endpoint has no energy bar.
+    /// Return the diagram for checks of the specific entrance and products.
+    fn checked_overview(
+        case: &str,
+        d: &DeckSummary,
+        expected: (usize, usize, usize, usize),
+    ) -> Diagram {
+        let v = overview(d, 700., &order(d, None, d.reactant.as_deref())).unwrap();
+        assert_eq!(
+            (
+                d.wells.len(),
+                d.bimolecular.len() + d.dummy_bimolecular.len(),
+                d.barriers.len(),
+                v.hits.len()
+            ),
+            expected,
+            "{case:?}"
+        );
+        let links: usize = d
+            .barriers
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| Item::Barrier(*k).energy(d).is_some())
+            .map(|(_, b)| {
+                [&b.left, &b.right]
+                    .into_iter()
+                    .filter(|n| !d.dummy_bimolecular.contains(n))
+                    .count()
+            })
+            .sum();
+        assert_eq!(v.fig.cubics_for_test(), links, "{case:?}");
+        v
+    }
+
+    /// Retain the stress cases with cycles, loose channels and many
+    /// overlapping energies exclusively as renderer regression fixtures.
+    #[test]
+    fn layout_fixtures_keep_every_level_and_connection() {
+        use crate::gui::examples::surfaces;
+        for (name, record, expected) in [
+            ("vinyl", surfaces::VINYL, (8, 9, 19, 33)),
+            ("propargyl", surfaces::PROPARGYL, (6, 4, 16, 20)),
+            ("nitromethane", surfaces::NITROMETHANE, (4, 5, 10, 14)),
+            ("ethyl", surfaces::ETHYL, (2, 5, 7, 10)),
+        ] {
+            let d = surfaces::read(record).unwrap();
+            check_levels(name, &d);
+            checked_overview(name, &d, expected);
         }
     }
 
@@ -962,36 +1086,9 @@ mod tests {
             (RatesTwo, 5, 4, 9, 16),
             (Acetyl, 2, 3, 4, 6),
             (Branches, 1, 3, 3, 7),
-            (VinylOxygen, 8, 9, 19, 33),
-            (Propargyl, 6, 4, 16, 20),
-            (Nitromethane, 4, 5, 10, 14),
-            (EthylOxygen, 2, 5, 7, 10),
         ] {
             let d = case.summary().unwrap();
-            let v = overview(&d, 700., &order(&d, None, d.reactant.as_deref())).unwrap();
-            assert_eq!(
-                (
-                    d.wells.len(),
-                    d.bimolecular.len() + d.dummy_bimolecular.len(),
-                    d.barriers.len(),
-                    v.hits.len()
-                ),
-                (wells, pairs, channels, levels),
-                "{case:?}"
-            );
-            let links: usize = d
-                .barriers
-                .iter()
-                .enumerate()
-                .filter(|(k, _)| Item::Barrier(*k).energy(&d).is_some())
-                .map(|(_, b)| {
-                    [&b.left, &b.right]
-                        .into_iter()
-                        .filter(|n| !d.dummy_bimolecular.contains(n))
-                        .count()
-                })
-                .sum();
-            assert_eq!(v.fig.cubics_for_test(), links, "{case:?}");
+            let v = checked_overview(case.label(), &d, (wells, pairs, channels, levels));
             if let Some(base) = case.gamma_family() {
                 let from = if base == CaseOne { "G4" } else { "G6" };
                 let idx = d.barriers.iter().position(|b| b.name == "B6P7").unwrap();

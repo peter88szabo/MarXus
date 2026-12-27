@@ -1,12 +1,19 @@
-//! Assessed MESS examples with cores outside the kinetics parser's scope.
-//! They contribute topology and stationary-point energies to the gallery
-//! only. In particular a Rotd file offset and variational grid points are
-//! not tight saddle energies. The original molecule models are never rebuilt
-//! from these records. See examples/workbench/surfaces/extract.py.
+//! Test-only layout fixtures. These partial MESS records exercise
+//! nontrivial graphs without exposing them as inputs in the Workbench.
+//! Rotd offsets and variational grid points have no tight saddle energy.
+//! See validation/pes_layout/extract.py for the independent extraction.
 
 use super::super::project::{BarrierSummary, BimolecularSummary, DeckSummary, SpeciesSummary};
 use serde::Deserialize;
 use std::collections::HashSet;
+
+/// Reviewed connectivity and level records used by the renderer tests.
+/// These JSON files contain no master-equation settings.
+pub(in crate::gui) const VINYL: &str = include_str!("../../../validation/pes_layout/c2h3o2.json");
+pub(in crate::gui) const PROPARGYL: &str = include_str!("../../../validation/pes_layout/c3h3.json");
+pub(in crate::gui) const NITROMETHANE: &str =
+    include_str!("../../../validation/pes_layout/ch3no2.json");
+pub(in crate::gui) const ETHYL: &str = include_str!("../../../validation/pes_layout/c2h5o2.json");
 
 /// Source records are in input order. The lists encode one well, a pair
 /// (possibly dummy), or a channel with both endpoint names, model and
@@ -20,11 +27,11 @@ struct Surface {
     channels: Vec<(String, String, String, String, Option<f64>)>,
 }
 
-/// Convert a reviewed, bundled surface to **display** fields only. Check
+/// Convert a reviewed layout fixture to **display** fields only. Check
 /// identity and incidence before constructing the figure. Missing molecular
 /// data and kinetic-only thresholds must never be treated as zero-valued
 /// stationary points or be passed to validation, the editor or the solver.
-pub(super) fn read(record: &str) -> Result<DeckSummary, String> {
+pub(in crate::gui) fn read(record: &str) -> Result<DeckSummary, String> {
     let source: Surface = serde_json::from_str(record).map_err(|e| e.to_string())?;
     if source.units != "kcal/mol" {
         return Err("Expected E + ZPE in kcal/mol".into());
@@ -116,13 +123,12 @@ pub(super) fn read(record: &str) -> Result<DeckSummary, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::examples::Example;
 
     /// A corrupt or upgraded data file must not silently change the
     /// energy units or turn a tabulated connection into a tight saddle.
     #[test]
     fn inconsistent_surface_records_fail_closed() {
-        let data = Example::VinylOxygen.info().input;
+        let data = VINYL;
         assert!(read(data).is_ok());
         for (old, new) in [
             ("kcal/mol", "kJ/mol"),

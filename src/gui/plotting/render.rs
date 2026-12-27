@@ -262,7 +262,27 @@ impl Plot {
         } else {
             0.
         };
-        let frame = style.frame(width.max(min), names, xt.as_ref(), &yt, pad);
+        // Count only series with an actual in-bounds sample. The preflight
+        // and drawing pass use the same normalized physical coordinates,
+        // so a cropped curve cannot leave an empty row in the printed key.
+        let normalized = |i: usize, point: &Point| {
+            let v = valid(point, o)?;
+            let u = if let Some(x) = x {
+                x.fraction(point.x)?
+            } else {
+                (i as f32 + 0.5) / curves.len() as f32
+            };
+            Some((u, y.fraction(v)?, v))
+        };
+        let labels_in_view = curves
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| {
+                style.show_legend && c.points.iter().any(|p| normalized(*i, p).is_some())
+            })
+            .map(|(_, c)| c.name)
+            .collect::<Vec<_>>();
+        let frame = style.frame(width, names, xt.as_ref(), &yt, pad, (min, &labels_in_view));
         let r = frame.plot;
         let mut f = frame.figure;
         let mut legend = Vec::new();
@@ -313,21 +333,7 @@ impl Plot {
             let mut segment = Vec::new();
             let start = markers.len();
             for point in curve.points.iter() {
-                let normalized = valid(point, o).and_then(|v| {
-                    let u = if let Some(x) = x {
-                        x.fraction(point.x)?
-                    } else {
-                        (i as f32 + 0.5) / curves.len() as f32
-                    };
-                    Some((
-                        pos2(
-                            r.left() + u * r.width(),
-                            r.bottom() - y.fraction(v)? * r.height(),
-                        ),
-                        v,
-                    ))
-                });
-                let Some((at, value)) = normalized else {
+                let Some((u, v, value)) = normalized(i, point) else {
                     if point.sample.value.is_some() {
                         omitted += 1;
                     }
@@ -335,6 +341,7 @@ impl Plot {
                     segment.clear();
                     continue;
                 };
+                let at = pos2(r.left() + u * r.width(), r.bottom() - v * r.height());
                 let mut bar = None;
                 if bars {
                     let half = (r.width() / curves.len() as f32 * 0.28).min(55.);
@@ -423,17 +430,46 @@ impl Plot {
         })
     }
 
-    /// Show the nearest sampled point in logical screen space, reporting
-    /// real conditions and the unchanged physical value. An interaction
-    /// never reads a value from a connecting segment.
-    pub fn show(&self, ui: &mut Ui, layout: &mut Layout) {
-        let (response, current) = self.figure.interactive(ui, 1., layout);
+    /// Center the sheet on any screen. Zoom both axes together and leave a
+    /// scrollable preview for dense comparisons. Changing focus, viewport
+    /// or display scaling never changes a printed mark or a sample value.
+    pub fn show(&self, ui: &mut Ui, layout: &mut Layout, focus: bool) {
+        let width = ui.available_width();
+        let size = self.figure.size;
+        let zoom = if self.figure.paper_inches.is_some() {
+            let height = (ui.clip_rect().height() - if focus { 172. } else { 230. })
+                .clamp(335., if focus { 740. } else { 548. });
+            (width / size.x).min(height / size.y).clamp(0.78, 1.8)
+        } else {
+            1.
+        };
+        egui::ScrollArea::horizontal()
+            .auto_shrink([false, true])
+            .id_salt("plot-preview")
+            .show(ui, |ui| {
+                ui.set_width(width.max(size.x * zoom));
+                ui.vertical_centered(|ui| self.interact(ui, layout, zoom));
+            });
+    }
+
+    /// Invert the uniform preview zoom for sample and bar hit tests. Keep
+    /// the pointer radius in screen coordinates for consistent interaction.
+    fn interact(&self, ui: &mut Ui, layout: &mut Layout, zoom: f32) {
+        let (response, current) = self.figure.interactive(ui, zoom, layout);
+        if self.figure.paper_inches.is_some() {
+            ui.painter().rect_stroke(
+                response.rect,
+                2.,
+                egui::Stroke::new(1., crate::gui::figure::GRID),
+                egui::StrokeKind::Inside,
+            );
+        }
         if current.is_some() || response.dragged() {
             return;
         }
         let area = response.rect;
         if let Some(mouse) = response.hover_pos() {
-            let here = mouse - area.min.to_vec2();
+            let here = (mouse - area.min.to_vec2()) / zoom;
             let distance = |m: &Marker| {
                 if m.bar.is_some_and(|r| r.contains(here)) {
                     0.
@@ -445,12 +481,12 @@ impl Plot {
                 .markers
                 .iter()
                 .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-                .filter(|m| distance(m) < 18. * 18.)
+                .filter(|m| distance(m) * zoom * zoom < 18. * 18.)
             {
                 let (pen, _) = &self.keys[m.series];
                 ui.painter().circle_stroke(
-                    m.at + area.min.to_vec2(),
-                    pen.marker + 3.,
+                    area.min + m.at.to_vec2() * zoom,
+                    pen.marker * zoom + 3.,
                     egui::Stroke::new(1.7, pen.color),
                 );
                 response.on_hover_ui(|ui| {

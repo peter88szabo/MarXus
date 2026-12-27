@@ -374,6 +374,16 @@ impl Workbench {
                 hint(ui, "Each run gets a new folder for the input snapshot, settings, command, logs and CSV files.");
                 egui::CollapsingHeader::new("Executable and result buffer").show(ui, |ui| {
                     path_row(ui, "Solver executable", &mut s.binary, false);
+                    if s.uses_workbench() {
+                        hint(ui, "marxus uses the same build as this Workbench. Choose a full path to run another version.");
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Use this Workbench").clicked() {
+                                s.binary = project::WORKBENCH_SOLVER.into();
+                            }
+                            hint(ui, "An external solver may support different input keywords.");
+                        });
+                    }
                     egui::Grid::new("memory").show(ui, |ui| field(ui, "Result buffer [MiB]", &mut s.condition_result_mib, "256"));
                     hint(ui, "The buffer controls queued condition results. The solver can use additional memory.");
                 });

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract four reviewed MESS example surfaces for the Workbench gallery.
+"""Extract four MESS network fixtures for layout regression tests.
 
 Run from a calculation directory with the path to the MESS example collection
 containing c2h3o2/c2h3o2.inp etc. Only this small, checked set of inputs is

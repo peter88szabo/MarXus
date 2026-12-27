@@ -7,6 +7,7 @@ impl Workbench {
     /// Offer useful first actions before asking a user to write a deck.
     /// The featured view uses all levels from the selected input and
     /// opens the full inspector independently of the current document.
+    /// Each run goes through the normal unsaved-changes guard and preflight.
     pub(super) fn home(&mut self, ui: &mut Ui) {
         let c = colors(ui);
         egui::ScrollArea::vertical().id_salt("start").show(ui, |ui| {
@@ -55,24 +56,23 @@ impl Workbench {
             });
             ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
-                section(ui, "Explore reaction networks");
+                section(ui, "Run a master equation");
                 if ui.add(primary("Multiwell examples")).clicked() {
                     self.multiwell_examples(self.featured, false);
                 }
-                if ui.button("Browse all examples").on_hover_text("Inputs, surfaces and comparisons    Alt+0").clicked() {
+                if ui.button("Browse all examples").on_hover_text("All calculations and comparisons    Alt+0").clicked() {
                     self.gallery.all();
                     self.browse_examples();
                 }
             });
             card(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    for (case, name) in [
-                        (Example::CaseOne, "Z,Z-OH-allyl + O₂  ·  Case 1"),
-                        (Example::CaseTwo, "Z,Z-OH-allyl + O₂  ·  Case 2"),
-                        (Example::OriginalAcetyl, "Acetyl + O₂"),
-                        (Example::VinylOxygen, "Vinyl + O₂"),
-                        (Example::Propargyl, "C₃H₃"),
-                    ] {
+                    for &case in gallery::MULTIWELL {
+                        let name = match case {
+                            Example::CaseOne => "Z,Z-OH-allyl + O₂  ·  Case 1",
+                            Example::CaseTwo => "Z,Z-OH-allyl + O₂  ·  Case 2",
+                            _ => case.info().system,
+                        };
                         ui.selectable_value(&mut self.featured, case, name);
                     }
                 });
@@ -80,13 +80,7 @@ impl Workbench {
                 let x = case.info();
                 if let Ok(d) = self.gallery.summary(case) {
                     ui.horizontal_wrapped(|ui| {
-                        if x.pes_only {
-                            theme::badge(ui, "PES only", c.blue);
-                        } else if x.sample.is_some() {
-                            theme::badge(ui, "Ready to run", c.accent);
-                        } else {
-                            theme::badge(ui, "Original input", c.amber);
-                        }
+                        theme::badge(ui, "Ready to run", c.accent);
                         ui.strong(x.label);
                         hint(ui, network::inventory(d));
                     });
@@ -98,14 +92,14 @@ impl Workbench {
                     if ui.button("View full PES").clicked() {
                         self.multiwell_examples(case, true);
                     }
-                    if x.sample.is_some() && ui.button("View results").clicked() {
+                    if ui.button("View results").clicked() {
                         self.multiwell_examples(case, false);
                         self.gallery.results(&[case]);
                     }
-                    if x.pes_only {
-                        hint(ui, "MESS reference with energies and connections only.");
-                    } else if x.sample.is_some() {
+                    if case.gamma_products() {
                         hint(ui, "P5 · IEPOX + OH     P7 · hemiacetal + HO₂");
+                    } else {
+                        hint(ui, x.topic);
                     }
                 });
                 if let Ok(d) = self.gallery.summary(case) {
@@ -117,11 +111,13 @@ impl Workbench {
             ui.add_space(7.);
             ui.horizontal_wrapped(|ui| {
                 section(ui, "Quick calculations");
-                if ui.button("Open thermal example").on_hover_text("C₂H₃ → H + C₂H₂ at 1000 K and 1 atm").clicked() {
-                    self.request_open(PendingOpen::Example(Example::Thermal));
-                }
-                if ui.button("Branching study").on_hover_text("Synthetic CSE network with 5 temperatures and 3 pressures").clicked() {
-                    self.request_open(PendingOpen::Example(Example::Branches));
+                for (case, name) in [
+                    (Example::Thermal, "Run thermal example"),
+                    (Example::Branches, "Run branching study"),
+                ] {
+                    if ui.button(name).on_hover_text(case.info().goal).clicked() {
+                        self.request_open(PendingOpen::RunExample(case, ui.ctx().clone()));
+                    }
                 }
                 ui.separator();
                 hint(ui,"Compare");
@@ -136,24 +132,21 @@ impl Workbench {
                     Example::Pressure,
                     "Pressure scan",
                     "Follow the thermal rate from 0.01 to 100 atm at a fixed 1000 K.",
-                    "Open scan",
                 ),
                 (
                     Example::Shock,
                     "300 K preparation",
                     "Start cold in a 1000 K bath. Compare direct and reduced kinetics.",
-                    "Open cold start",
                 ),
                 (
                     Example::Entrance,
                     "Entrance preparation",
                     "Weight the initial grains by reactive flux. Compare to the cold start.",
-                    "Open entrance flux",
                 ),
             ];
             let row = ui.available_width() >= 850.;
             let mut item = |ui: &mut Ui, i: usize| {
-                let (which, title, description, action) = more[i];
+                let (which, title, description) = more[i];
                 card(ui, |ui| {
                     section(ui, title);
                     if row {
@@ -161,9 +154,11 @@ impl Workbench {
                     } else {
                         ui.label(description);
                     }
-                    if ui.button(action).clicked() {
-                        self.request_open(PendingOpen::Example(which));
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(action) = gallery::example_actions(ui, which) {
+                            self.request_open(action);
+                        }
+                    });
                 });
             };
             if row {

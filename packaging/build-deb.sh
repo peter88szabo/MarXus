@@ -96,7 +96,7 @@ install -m 0644 "$ROOT/docs/features/marxus_workbench.md" "$STAGE/usr/share/doc/
 # Include the editable teaching decks, guide and exact input/table pairs
 # for independent CLI replay. The binary also works without this folder.
 EXAMPLES="$STAGE/usr/share/doc/$PKG/examples"
-install -d "$EXAMPLES/workbench/results" "$EXAMPLES/workbench/surfaces" "$EXAMPLES/workbench/references"
+install -d "$EXAMPLES/workbench/results" "$EXAMPLES/workbench/references"
 install -m 0644 "$ROOT/examples/workbench_c2h3.inp" \
     "$ROOT/examples/workbench_branches.inp" "$EXAMPLES/"
 install -m 0644 "$ROOT/examples/workbench/README.md" \
@@ -104,13 +104,14 @@ install -m 0644 "$ROOT/examples/workbench/README.md" \
     "$EXAMPLES/workbench/"
 install -m 0644 "$ROOT/examples/workbench/results/"*.csv \
     "$ROOT/examples/workbench/results/plot_products.py" \
-    "$ROOT/examples/workbench/results/render_pes.py" "$ROOT/examples/workbench/results/"PES-*.png \
+    "$ROOT/examples/workbench/results/render_pes.py" \
+    "$ROOT/examples/workbench/results/PES-ZZ-Case1.png" \
+    "$ROOT/examples/workbench/results/PES-ZZ-Case2.png" \
+    "$ROOT/examples/workbench/results/PES-acetyl-O2.png" \
     "$ROOT/examples/workbench/results/P5-P7.png" "$ROOT/examples/workbench/results/P5-P7-pressure.png" \
     "$ROOT/examples/workbench/results/B4P5-scan.png" "$EXAMPLES/workbench/results/"
 install -m 0644 "$ROOT/examples/workbench/references/"*.mess \
     "$ROOT/examples/workbench/references/"*.csv "$EXAMPLES/workbench/references/"
-install -m 0644 "$ROOT/examples/workbench/surfaces/"*.json \
-    "$ROOT/examples/workbench/surfaces/extract.py" "$EXAMPLES/workbench/surfaces/"
 
 INSTALLED_KB="$(du -sk "$STAGE" | cut -f1)"
 cat > "$STAGE/DEBIAN/control" <<EOF

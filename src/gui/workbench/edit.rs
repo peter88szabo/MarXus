@@ -276,7 +276,9 @@ impl Workbench {
         match editor.show(ui, tab, &self.project.deck_text) {
             SpeciesUiOutcome::None | SpeciesUiOutcome::Dirty => {}
             SpeciesUiOutcome::Source(kind, name) => self.jump_to(kind, &name),
-            SpeciesUiOutcome::Applied(candidate) => self.apply_species_candidate(candidate),
+            SpeciesUiOutcome::Applied(candidate) => {
+                self.apply_species_candidate(candidate);
+            }
             SpeciesUiOutcome::Discarded => self.set_message("Reverted the form changes.", false),
         }
     }
@@ -293,9 +295,37 @@ impl Workbench {
         }
     }
 
+    /// Only the two pages displaying the shared form offer Apply & run.
+    /// On other pages pending drafts remain a reason to block a launch.
+    pub(super) fn can_apply_and_run(&self) -> bool {
+        matches!(self.tab, Tab::Species | Tab::Conditions)
+            && self.species_ui_pending()
+            && !self.busy()
+    }
+
+    /// F5 and the primary button share this path. Failed or stale drafts stay
+    /// visible and cannot fall through to a run of the previous deck.
+    pub(super) fn run_from_toolbar(&mut self, ctx: &egui::Context) {
+        if self.can_apply_and_run() {
+            let Some(editor) = &mut self.species_ui else {
+                return;
+            };
+            let SpeciesUiOutcome::Applied(candidate) =
+                editor.apply_current(&self.project.deck_text)
+            else {
+                return;
+            };
+            if !self.apply_species_candidate(candidate) {
+                return;
+            }
+        }
+        self.begin_validation(ctx, true);
+    }
+
     /// Build and cross-check a fresh editor before replacing the current one.
     /// A named reactant override in the project must still point to a species.
-    fn apply_species_candidate(&mut self, candidate: String) {
+    /// Return true only if this exact candidate is now the working input.
+    fn apply_species_candidate(&mut self, candidate: String) -> bool {
         let chosen = self.species_ui.as_ref().and_then(SpeciesUi::selected_name);
         let checked =
             SpeciesUi::from_deck_in(&candidate, Some(&self.project.base_dir())).and_then(|next| {
@@ -304,11 +334,11 @@ impl Workbench {
             });
         match checked {
             Ok(mut editor) => {
-                if let Some(previous) = &self.species_ui {
-                    editor.retain_units(previous);
-                }
                 if let Some(name) = chosen {
                     editor.select(&name);
+                }
+                if let Some(previous) = &self.species_ui {
+                    editor.retain_view(previous);
                 }
                 self.species_ui = Some(editor);
                 self.species_ui_error = None;
@@ -326,8 +356,12 @@ impl Workbench {
                 } else {
                     self.set_message("Input is unchanged.", false);
                 }
+                true
             }
-            Err(error) => self.set_message(format!("Changes could not be applied. {error}"), true),
+            Err(error) => {
+                self.set_message(format!("Changes could not be applied. {error}"), true);
+                false
+            }
         }
     }
 }

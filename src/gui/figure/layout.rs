@@ -286,6 +286,48 @@ impl Figure {
         actual
     }
 
+    /// Keep a wrapped title or caption together as one draggable item.
+    /// The caller reserved 1.3 em per line, in logical paper units.
+    pub fn heading_lines(
+        &mut self,
+        layout: &Layout,
+        key: Part,
+        at: Pos2,
+        lines: &[String],
+        size: f32,
+    ) {
+        if lines.len() == 1 {
+            self.heading(layout, key, at, Align2::LEFT_TOP, &lines[0], size);
+            return;
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let bold = key == Part::Title;
+        let color = layout.ink(&key, if bold { INK } else { MUTED });
+        let w = lines
+            .iter()
+            .map(|s| measure(s, size, bold))
+            .fold(0., f32::max);
+        let h = size * 1.3;
+        let rect = self.place(
+            layout,
+            key,
+            Rect::from_min_size(at, vec2(w, h * lines.len() as f32)),
+            Rect::from_min_size(Pos2::ZERO, self.size).shrink(2.),
+        );
+        for (i, line) in lines.iter().enumerate() {
+            self.text(
+                rect.min + vec2(0., h * i as f32),
+                Align2::LEFT_TOP,
+                line,
+                size,
+                color,
+                bold,
+            );
+        }
+    }
+
     /// Move an axis or figure title, or a caption. Their physical axes and
     /// tick marks keep their original coordinates. The ordinate stays rotated.
     pub fn heading(
@@ -438,35 +480,87 @@ impl Figure {
     }
 }
 
+/// Measured key geometry in logical paper coordinates. Compute the same
+/// rows before allocating axes and when drawing the final colored symbols.
+/// A wrapped label remains a single clickable series with its original name.
+pub(super) struct Legend {
+    pub size: Vec2,
+    rows: Vec<(Rect, Vec<String>)>,
+}
+
+impl Legend {
+    /// Reserve horizontal space for the sample line plus the label. When
+    /// one label needs multiple lines, give it its own full row. This avoids
+    /// widening an entire manuscript figure for a single long run name.
+    pub(super) fn arrange<'a>(
+        labels: impl Iterator<Item = &'a str>,
+        width: f32,
+        font: f32,
+        stack: bool,
+    ) -> Self {
+        let line = (font * 1.6).max(22.);
+        let max_text = (width - 78.).max(40.);
+        let mut rows = Vec::new();
+        let (mut x, mut y, mut used) = (0f32, 0f32, 0f32);
+        for label in labels {
+            let lines = wrap(label, font, false, max_text);
+            let w = 39.
+                + lines
+                    .iter()
+                    .map(|s| measure(s, font, false))
+                    .fold(0., f32::max);
+            let h = line * lines.len().max(1) as f32;
+            if x > 0. && (stack || h > line || x + w > width - 39.) {
+                x = 0.;
+                y += line;
+            }
+            rows.push((Rect::from_min_size(pos2(x + 9., y + 5.), vec2(w, h)), lines));
+            used = used.max(x + w);
+            if h > line {
+                x = 0.;
+                y += h;
+            } else {
+                x += w + 25.;
+            }
+        }
+        if x > 0. {
+            y += line;
+        }
+        Self {
+            size: vec2(used + 20., y + 10.),
+            rows,
+        }
+    }
+
+    /// Match the key's one-unit separator gap and five-unit bottom margin.
+    pub(super) fn margin(&self) -> f32 {
+        if self.rows.is_empty() {
+            0.
+        } else {
+            self.size.y + 6.
+        }
+    }
+}
+
 /// A legend or note can sit above the data. Draw it last, on the same
 /// paper as the trace. Keep the chart margins stable while moving it.
 impl Figure {
-    /// Wrap the key to complete rows at the current font size. Placing it
-    /// inside the chart releases the unused lower margin. Attach the exact
-    /// line color, dash and point marker to each label, even after moving.
+    /// Wrap the key to complete rows at the current font size. Attach the
+    /// exact line color, dash and point marker to each label even after
+    /// moving it. Only a free-width sheet can shrink with the key.
     fn key(&mut self, entries: &[(Pen, String)], font: f32, layout: &Layout) {
         if entries.is_empty() {
             return;
         }
         let size = layout.size(&Part::Legend, font);
         let text = layout.ink(&Part::Legend, INK);
-        let h = (size * 1.6).max(22.);
-        let mut x = 0f32;
-        let mut y = 0f32;
-        let mut width = 0f32;
-        let mut offsets = Vec::new();
-        for (_, label) in entries {
-            let w = measure(label, size, false) + 39.;
-            if x > 0. && (layout.stack || x + w > self.size.x - 38.) {
-                x = 0.;
-                y += h;
-            }
-            offsets.push(vec2(x + 9., y + 5. + 0.5 * h));
-            x += w;
-            width = width.max(x);
-            x += 25.;
-        }
-        let dimensions = vec2(width + 20., y + h + 10.);
+        let key = Legend::arrange(
+            entries.iter().map(|(_, s)| s.as_str()),
+            self.size.x,
+            size,
+            layout.stack,
+        );
+        let dimensions = key.size;
         self.size.x = self.size.x.max(dimensions.x + 19.);
         let original = Rect::from_min_size(pos2(10., self.size.y + 1.), dimensions);
         let bounds =
@@ -485,30 +579,29 @@ impl Figure {
         if layout.border {
             self.outline(area, text);
         }
-        for ((pen, label), offset) in entries.iter().zip(offsets) {
-            let a = area.min + offset;
+        for ((pen, label), (row, lines)) in entries.iter().zip(key.rows) {
+            let row = row.translate(area.min.to_vec2());
+            let a = row.left_center();
             let b = a + vec2(29., 0.);
             // The legend reproduces scatter points without suggesting
             // that a connecting line was drawn. Each entry is clickable.
-            self.legend_rows.push((
-                Rect::from_min_size(
-                    a - vec2(3., h * 0.5),
-                    vec2(42. + measure(label, size, false), h),
-                ),
-                label.clone(),
-            ));
+            self.legend_rows
+                .push((row.expand2(vec2(3., 0.)), label.clone()));
             if pen.width > 0. {
                 Pen { marker: 0., ..*pen }.draw(self, &[a, b]);
             }
             pen.symbol(self, a.lerp(b, 0.5), pen.marker);
-            self.text(
-                a + vec2(37., 0.),
-                Align2::LEFT_CENTER,
-                label,
-                size,
-                text,
-                false,
-            );
+            for (i, line) in lines.into_iter().enumerate() {
+                let center = (i as f32 + 0.5) * (size * 1.6).max(22.);
+                self.text(
+                    row.min + vec2(37., center),
+                    Align2::LEFT_CENTER,
+                    line,
+                    size,
+                    text,
+                    false,
+                );
+            }
         }
     }
 
@@ -533,6 +626,11 @@ impl Figure {
         }
         if style.show_legend {
             self.key(entries, style.legend_size, layout);
+        }
+        if let Some(inches) = self.paper_inches {
+            // Moving the key into the plot must not change its physical
+            // dimensions. The reserved area is available for annotations.
+            self.size.y = self.size.x * inches.y / inches.x;
         }
         for note in &layout.notes {
             let content = note.text.trim();
@@ -572,7 +670,7 @@ impl Figure {
 /// Preserve deliberate new lines. Prefer a space for a line break, falling
 /// back to a character boundary for names without spaces. The input field
 /// is bounded to prevent an accidental pasted document dominating a frame.
-fn wrap(text: &str, size: f32, bold: bool, max: f32) -> Vec<String> {
+pub(super) fn wrap(text: &str, size: f32, bold: bool, max: f32) -> Vec<String> {
     let mut lines = Vec::new();
     for line in text.lines() {
         let mut current = String::new();

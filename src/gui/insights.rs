@@ -3,6 +3,7 @@
 //! These are presentation checks, not a second solver or a convergence proof.
 use super::{
     chart::Trace,
+    observables::{time_column, Quantity},
     results::{CsvDocument, CsvTable},
 };
 use std::collections::BTreeMap;
@@ -140,7 +141,12 @@ fn evolution(t: &CsvTable, compare: Option<&CsvTable>, note: Option<&str>, relia
         .headers
         .iter()
         .enumerate()
-        .filter(|(_, name)| name.starts_with("N(") || name.starts_with("Y("))
+        .filter(|(_, name)| {
+            matches!(
+                time_column(&t.title, name),
+                Some((Quantity::Population | Quantity::TimeYield, _))
+            )
+        })
         .map(|(i, _)| i)
         .collect::<Vec<_>>();
     let Some(time_col) = col(t, "t[s]") else {
@@ -174,15 +180,12 @@ fn evolution(t: &CsvTable, compare: Option<&CsvTable>, note: Option<&str>, relia
     }
     if view.explanation.is_empty() {
         view.explanation =
-            "N is the population in a well. Y accumulates exits up to each observation time."
+            "N is the amount in a well. Exit channels accumulate the amount released up to each observation time. Select Populations or Cumulative exits in Plots or Tables for all channels."
                 .into();
     }
-    if columns
-        .iter()
-        .any(|&i| t.headers[i].starts_with("Y(") && t.headers[i].contains("->"))
-    {
+    if columns.iter().any(|&i| t.headers[i].contains("->")) {
         view.explanation
-            .push_str(" Y can include return to the entrance. Check the channel label before interpreting a product yield.");
+            .push_str(" Exits can include return to the entrance. Check the channel label before interpreting a product yield.");
     }
     if let Some(last) = t.rows.last().filter(|_| reliable) {
         if let Some(n) = columns
@@ -464,7 +467,7 @@ impl Summary {
                         _ => String::new(),
                     };
                     result.warnings.push(format!(
-                        "{} has invalid, unevaluated or missing status for {} of {} conditions.{bath} See Tables & plot.",
+                        "{} has invalid, unevaluated or missing status for {} of {} conditions.{bath} See All solver tables under Tables.",
                         table.title, count, table.rows.len()
                     ));
                 }

@@ -16,9 +16,7 @@ impl Loaded {
             results::parse_csv_document,
         };
         let item = case.info();
-        let saved = item
-            .sample
-            .ok_or("This original input has no stored results.")?;
+        let saved = item.sample;
         let summary = DeckSummary::from_deck(&parse_mess_input(item.input)?);
         let run = Run {
             directory: PathBuf::from(item.path),
@@ -89,7 +87,7 @@ impl Charts {
             .id_salt("plot-examples")
             .max_height((view.height() - 300.).clamp(150., 440.))
             .show(ui, |ui| {
-                for &case in Example::ALL.iter().filter(|x| x.info().sample.is_some()) {
+                for &case in Example::ALL {
                     let item = case.info();
                     let mut on = self.references.contains(&case);
                     let label = format!("{}   ·   {}", item.label, item.system);
@@ -120,7 +118,12 @@ impl Charts {
             data.add_example(case, cases.len() > 1, &mut budget)?;
         }
         let mut charts = Self::default();
-        let quantity = first.info().sample.ok_or("No stored results.")?.initial;
+        let quantity = if cases.len() == 1 && data.books[0].data.contains_key(&Quantity::Population)
+        {
+            Quantity::Population
+        } else {
+            first.info().sample.initial
+        };
         charts.install(data, quantity);
         if let Some(o) = &mut charts.settings {
             // Show the actual comparison conditions on first opening.
@@ -143,9 +146,13 @@ impl Charts {
     /// figure cannot change the other.
     pub(in crate::gui::workbench) fn show_example(&mut self, ui: &mut Ui, exporter: &mut Exporter) {
         ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.table_mode, false, "Plots");
+            ui.selectable_value(&mut self.table_mode, true, "Tables");
             if ui
                 .button(if self.expanded {
                     "Show controls"
+                } else if self.table_mode {
+                    "Focus on table"
                 } else {
                     "Focus on figure"
                 })
@@ -156,10 +163,11 @@ impl Charts {
             if self.data.energies.len() > 1 && !self.expanded {
                 ui.toggle_value(&mut self.energy_view.open, "Compare energies");
             }
-            hint(
-                ui,
-                "Stored solver output   ·   Independent of Systems & runs",
-            );
+            if !self.table_mode {
+                if let Some(o) = &mut self.settings {
+                    o.style.paper_controls(ui);
+                }
+            }
         });
         if !self.expanded {
             self.energy_view.show(ui, &self.data.energies);
@@ -172,18 +180,105 @@ impl Charts {
 mod example_tests {
     use super::*;
 
+    /// Exercise every shortcut on real solver files, down to its numeric
+    /// grid and CSV export. No missing item may create an empty tab, and
+    /// the distinct solver error measures must not be added as rates.
+    #[test]
+    fn method_outputs_are_available_only_where_measured() {
+        use Quantity::*;
+        for (case, expected, absent) in [
+            (
+                Example::Acetyl,
+                &[
+                    SteadyLoss,
+                    SteadyPopulation,
+                    SteadyEnergy,
+                    SteadyResidual,
+                    SteadyBalance,
+                ][..],
+                SumRule,
+            ),
+            (
+                Example::CaseTwo,
+                &[
+                    Thermal,
+                    ThermalPopulation,
+                    Branch,
+                    Fate,
+                    EigenRatio,
+                    SumRule,
+                    PrecisionFloor,
+                ],
+                ChemicalEigenvalues,
+            ),
+            (
+                Example::Branches,
+                &[
+                    Phenomenological,
+                    Bimolecular,
+                    ChemicalEigenvalues,
+                    RelaxationEigenvalue,
+                    ModeProjection,
+                    CseCondition,
+                    CseErrors,
+                    PrecisionFloor,
+                    Separation,
+                    YieldErrors,
+                    CaptureResidual,
+                ],
+                Population,
+            ),
+            (
+                Example::Entrance,
+                &[
+                    Population,
+                    TimeYield,
+                    Flux,
+                    Hazard,
+                    Balance,
+                    Mean,
+                    ComparisonPopulation,
+                ],
+                SteadyLoss,
+            ),
+            (
+                Example::Pulse,
+                &[Population, TimeYield, Flux, Injected, Balance],
+                ChemicalEigenvalues,
+            ),
+        ] {
+            let charts = Charts::from_examples(&[case]).unwrap();
+            let books = &charts.data.books;
+            assert!(!charts.available.contains(&absent), "{case:?} {absent:?}");
+            for &q in expected {
+                assert!(
+                    charts.available.contains(&q),
+                    "{case:?} {q:?} {:?}",
+                    charts.available
+                );
+                let o = Options::new(books, q);
+                let data =
+                    Selection::build(books, &o).unwrap_or_else(|e| panic!("{case:?} {q:?} {e}"));
+                assert!(!data.series.is_empty());
+                assert!(data.csv(books, &o).lines().count() > 1);
+                Plot::build(books, &data, &o, 560.)
+                    .unwrap_or_else(|e| panic!("{case:?} {q:?} {e}"));
+            }
+            if expected.contains(&Population) {
+                assert_eq!(books[0].time_source, Some("Prepared source"));
+                assert_eq!(charts.settings.unwrap().along, Along::Time);
+            }
+        }
+    }
+
     /// Run stored snapshots through the UI's reader, first selection,
     /// figure and CSV builders. A failed mass balance, missing channel
     /// or empty first chart must break this test before packaging.
     #[test]
     fn stored_results_and_comparisons_have_complete_first_plots() {
         for &case in Example::ALL {
-            if case.info().sample.is_none() {
-                assert!(Charts::from_examples(&[case]).is_err());
-                continue;
-            }
             let check = |group: &[Example]| {
-                let charts =
+                let mut charts =
                     Charts::from_examples(group).unwrap_or_else(|e| panic!("{case:?}: {e}"));
                 let books = &charts.data.books;
                 assert_eq!(books.len(), group.len());
@@ -200,9 +295,10 @@ mod example_tests {
                         assert!(b.warnings.is_empty(), "{case:?} {:?}", b.warnings.first());
                     }
                 }
-                let o = charts.settings.as_ref().unwrap();
+                let o = charts.settings.as_mut().unwrap();
                 let selection =
                     Selection::build(books, o).unwrap_or_else(|e| panic!("{case:?}: {e}"));
+                selection.temperature_ticks(o);
                 assert_eq!(selection.missing, 0, "{case:?}");
                 assert!(
                     selection.notes.is_empty(),
@@ -220,11 +316,58 @@ mod example_tests {
                 }
                 let csv = selection.csv(books, o);
                 assert!(csv.lines().count() > 1 && !csv.contains("/home/"));
-                Plot::build(books, &selection, o, 670.).unwrap_or_else(|e| panic!("{case:?}: {e}"));
+                // Every example and comparison uses the same full sheet
+                // on a narrow laptop as on a large desktop or in Focus.
+                let plot = Plot::build(books, &selection, o, 380.)
+                    .unwrap_or_else(|e| panic!("{case:?}: {e}"));
+                plot.figure.check_paper(case.label());
+                assert_eq!(plot.figure.paper_inches, Some(egui::vec2(3.5, 3.)));
+                let wide = Plot::build(books, &selection, o, 2400.).unwrap();
+                assert_eq!(plot.figure.size, wide.figure.size);
             };
             check(&[case]);
             if let Some(study) = case.study().filter(|s| s.cases[0] == case) {
                 check(study.cases);
+            }
+        }
+    }
+
+    /// Reflow the Case 2 comparison on short, tall and square pages. All
+    /// six curves must retain their source identity, values and legend
+    /// entries even when the heading wraps or the run caption is hidden.
+    #[test]
+    fn case_two_paper_changes_keep_series_and_values() {
+        use crate::gui::figure::Paper;
+        let cases = Example::CaseTwo.study().unwrap().cases;
+        let mut charts = Charts::from_examples(cases).unwrap();
+        let books = &charts.data.books;
+        let o = charts.settings.as_mut().unwrap();
+        let selection = Selection::build(books, o).unwrap();
+        let csv = selection.csv(books, o);
+        selection.temperature_ticks(o);
+        assert_eq!(selection.series.len(), 6);
+        assert_eq!((o.style.x.ticks, o.style.y.ticks), (7, 7));
+        o.style.title = "Case 2   ·   B4P5 sensitivity of P5 and P7 at 760 Torr".into();
+        for paper in [
+            Paper::Single,
+            Paper::Square,
+            Paper::Double,
+            Paper::Custom {
+                width: 4.25,
+                height: 2.75,
+            },
+            Paper::Custom {
+                width: 3.,
+                height: 5.,
+            },
+        ] {
+            o.style.paper = paper;
+            for hide in [true, false] {
+                o.style.hide_caption = hide;
+                let plot = Plot::build(books, &selection, o, 600.).unwrap();
+                plot.figure.check_paper("Case 2 barrier scan");
+                assert_eq!(plot.figure.key_for_test().count(), 6);
+                assert_eq!(selection.csv(books, o), csv);
             }
         }
     }
@@ -290,7 +433,7 @@ mod example_tests {
             (CaseTwo, "R->P7", 300., 0.001529937),
         ] {
             let charts = Charts::from_examples(&[case]).unwrap();
-            let q = case.info().sample.unwrap().initial;
+            let q = case.info().sample.initial;
             let sample = charts.data.books[0].data[&q][channel]
                 .iter()
                 .find(|sample| {

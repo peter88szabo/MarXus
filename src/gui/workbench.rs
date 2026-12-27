@@ -11,6 +11,7 @@ mod library;
 mod network;
 mod output;
 mod plot;
+mod plot_edit;
 mod shell;
 
 use super::{examples::Example, project, results_view, runner, species, species_ui, theme};
@@ -72,6 +73,9 @@ enum PendingOpen {
     /// Preserve the user's explicit run request across the unsaved-input
     /// dialog. Discarding the request also discards its start action.
     RunExample(Example, egui::Context),
+    /// Only a live result navigates in place. Copies follow the usual
+    /// replacement guard, remembering the requested editor through it.
+    EditPlot(plot_edit::Origin, plot_edit::Destination),
     DeckDialog,
     ProjectDialog,
     Deck(PathBuf),
@@ -149,6 +153,7 @@ struct Workbench {
     exporter: super::figure::Exporter,
     source: edit::Source,
     output: output::Output,
+    edit_return: Option<(Tab, plot_edit::Origin)>,
     check: check::Checks,
     comparison: comparison::Comparison,
     started: Option<std::time::Instant>,
@@ -208,6 +213,7 @@ impl Workbench {
             exporter: Default::default(),
             source: Default::default(),
             output: Default::default(),
+            edit_return: None,
             check: Default::default(),
             comparison: Default::default(),
             started: None,
@@ -268,6 +274,9 @@ impl Workbench {
     /// Keep keyboard and mouse navigation consistent. Reparse edited source
     /// once on departure. A parse error is recoverable in the source editor.
     fn navigate(&mut self, tab: Tab) {
+        if self.tab == Tab::Results && matches!(tab, Tab::Species | Tab::Conditions | Tab::Source) {
+            self.remember_live_plot();
+        }
         if self.summary_stale && tab != Tab::Source {
             self.refresh_source();
         }
@@ -346,6 +355,7 @@ impl Workbench {
             .map(network::Selection::for_deck)
             .unwrap_or_default();
         self.output = Default::default();
+        self.edit_return = None;
         self.check = Default::default();
         self.started = None;
         self.elapsed = None;
@@ -386,6 +396,11 @@ impl Workbench {
     }
 
     fn request_open(&mut self, action: PendingOpen) {
+        if matches!(&action, PendingOpen::EditPlot(origin, _) if self.is_current_plot(origin)) {
+            // Switching views within the live document preserves its drafts.
+            self.perform_open(action);
+            return;
+        }
         if matches!(&action, PendingOpen::RunExample(..)) && self.busy() {
             self.set_message("Wait for the current job before starting an example.", true);
             return;
@@ -414,8 +429,8 @@ impl Workbench {
     /// Load a complete copy before any validation starts. An error must
     /// never dispatch the previously active input in the example's place.
     fn open_example(&mut self, which: Example, run: Option<&egui::Context>) -> Result<(), String> {
-        if run.is_some() && (which.info().sample.is_none() || self.busy()) {
-            return Err("Choose a runnable example after the current job finishes.".into());
+        if run.is_some() && self.busy() {
+            return Err("Wait for the current job to finish before starting an example.".into());
         }
         let project = which.open_in(&self.project.settings.run_root)?;
         self.project = project;
@@ -425,14 +440,7 @@ impl Workbench {
         if let Some(ctx) = run {
             self.begin_validation(ctx, true);
         } else {
-            self.set_message(
-                if which.info().sample.is_some() {
-                    "Example loaded. F6 checks the copy. F5 runs it."
-                } else {
-                    "Original input loaded. Review the method and grid before running."
-                },
-                false,
-            );
+            self.set_message("Example loaded. F6 checks the copy. F5 runs it.", false);
         }
         Ok(())
     }
@@ -449,6 +457,7 @@ impl Workbench {
             }
             PendingOpen::Example(which) => self.open_example(which, None),
             PendingOpen::RunExample(which, ctx) => self.open_example(which, Some(&ctx)),
+            PendingOpen::EditPlot(origin, target) => self.edit_plotted_input(origin, target),
             PendingOpen::Blank => {
                 self.project = Project::default();
                 self.open_path.clear();
@@ -840,6 +849,9 @@ impl Workbench {
         self.run_dir = Some(run_dir);
         self.run_state = RunDisplay::Running;
         self.output = Default::default();
+        // A rerun from the editor returns to the new curves even if the
+        // modified deck no longer has the stored example's fingerprint.
+        self.output.plots_on_success = self.edit_return.take().is_some();
         self.started = Some(std::time::Instant::now());
         self.elapsed = None;
         self.run_revision = Some(self.input_revision);
@@ -971,16 +983,20 @@ impl Workbench {
                         );
                     }
                 }
-                // The matrix overview has no scalar summary. Show resolved channels
-                // first. The matched Gamma examples also lead directly to
-                // product yields after an actual calculation.
-                if (self.library.historical.is_none()
-                    && self.example.is_some_and(Example::gamma_products))
-                    || self
-                        .results
-                        .summary()
-                        .is_some_and(|s| s.views.iter().any(|v| v.title == "CSE rate matrix"))
-                {
+                // Open the product channels after a Gamma run, including a
+                // retry from a saved project. Open dynamic results on the
+                // actual time axis, even if a method override was used.
+                let plot_requested = self.library.historical.is_none()
+                    && (self.output.plots_on_success
+                        || self.example.is_some_and(Example::gamma_products)
+                        || self.results.matches_gamma_example());
+                if self.results.summary().is_some_and(|s| {
+                    s.invalid.is_none()
+                        && (plot_requested
+                            || s.views
+                                .iter()
+                                .any(|v| v.title == "CSE rate matrix" || v.x == "Time [s]"))
+                }) {
                     self.output.select_plots();
                 }
                 if self.library.historical.is_none() {

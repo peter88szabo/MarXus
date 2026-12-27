@@ -138,6 +138,7 @@ impl Chart {
             note: &caption,
         };
         self.style.edit(ui, &names, false, false);
+        ui.horizontal_wrapped(|ui| self.style.paper_controls(ui));
         let curves = self.curves(traces, palette);
         let entries = curves
             .iter()
@@ -163,10 +164,7 @@ impl Chart {
                 return;
             }
         };
-        egui::ScrollArea::horizontal()
-            .auto_shrink([false, true])
-            .id_salt("plot-preview")
-            .show(ui, |ui| plot.show(ui, &mut self.style.layout));
+        plot.show(ui, &mut self.style.layout, false);
         if plot.omitted > 0 {
             hint(
                 ui,
