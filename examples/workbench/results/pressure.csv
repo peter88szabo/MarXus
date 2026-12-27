@@ -1,0 +1,83 @@
+# marxus-provenance: 1
+# capture-mode: runtime-execution-tree-and-toolchain
+# package-version: 0.1.0
+# source-revision: 0b48d7e2731df5831d62fe8e87f1007f4dd3c162
+# source-dirty: true
+# execution-toolchain: rustc 1.98.0 (88d9e12ae 2026-08-18)
+# setting.deck: pressure.inp
+# setting.deck-sha256: 30d15de05fad8544c482e56e5687307703263d5df4b37d5156f462d5fa9d42e8
+# setting.prepared-input-count: 0
+# setting.solution: SteadyStateOlzmann(ThermalEigenSettings { eigen_solver: InverseIteration, sum_rule_tolerance: 0.015 })
+# setting.method: SteadyStateOlzmann: final steady state, thermal eigenpair by InverseIteration (sum-rule tolerance 1.5e-2)
+# setting.network-settings: MessNetworkSettings { grain_width_cm1: None, cell_width_cm1: 1.0, grain_weight_model: FineCellSums, top_energy_cm1: None, ignore_tunneling: false, eckart_tunneling: Exact, collision_integral: Neufeld1972, rotor_reduced_moment: Pitzer }
+# setting.collision-model: ExponentialDown { cutoff_in_mean_down: 15.0 }
+# setting.cse-merging: CseMerging { chemical_eigenvalue_max: 0.2, well_projection_threshold: 0.2, criterion: RelaxationProjection }
+# setting.grain-width-cm1: 4.00000000000000000e1
+# setting.cell-width-cm1: 1.00000000000000000e0
+# setting.grain-weight-model: FineCellSums
+# setting.cores: 2
+# setting.condition-result-budget-bytes: 268435456
+# setting.condition-result-budget-source: default
+# setting.condition-workers: 2
+# setting.condition-count: 9
+# setting.blas-threads: 1
+# setting.temperatures-kelvin: [1000.0]
+# setting.pressures-torr: [7.6000000000000005, 22.8, 76.0, 228.0, 760.0, 2280.0, 7600.0, 22800.0, 76000.0]
+# setting.unused-settings: []
+# setting.steady-state-linear-solver: BandedCholesky
+# setting.steady-state-relative-tolerance: 1.00000000000000002e-8
+# setting.cse-comparison-eigen-solver: not-used
+# setting.cse-comparison-tolerance: not-used
+# deck pressure.inp: grain 40.000 cm-1
+# grain weights: FineCellSums
+# solution method: SteadyStateOlzmann: final steady state, thermal eigenpair by InverseIteration (sum-rule tolerance 1.5e-2)
+#   well W1       grains   1002 (absolute -301 .. 700), channels: B1
+
+# final steady state
+T[K],P[Torr],Phi(W1:B1),Phi_stab(W1),Phi_sink(W1),k_ca(W1:B1)[1/s],k_tot[1/s],fpop(W1),<E>(W1)[cm-1],mass_balance,residual
+1000,7.6000000000000005,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,1.000000000000,3.296e-14
+1000,22.8,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,1.000000000000,9.357e-14
+1000,76,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,1.000000000000,3.193e-13
+1000,228,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,1.000000000000,9.650e-13
+1000,760,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,1.000000000002,3.387e-12
+1000,2280,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,0.999999999998,9.583e-12
+1000,7600,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,1.000000000006,3.117e-11
+1000,22800,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,0.999999999988,9.262e-11
+1000,76000,1.000000e0,0.000000e0,0.000000e0,2.413036e5,2.413036e5,1.000000e0,2.921340e3,0.999999999995,2.827e-10
+
+# thermal rate coefficients of the final steady state: lowest eigenpair of J (GO10 eq. 12) by InverseIteration; sum-rule tolerance 1.5e-2
+# k_uni = sum_j k_th(j) + k_sink: the specific rate coefficients k(E) of the product channels (and the sink)
+#   averaged over the normalized thermal eigenvector of J, the eigenvector of the lowest eigenvalue lambda_1,
+#   "analogous to eqn (9) but with Ns = Ns_th being the normalized eigenvector associated with the lowest
+#   eigenvalue lambda_1" (Gonzalez-Garcia, Olzmann, Phys. Chem. Chem. Phys. 12, 12290 (2010), text after eq. 12).
+# lambda_1 = lowest eigenvalue of J (same paper, eq. 12). The column sums of J are the loss rates, so
+#   lambda_1 = k_uni exactly; numerically lambda_1 carries an absolute error of order eps*||J|| and is lost when
+#   it lies many orders of magnitude below the collision frequency (deep wells, low T), while the eigenvector,
+#   and with it k_uni, is much less sensitive. k_uni is therefore the reported rate coefficient.
+# precision_floor = eps*max(S_ii), S the symmetrized J: the order of the absolute rounding error of lambda_1.
+#   A lambda_1 near or below it, even a negative one, is rounding noise below the double-precision floor; this
+#   is not a merging of eigenvalues, which would show as a small lambda_2/k_uni (thermal decay no longer
+#   separated from relaxation).
+# sum_rule_deviation = |lambda_1 - k_uni| / k_uni; above the tolerance a warning is listed below.
+T[K],P[Torr],k_uni[1/s],lambda_1[1/s],precision_floor[1/s],sum_rule_deviation,lambda_2/k_uni,k_th(W1:B1)[1/s],k_inf(W1:B1)[1/s],k_sink(W1)[1/s],fpop(W1)
+1000,7.6000000000000005,4.069920e2,4.069920e2,3.450e-3,2.886e-12,5.954160e3,4.069920e2,2.413036e5,0.000000e0,1.000000e0
+1000,22.8,1.050017e3,1.050017e3,3.450e-3,6.498e-12,6.884882e3,1.050017e3,2.413036e5,0.000000e0,1.000000e0
+1000,76,2.778665e3,2.778665e3,3.450e-3,2.075e-12,8.602816e3,2.778665e3,2.413036e5,0.000000e0,1.000000e0
+1000,228,6.339429e3,6.339429e3,3.450e-3,2.454e-12,1.121382e4,6.339429e3,2.413036e5,0.000000e0,1.000000e0
+1000,760,1.450761e4,1.450761e4,3.451e-3,2.513e-11,1.616025e4,1.450761e4,2.413036e5,0.000000e0,1.000000e0
+1000,2280,2.853588e4,2.853588e4,3.453e-3,4.426e-11,2.439320e4,2.853588e4,2.413036e5,0.000000e0,1.000000e0
+1000,7600,5.424108e4,5.424108e4,3.460e-3,6.537e-11,4.228628e4,5.424108e4,2.413036e5,0.000000e0,1.000000e0
+1000,22800,8.806739e4,8.806739e4,3.481e-3,9.419e-11,7.734416e4,8.806739e4,2.413036e5,0.000000e0,1.000000e0
+1000,76000,1.328180e5,1.328180e5,3.554e-3,3.630e-10,1.692383e5,1.328180e5,2.413036e5,0.000000e0,1.000000e0
+
+# bimolecular rate coefficients of P1 [cm3/s] by detailed balance from the thermal k_uni of the final steady state
+T[K],P[Torr],k_inf_assoc[cm3/s],k_inf_diss[1/s],k_uni[1/s],k(P1->W1)
+1000,7.6000000000000005,3.852095e-11,2.413036e5,4.069920e2,6.497093e-14
+1000,22.8,3.852095e-11,2.413036e5,1.050017e3,1.676215e-13
+1000,76,3.852095e-11,2.413036e5,2.778665e3,4.435774e-13
+1000,228,3.852095e-11,2.413036e5,6.339429e3,1.012007e-12
+1000,760,3.852095e-11,2.413036e5,1.450761e4,2.315949e-12
+1000,2280,3.852095e-11,2.413036e5,2.853588e4,4.555379e-12
+1000,7600,3.852095e-11,2.413036e5,5.424108e4,8.658876e-12
+1000,22800,3.852095e-11,2.413036e5,8.806739e4,1.405880e-11
+1000,76000,3.852095e-11,2.413036e5,1.328180e5,2.120266e-11

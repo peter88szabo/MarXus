@@ -1,0 +1,123 @@
+{
+  "source": "ch3no2/ch3no2.inp",
+  "sha256": "c9dd759a64f8d7296b089dd1f18d5c0ea7957191ca12ee9db32fc917a9d6cc9b",
+  "reference": null,
+  "units": "kcal/mol",
+  "wells": [
+    [
+      "W1",
+      -59.13
+    ],
+    [
+      "W2c",
+      -57.87
+    ],
+    [
+      "W2t",
+      -57.17
+    ],
+    [
+      "W3",
+      -45.42
+    ]
+  ],
+  "pairs": [
+    [
+      "P1",
+      "CH3 + NO2",
+      0.0
+    ],
+    [
+      "P2",
+      "CH3O + NO",
+      -15.5
+    ],
+    [
+      "P3",
+      "CH2O + HNO",
+      -43.68
+    ],
+    [
+      "P4",
+      "CH2NO + OH",
+      2.74
+    ],
+    [
+      "P5",
+      "CHNO + H2O",
+      -61.22
+    ]
+  ],
+  "channels": [
+    [
+      "B1",
+      "P1",
+      "W1",
+      "Rotd",
+      null
+    ],
+    [
+      "B2",
+      "P1",
+      "W2c",
+      "Rotd",
+      null
+    ],
+    [
+      "BRoam",
+      "W1",
+      "W2c",
+      "Rotd",
+      null
+    ],
+    [
+      "Btight",
+      "W1",
+      "W2t",
+      "Tight RRHO",
+      6.36
+    ],
+    [
+      "B3",
+      "W2t",
+      "P3",
+      "Tight RRHO",
+      -16.24
+    ],
+    [
+      "B4",
+      "W2t",
+      "W2c",
+      "Tight RRHO",
+      -45.92
+    ],
+    [
+      "B5",
+      "W2c",
+      "P2",
+      "Phase-space theory",
+      null
+    ],
+    [
+      "B6",
+      "W1",
+      "W3",
+      "Tight RRHO",
+      3.66
+    ],
+    [
+      "B7",
+      "W3",
+      "P4",
+      "Phase-space theory",
+      null
+    ],
+    [
+      "B8",
+      "W3",
+      "P5",
+      "Tight RRHO",
+      6.0
+    ]
+  ]
+}

@@ -1,0 +1,42 @@
+# marxus-provenance: 1
+# capture-mode: runtime-execution-tree-and-toolchain
+# package-version: 0.1.0
+# source-revision: 0b48d7e2731df5831d62fe8e87f1007f4dd3c162
+# source-dirty: true
+# execution-toolchain: rustc 1.98.0 (88d9e12ae 2026-08-18)
+# setting.deck: absorbing.inp
+# setting.deck-sha256: 257cd1a6492613a8164b7a214976f29d7fc1b534e748e7387f42cfca8213bc3e
+# setting.prepared-input-count: 0
+# setting.solution: SteadyStateAbsorbingBarrier { absorbing_barrier_kt: 10.0 }
+# setting.method: SteadyStateAbsorbingBarrier: intermediate steady state, absorbing barrier 10 k_BT below the lowest threshold
+# setting.network-settings: MessNetworkSettings { grain_width_cm1: None, cell_width_cm1: 1.0, grain_weight_model: FineCellSums, top_energy_cm1: None, ignore_tunneling: false, eckart_tunneling: Exact, collision_integral: Neufeld1972, rotor_reduced_moment: Pitzer }
+# setting.collision-model: ExponentialDown { cutoff_in_mean_down: 15.0 }
+# setting.cse-merging: CseMerging { chemical_eigenvalue_max: 0.2, well_projection_threshold: 0.2, criterion: RelaxationProjection }
+# setting.grain-width-cm1: 4.00000000000000000e1
+# setting.cell-width-cm1: 1.00000000000000000e0
+# setting.grain-weight-model: FineCellSums
+# setting.cores: 2
+# setting.condition-result-budget-bytes: 268435456
+# setting.condition-result-budget-source: default
+# setting.condition-workers: 1
+# setting.condition-count: 1
+# setting.blas-threads: 2
+# setting.temperatures-kelvin: [1000.0]
+# setting.pressures-torr: [760.0]
+# setting.unused-settings: []
+# setting.steady-state-linear-solver: BandedCholesky
+# setting.steady-state-relative-tolerance: 1.00000000000000002e-8
+# setting.cse-comparison-eigen-solver: not-used
+# setting.cse-comparison-tolerance: not-used
+# deck absorbing.inp: grain 40.000 cm-1
+# grain weights: FineCellSums
+# solution method: SteadyStateAbsorbingBarrier: intermediate steady state, absorbing barrier 10 k_BT below the lowest threshold
+#   well W1       grains   1002 (absolute -301 .. 700), channels: B1
+
+# intermediate steady state (absorbing barrier 10 k_BT below the lowest threshold)
+T[K],P[Torr],Phi(W1:B1),Phi_stab(W1),Phi_sink(W1),k_ca(W1:B1)[1/s],k_tot[1/s],fpop(W1),<E>(W1)[cm-1],mass_balance,residual
+1000,760,9.398744e-1,6.012562e-2,0.000000e0,1.637630e9,1.742392e9,1.000000e0,1.167925e4,1.000000000000,2.492e-16
+
+# bimolecular rate coefficients of P1 [cm3/s], intermediate steady state
+T[K],P[Torr],k_inf,k(P1->W1)
+1000,760,3.852095e-11,2.316096e-12

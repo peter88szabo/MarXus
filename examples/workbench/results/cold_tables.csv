@@ -1,0 +1,37 @@
+# marxus-provenance: 1
+# capture-mode: runtime-execution-tree-and-toolchain
+# package-version: 0.1.0
+# source-revision: 0b48d7e2731df5831d62fe8e87f1007f4dd3c162
+# source-dirty: true
+# execution-toolchain: rustc 1.98.0 (88d9e12ae 2026-08-18)
+# setting.deck: cold.inp
+# setting.deck-sha256: bd58c0e2212ba8da9194c93af90091545467fe8b9793104bb34a3a48a45edcbc
+# setting.prepared-input-count: 0
+# setting.solution: TimeIntegration(TimeIntegrationPlan { integrator: Rodas4, initial_state: Pulse, time_range_s: (1e-12, 0.001), times_per_decade: 32, relative_tolerance: 1e-8, absolute_tolerance: 1e-14, cse_comparison_tolerance: Some(0.01) })
+# setting.method: TimeIntegration: direct time integration, Rodas4, Preparation block
+# setting.network-settings: MessNetworkSettings { grain_width_cm1: None, cell_width_cm1: 1.0, grain_weight_model: FineCellSums, top_energy_cm1: None, ignore_tunneling: false, eckart_tunneling: Exact, collision_integral: Neufeld1972, rotor_reduced_moment: Pitzer }
+# setting.collision-model: ExponentialDown { cutoff_in_mean_down: 15.0 }
+# setting.cse-merging: CseMerging { chemical_eigenvalue_max: 0.2, well_projection_threshold: 0.2, criterion: RelaxationProjection }
+# setting.grain-width-cm1: 4.00000000000000000e1
+# setting.cell-width-cm1: 1.00000000000000000e0
+# setting.grain-weight-model: FineCellSums
+# setting.cores: 2
+# setting.condition-result-budget-bytes: 268435456
+# setting.condition-result-budget-source: default
+# setting.condition-workers: 1
+# setting.condition-count: 1
+# setting.blas-threads: 2
+# setting.temperatures-kelvin: [1000.0]
+# setting.pressures-torr: [760.0]
+# setting.unused-settings: []
+# setting.steady-state-linear-solver: not-used
+# setting.steady-state-relative-tolerance: not-used
+# setting.cse-comparison-eigen-solver: FullDecompositionLapack
+# setting.cse-comparison-tolerance: 1.00000000000000002e-2
+# species: Partition functions Q (from the ground state; bimolecular species per cm^3)
+T[K],P[Torr],Q(W1),Q(B1),Q(P1)
+1000,760,1.184893e5,4.266763e5,2.497606e28
+
+# species: Real equilibrium constants K(X/Y) = Q_X exp(-E_X/kT) / (Q_Y exp(-E_Y/kT)) (bimolecular units cm^3)
+T[K],P[Torr],K(W1/P1),K(P1/W1)
+1000,760,1.595405e-16,6.268002e15

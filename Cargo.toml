@@ -26,9 +26,15 @@ eframe = { version = "0.36.2", optional = true, default-features = false, featur
 rfd = { version = "0.17.2", optional = true }
 serde = { version = "1", optional = true, features = ["derive"] }
 serde_json = { version = "1", optional = true }
+# High-resolution scientific plot export uses an off-screen vector canvas.
+# The desktop feature owns rasterization, bundled typefaces and PNG/JPEG output. PDF uses the original vector geometry.
+tiny-skia = { version = "0.11.4", optional = true, default-features = false, features = ["std", "simd"] }
+ttf-parser = { version = "0.25.1", optional = true, default-features = false, features = ["std"] }
+png = { version = "0.18.1", optional = true }
+image = { version = "0.25.10", optional = true, default-features = false, features = ["jpeg"] }
 
 [features]
 default = ["openblas", "gui"]
 # LAPACK/BLAS from the system OpenBLAS (numeric/lapack_interface.rs).
 openblas = []
-gui = ["dep:eframe", "dep:rfd", "dep:serde", "dep:serde_json"]
+gui = ["dep:eframe", "dep:rfd", "dep:serde", "dep:serde_json", "dep:tiny-skia", "dep:ttf-parser", "dep:png", "dep:image"]

@@ -1,0 +1,61 @@
+# marxus-provenance: 1
+# capture-mode: runtime-execution-tree-and-toolchain
+# package-version: 0.1.0
+# source-revision: 0b48d7e2731df5831d62fe8e87f1007f4dd3c162
+# source-dirty: true
+# execution-toolchain: rustc 1.98.0 (88d9e12ae 2026-08-18)
+# setting.deck: absorbing.inp
+# setting.deck-sha256: 257cd1a6492613a8164b7a214976f29d7fc1b534e748e7387f42cfca8213bc3e
+# setting.prepared-input-count: 0
+# setting.solution: SteadyStateAbsorbingBarrier { absorbing_barrier_kt: 10.0 }
+# setting.method: SteadyStateAbsorbingBarrier: intermediate steady state, absorbing barrier 10 k_BT below the lowest threshold
+# setting.network-settings: MessNetworkSettings { grain_width_cm1: None, cell_width_cm1: 1.0, grain_weight_model: FineCellSums, top_energy_cm1: None, ignore_tunneling: false, eckart_tunneling: Exact, collision_integral: Neufeld1972, rotor_reduced_moment: Pitzer }
+# setting.collision-model: ExponentialDown { cutoff_in_mean_down: 15.0 }
+# setting.cse-merging: CseMerging { chemical_eigenvalue_max: 0.2, well_projection_threshold: 0.2, criterion: RelaxationProjection }
+# setting.grain-width-cm1: 4.00000000000000000e1
+# setting.cell-width-cm1: 1.00000000000000000e0
+# setting.grain-weight-model: FineCellSums
+# setting.cores: 2
+# setting.condition-result-budget-bytes: 268435456
+# setting.condition-result-budget-source: default
+# setting.condition-workers: 1
+# setting.condition-count: 1
+# setting.blas-threads: 2
+# setting.temperatures-kelvin: [1000.0]
+# setting.pressures-torr: [760.0]
+# setting.unused-settings: []
+# setting.steady-state-linear-solver: BandedCholesky
+# setting.steady-state-relative-tolerance: 1.00000000000000002e-8
+# setting.cse-comparison-eigen-solver: not-used
+# setting.cse-comparison-tolerance: not-used
+# species: Partition functions Q (from the ground state; bimolecular species per cm^3)
+T[K],P[Torr],Q(W1),Q(B1),Q(P1)
+1000,760,1.184893e5,4.266763e5,2.497606e28
+
+# species: Real equilibrium constants K(X/Y) = Q_X exp(-E_X/kT) / (Q_Y exp(-E_Y/kT)) (bimolecular units cm^3)
+T[K],P[Torr],K(W1/P1),K(P1/W1)
+1000,760,1.595405e-16,6.268002e15
+
+# intermediate steady state: Yields (% of the formed adducts)
+T[K],P[Torr],W1->P1,stab(W1)
+1000,760,9.398744e1,6.012562e0
+
+# intermediate steady state: Yields without the return to P1 (% of the net reaction)
+T[K],P[Torr],stab(W1)
+1000,760,1.000000e2
+
+# intermediate steady state: Chemical-activation rate coefficients k_ca (1/s)
+T[K],P[Torr],W1->P1
+1000,760,1.637630e9
+
+# intermediate steady state: Bimolecular-to-well rate coefficients (stabilization): k(P1 -> W) = k_inf Phi_stab,W (cm^3/s)
+T[K],P[Torr],P1->W1
+1000,760,2.316096e-12
+
+# intermediate steady state: Bimolecular-to-well yields (stabilization) (% of the net reaction of P1)
+T[K],P[Torr],P1->W1
+1000,760,1.000000e2
+
+# intermediate steady state: Capture, return and net reaction of P1: k_inf, k_inf Phi_return, k_inf (1 - Phi_return) (cm^3/s)
+T[K],P[Torr],capture,return,net
+1000,760,3.852095e-11,3.620485e-11,2.316096e-12

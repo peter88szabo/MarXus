@@ -1,0 +1,42 @@
+Rules to follow for AI
+=====================
+
+1. Working directories and execution permission
+
+   The source checkout is:
+   /home/peter/DevCode/MarXus
+
+   Builds are allowed when needed and may be performed in the source checkout.
+   The user has granted standing permission to run any tests; do not ask again
+   for test execution. Other program runs, calculations, and benchmarks require
+   user authorization. All authorized runs must use this working directory:
+   /home/peter/RunQuantumChem/MarXus
+
+2. Git commits and pushes
+
+   Do not create Git commits unless the user explicitly tells you to do so.
+   Do not run git push unless the user explicitly tells you to do so.
+   Permission to edit files or build does not authorize committing or pushing.
+
+3. mod.rs files
+
+   Never write implementation code in mod.rs files. Keep them limited to
+   module declarations and re-exports. Place functions, types, algorithms,
+   constants, and tests in separate Rust source files.
+
+4. Function documentation and physics
+
+   Thoroughly comment and document functions you write or substantially change.
+   Explain their purpose, inputs, outputs, units, assumptions, and limitations.
+   Give particular attention to important physics: explain the equations,
+   physical meaning, sign conventions, normalization, approximations, and
+   relevant references or derivations. Explain non-obvious numerical choices.
+
+7. Reporting files and scientific figures
+
+   In chat updates and final replies, give full absolute filesystem paths as
+   plain text. Do not replace them with clickable Markdown links.
+   Provide scientific figures as PNG; SVG copies are not needed unless asked.
+   Include the Python source used to generate the figures.
+   Keep figure copies beside the corresponding example/results files,
+   including XYZ and Molden files, as well as in the reports directory.

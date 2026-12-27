@@ -1,0 +1,113 @@
+# marxus-provenance: 1
+# capture-mode: runtime-execution-tree-and-toolchain
+# package-version: 0.1.0
+# source-revision: 0b48d7e2731df5831d62fe8e87f1007f4dd3c162
+# source-dirty: true
+# execution-toolchain: rustc 1.98.0 (88d9e12ae 2026-08-18)
+# setting.deck: electronic_levels.inp
+# setting.deck-sha256: 2665ec2fd434b31abe03d9884acf6216248c94dc19cf24725cfe47b83fd72dbf
+# setting.prepared-input-count: 0
+# setting.solution: SteadyStateOlzmann(ThermalEigenSettings { eigen_solver: InverseIteration, sum_rule_tolerance: 0.015 })
+# setting.method: SteadyStateOlzmann: final steady state, thermal eigenpair by InverseIteration (sum-rule tolerance 1.5e-2)
+# setting.network-settings: MessNetworkSettings { grain_width_cm1: None, cell_width_cm1: 1.0, grain_weight_model: FineCellSums, top_energy_cm1: None, ignore_tunneling: false, eckart_tunneling: Exact, collision_integral: Neufeld1972, rotor_reduced_moment: Pitzer }
+# setting.collision-model: ExponentialDown { cutoff_in_mean_down: 15.0 }
+# setting.cse-merging: CseMerging { chemical_eigenvalue_max: 0.2, well_projection_threshold: 0.2, criterion: RelaxationProjection }
+# setting.grain-width-cm1: 4.00000000000000000e1
+# setting.cell-width-cm1: 1.00000000000000000e0
+# setting.grain-weight-model: FineCellSums
+# setting.cores: 2
+# setting.condition-result-budget-bytes: 268435456
+# setting.condition-result-budget-source: default
+# setting.condition-workers: 2
+# setting.condition-count: 3
+# setting.blas-threads: 1
+# setting.temperatures-kelvin: [1000.0]
+# setting.pressures-torr: [76.0, 760.0, 7600.0]
+# setting.unused-settings: []
+# setting.steady-state-linear-solver: BandedCholesky
+# setting.steady-state-relative-tolerance: 1.00000000000000002e-8
+# setting.cse-comparison-eigen-solver: not-used
+# setting.cse-comparison-tolerance: not-used
+# species: Partition functions Q (from the ground state; bimolecular species per cm^3)
+T[K],P[Torr],Q(W2),Q(B3),Q(B4),Q(P1)
+1000,76,4.486287e10,9.119765e9,3.177404e9,1.606905e35
+1000,760,4.486287e10,9.119765e9,3.177404e9,1.606905e35
+1000,7600,4.486287e10,9.119765e9,3.177404e9,1.606905e35
+
+# species: Real equilibrium constants K(X/Y) = Q_X exp(-E_X/kT) / (Q_Y exp(-E_Y/kT)) (bimolecular units cm^3)
+T[K],P[Torr],K(W2/P1),K(P1/W2)
+1000,76,9.155137e-25,1.092283e24
+1000,760,9.155137e-25,1.092283e24
+1000,7600,9.155137e-25,1.092283e24
+
+# final steady state: Yields (% of the formed adducts)
+T[K],P[Torr],W2->P1,W2->P2
+1000,76,5.389175e1,4.610825e1
+1000,760,5.378469e1,4.621531e1
+1000,7600,5.346384e1,4.653616e1
+
+# final steady state: Yields without the return to P1 (% of the net reaction)
+T[K],P[Torr],W2->P2
+1000,76,1.000000e2
+1000,760,1.000000e2
+1000,7600,1.000000e2
+
+# final steady state: Chemical-activation rate coefficients k_ca (1/s)
+T[K],P[Torr],W2->P1,W2->P2
+1000,76,3.355126e9,2.870550e9
+1000,760,2.690209e9,2.311602e9
+1000,7600,2.173962e9,1.892267e9
+
+# final steady state: Bimolecular-to-bimolecular rate coefficients, overall (chemical activation + thermal reaction of the stabilized adducts): k(P1 -> P) = k_inf Phi_P (cm^3/s)
+T[K],P[Torr],P1->P2
+1000,76,6.929848e-16
+1000,760,6.945939e-16
+1000,7600,6.994163e-16
+
+# final steady state: Bimolecular-to-bimolecular yields, overall (chemical activation + thermal) (% of the net reaction of P1)
+T[K],P[Torr],P1->P2
+1000,76,1.000000e2
+1000,760,1.000000e2
+1000,7600,1.000000e2
+
+# final steady state: Capture, return and net reaction of P1: k_inf, k_inf Phi_return, k_inf (1 - Phi_return) (cm^3/s)
+T[K],P[Torr],capture,return,net
+1000,76,1.502952e-15,8.099673e-16,6.929848e-16
+1000,760,1.502952e-15,8.083582e-16,6.945939e-16
+1000,7600,1.502952e-15,8.035358e-16,6.994163e-16
+
+# thermal rate coefficients: Thermal rate coefficients (1/s)
+T[K],P[Torr],k_uni,lambda_1,W2->P1,W2->P2
+1000,76,2.556912e7,2.556912e7,4.237599e6,2.133152e7
+1000,760,1.377133e8,1.377133e8,3.838127e7,9.933207e7
+1000,7600,5.711952e8,5.711952e8,2.211332e8,3.500620e8
+
+# thermal rate coefficients: Thermal branching (% of the thermal decay k_uni)
+T[K],P[Torr],W2->P1,W2->P2
+1000,76,1.657311e1,8.342689e1
+1000,760,2.787041e1,7.212959e1
+1000,7600,3.871412e1,6.128588e1
+
+# thermal rate coefficients: High-pressure rate coefficients k_inf (1/s)
+T[K],P[Torr],W2->P1,W2->P2
+1000,76,1.642648e9,1.511504e9
+1000,760,1.642648e9,1.511504e9
+1000,7600,1.642648e9,1.511504e9
+
+# thermal rate coefficients: Diagnostics of the thermal eigenpair (sum rule |lambda_1 - k_uni|/k_uni; lambda_2/k_uni; precision floor eps max S_ii)
+T[K],P[Torr],sum rule,lambda_2/k_uni,floor (1/s)
+1000,76,2.500125e-12,5.147721e0,1.915214e-4
+1000,760,6.853654e-13,6.326972e0,1.923832e-4
+1000,7600,2.586646e-12,8.944449e0,2.010005e-4
+
+# thermal rate coefficients: Association by detailed balance, k(P1 -> W2) = k_uni k_inf,assoc/k_inf,diss (cm^3/s)
+T[K],P[Torr],P1->W2
+1000,76,2.339463e-17
+1000,760,1.260017e-16
+1000,7600,5.226188e-16
+
+# thermal fates: Thermal fate of the molecules thermalized in W2 (%)
+T[K],P[Torr],W2->P1,W2->P2
+1000,76,2.638506e1,7.361494e1
+1000,760,3.284107e1,6.715893e1
+1000,7600,4.039734e1,5.960266e1

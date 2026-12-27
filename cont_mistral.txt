@@ -1,0 +1,5 @@
+To continue this session, run:
+vibe --continue
+Or resume it by ID:
+vibe --resume 9cac4f0f-90e9-71a1-6b4e-b3ec80c5e305
+

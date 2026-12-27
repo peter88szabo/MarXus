@@ -82,6 +82,10 @@ impl CsvTable {
 #[derive(Debug, Clone, Default)]
 pub struct CsvDocument {
     pub tables: Vec<CsvTable>,
+    /// Solver diagnostics remain visible even if the numeric tables parse.
+    pub warnings: Vec<String>,
+    /// Printed decisions retain the unrounded solver's classification.
+    pub agreements: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -386,6 +390,15 @@ fn parse_csv_document_with_limits(
         .collect();
 
     let mut document = CsvDocument::default();
+    // Metadata is deliberately kept separate from headers and data rows.
+    // These records accompany the primary tables in CLI output order.
+    for comment in lines.iter().filter_map(|s| s.text.strip_prefix("# ")) {
+        if comment.starts_with("warning:") || comment.contains("not available:") {
+            document.warnings.push(comment.to_owned());
+        } else if comment.starts_with("tolerance ") && comment.contains("agreement time t*") {
+            document.agreements.push(comment.to_owned());
+        }
+    }
     let mut data_rows = 0;
     let mut cursor = 0;
     while cursor < lines.len() {

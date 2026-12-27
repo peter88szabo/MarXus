@@ -12,7 +12,11 @@ use super::species::{
     RrhoDraft, RrhoInput, SpeciesData, SpeciesDraft, SpeciesEditor, SpeciesKind, TightDraft,
     TunnelingDraft, ZpeFrequencyBasis,
 };
-use eframe::egui::{self, Color32, RichText};
+use super::{
+    grid,
+    theme::{self, badge, card, colors, hint, notice, primary, section},
+};
+use eframe::egui::{self, RichText};
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -29,6 +33,7 @@ pub enum SpeciesUiOutcome {
     Dirty,
     Applied(String),
     Discarded,
+    Source(&'static str, String),
 }
 
 /// Transactional UI state around a pure editor. Apply success remains pending
@@ -39,6 +44,10 @@ pub struct SpeciesUi {
     dirty: bool,
     conflict: bool,
     frequency_scale: String,
+    grain_entry: String,
+    ranges: super::ranges::Ranges,
+    filter: String,
+    selected: Option<DraftId>,
     identities: IdentityStore,
     eckart_cache: HashMap<DraftId, EckartDraft>,
     apply_block: Option<String>,
@@ -61,17 +70,60 @@ impl SpeciesUi {
         }
     }
 
+    /// Use the process directory only for standalone text without a path.
     pub fn from_deck(deck: &str) -> Result<Self, String> {
-        // A freshly parsed editor is clean; avoid a redundant second apply.
-        SpeciesEditor::from_deck(deck).map(|editor| Self::with_dirty(editor, false, None))
+        Self::from_deck_in(deck, None)
+    }
+
+    /// Construct both form pages from the same source, including auxiliary
+    /// files relative to the deck. Preserve the pressure unit used on disk.
+    pub(super) fn from_deck_in(deck: &str, base: Option<&std::path::Path>) -> Result<Self, String> {
+        SpeciesEditor::from_deck_in(deck, base).map(|mut editor| {
+            // The canonical projection is in Torr. Respect a recognized user
+            // pressure tag for display, keeping the parsed values physical.
+            if let Some(unit) = deck
+                .lines()
+                .find_map(|s| match s.split_whitespace().next() {
+                    Some("PressureList[atm]") => Some(PressureUnit::Atm),
+                    Some("PressureList[bar]") => Some(PressureUnit::Bar),
+                    _ => None,
+                })
+            {
+                let _ = editor.set_pressure_unit(unit);
+            }
+            // Prefer a thermochemical unit already used for stationary
+            // points. Conversion changes display strings only. Round-trip
+            // tests check that opening and applying a deck is a no-op.
+            let displayed = deck.lines().find_map(|line| {
+                let tag = line.split_whitespace().next()?;
+                if !tag.starts_with("ZeroEnergy[") && !tag.starts_with("GroundEnergy[") {
+                    return None;
+                }
+                if tag.ends_with("[kcal/mol]") {
+                    Some(EnergyUnit::KcalMol)
+                } else if tag.ends_with("[kJ/mol]") {
+                    Some(EnergyUnit::KjMol)
+                } else {
+                    None
+                }
+            });
+            if let Some(unit) = displayed {
+                let _ = editor.set_global_energy_unit(unit);
+            }
+            Self::with_dirty(editor, false, None)
+        })
     }
 
     fn with_dirty(editor: SpeciesEditor, dirty: bool, error: Option<String>) -> Self {
         Self {
+            ranges: super::ranges::Ranges::new(&editor.global),
             editor,
             dirty,
             conflict: false,
             frequency_scale: "1".into(),
+            grain_entry: String::new(),
+            filter: String::new(),
+            selected: None,
             identities: IdentityStore::default(),
             eckart_cache: HashMap::new(),
             apply_block: None,
@@ -109,18 +161,61 @@ impl SpeciesUi {
 
     /// Construct the replacement first so failure leaves the transaction intact.
     pub fn rebase(&mut self, deck: &str) -> Result<(), String> {
-        let fresh = SpeciesEditor::from_deck(deck)?;
-        self.editor = fresh;
+        let mut next = self.editor.reload(deck)?;
+        let _ = next.set_global_energy_unit(self.editor.global.energy_unit());
+        let _ = next.set_pressure_unit(self.editor.global.pressure_unit());
+        self.editor = next;
         self.dirty = false;
         self.conflict = false;
         // Command text and the parent-owned Apply block are not deck drafts.
         // Preserve both; only entity mutations and inactive Eckart caches reset.
         self.identities.rebase();
+        self.grain_entry.clear();
+        self.ranges = super::ranges::Ranges::new(&self.editor.global);
+        self.selected = None;
+        self.filter.clear();
         self.eckart_cache.clear();
         self.error = None;
         Ok(())
     }
 
+    /// Retain the chosen physical display units when applying a form. Conversion
+    /// uses the editor's unit routines and does not change the stored input.
+    pub fn retain_units(&mut self, old: &Self) {
+        let _ = self
+            .editor
+            .set_global_energy_unit(old.editor.global.energy_unit());
+        let _ = self
+            .editor
+            .set_pressure_unit(old.editor.global.pressure_unit());
+    }
+
+    /// Select a diagram item by its exact deck name. Draft IDs stay local to
+    /// the editor and can change after a transaction, names survive rebasing.
+    pub fn select(&mut self, name: &str) {
+        if let Some(d) = self
+            .editor
+            .drafts
+            .iter()
+            .find(|d| d.name == name && !d.is_deleted())
+        {
+            self.selected = Some(d.id);
+            self.filter.clear();
+        }
+    }
+
+    /// Retain the selected molecule when applying a batch of form edits.
+    pub fn selected_name(&self) -> Option<String> {
+        self.selected
+            .and_then(|id| self.editor.draft(id))
+            .filter(|d| !d.is_deleted())
+            .map(|d| d.name.clone())
+    }
+
+    /// Keep Apply, Discard and validation errors visible above the scrolling
+    /// form. Both tabs share a single transaction including changed endpoints,
+    /// pressure lists and dependent energies. Trigger actions after rendering
+    /// all active inputs to include the last focused field in the transaction.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -128,141 +223,108 @@ impl SpeciesUi {
         current_deck: &str,
     ) -> SpeciesUiOutcome {
         self.mark_external_deck(current_deck);
+        let c = colors(ui);
+        let (mut apply, mut discard) = (false, false);
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Species editor");
-            ui.separator();
-            ui.strong(match tab {
-                SpeciesUiTab::Global => "Global",
-                SpeciesUiTab::Species => "Species",
+            ui.heading(match tab {
+                SpeciesUiTab::Global => "Conditions",
+                SpeciesUiTab::Species => "Species & barriers",
+            });
+            if self.pending() {
+                badge(ui, "Unapplied changes", c.amber);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                apply = ui
+                    .add_enabled(
+                        self.pending() && !self.conflict && self.apply_block.is_none(),
+                        primary("Apply changes"),
+                    )
+                    .on_hover_text("Update the input with all species and condition edits")
+                    .clicked();
+                discard = ui
+                    .add_enabled(self.pending(), egui::Button::new("Discard"))
+                    .on_hover_text("Revert all unapplied species and condition edits")
+                    .clicked();
             });
         });
+        if self.conflict {
+            notice(
+                ui,
+                "The source has changed",
+                "Discard these form edits to load the latest version.",
+                c.red,
+            );
+        } else if let Some(reason) = &self.apply_block {
+            notice(ui, "Apply unavailable", reason, c.amber);
+        } else if let Some(error) = &self.error {
+            egui::ScrollArea::vertical()
+                .id_salt("form-error")
+                .max_height(90.)
+                .show(ui, |ui| {
+                    notice(ui, "Check this field", error, c.red);
+                });
+        } else if self.pending() {
+            hint(ui,"Apply changes updates both forms together. Save the input to keep changes on disk.");
+        }
+        let mut actions = vec![];
+        let mut source = None;
+        let mut changed = false;
         match tab {
             SpeciesUiTab::Global => {
-                ui.small("Global conditions, energy transfer, collision pairs, and the single kinetic Reactant. EnergyReference is independent and only affects printed energetics.");
+                egui::ScrollArea::vertical()
+                    .id_salt("global")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        changed |= show_global_form(
+                            ui,
+                            &mut self.editor,
+                            &mut self.frequency_scale,
+                            &mut self.grain_entry,
+                            &mut self.ranges,
+                            &mut actions,
+                            !self.conflict,
+                        );
+                    });
             }
             SpeciesUiTab::Species => {
-                ui.small("Existing names and advanced constructions are read-only. Advanced source is preserved rather than regenerated; whole-draft deletion still checks network references.");
+                changed |= show_species_form(ui, self, &mut actions, &mut source);
             }
         }
-        if self.conflict {
-            ui.add(egui::Label::new(
-                RichText::new("External deck conflict: the current deck differs from this editor's base. Apply is blocked; use Discard / Reload. No automatic merge is performed.")
-                    .color(Color32::LIGHT_RED)
-                    .strong(),
-            ).wrap());
+        if !actions.is_empty() {
+            ui.ctx().request_repaint();
         }
-        if let Some(reason) = self.apply_block.clone() {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("Apply blocked by the parent workbench: {reason}"))
-                        .color(Color32::LIGHT_YELLOW)
-                        .strong(),
-                )
-                .wrap(),
-            );
-            ui.small("Discard / Reload remains available. The parent controls this block and clears it with set_apply_block(None).");
-        }
-
-        let mut actions = Vec::new();
-        let mut changed = false;
-        let scroll_height = (ui.available_height() - 104.0).max(140.0);
-        egui::ScrollArea::vertical()
-            .id_salt(match tab {
-                SpeciesUiTab::Global => "species-ui-global-scroll",
-                SpeciesUiTab::Species => "species-ui-species-scroll",
-            })
-            .max_height(scroll_height)
-            .show(ui, |ui| match tab {
-                SpeciesUiTab::Global => {
-                    changed |= show_global_form(
-                        ui,
-                        &mut self.editor,
-                        &mut self.frequency_scale,
-                        &mut actions,
-                        !self.conflict,
-                    );
-                }
-                SpeciesUiTab::Species => {
-                    changed |= show_species_form(
-                        ui,
-                        &mut self.editor,
-                        &mut self.identities,
-                        &mut actions,
-                        !self.conflict,
-                    );
-                }
-            });
-
-        // All structural actions, validating setters, energy-mode changes,
-        // direction changes, and imports run after every row borrow has ended.
         let executed = self.execute_actions(actions);
         if changed || executed.changed {
             self.dirty = true;
-            if executed.error.is_none() {
-                self.error = None;
-            }
+            self.error = None;
+            ui.ctx().request_repaint();
         }
-        let mut outcome = if changed || executed.changed {
+        if let Some(error) = executed.error {
+            self.error = Some(error);
+            ui.ctx().request_repaint();
+        } else if discard {
+            let chosen = self.selected_name();
+            let result = self.discard_current(current_deck);
+            if let Some(name) = chosen {
+                self.select(&name);
+            }
+            return result;
+        } else if apply {
+            return self.apply_current(current_deck);
+        }
+        if let Some((kind, name)) = source {
+            return SpeciesUiOutcome::Source(kind, name);
+        }
+        if changed || executed.changed {
             SpeciesUiOutcome::Dirty
         } else {
             SpeciesUiOutcome::None
-        };
-        if let Some(error) = executed.error {
-            self.error = Some(error);
-            if self.pending() {
-                outcome = SpeciesUiOutcome::Dirty;
-            }
         }
-        if executed.changed {
-            ui.ctx().request_repaint();
-        }
-
-        if !self.conflict && self.pending() {
-            ui.add(egui::Label::new(
-                RichText::new("Unapplied drafts: Apply generates a candidate when unblocked; Discard reloads the current deck.")
-                    .color(Color32::LIGHT_YELLOW),
-            ).wrap());
-        }
-        if let Some(error) = self.error.clone() {
-            ui.add(egui::Label::new(RichText::new(error).color(Color32::LIGHT_RED)).wrap());
-        }
-
-        ui.separator();
-        let apply_enabled = self.pending() && !self.conflict && self.apply_block.is_none();
-        let discard_enabled = self.pending() || self.apply_block.is_some();
-        let discard_label = if self.conflict || self.apply_block.is_some() {
-            "Discard / Reload"
-        } else {
-            "Discard"
-        };
-        let apply_hover = if let Some(reason) = &self.apply_block {
-            format!("Apply blocked: {reason}")
-        } else if self.conflict {
-            "Reload the external deck before applying these drafts".to_owned()
-        } else {
-            "Validate drafts and return a candidate deck without changing Project".to_owned()
-        };
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(apply_enabled, egui::Button::new("Apply"))
-                .on_hover_text(apply_hover)
-                .clicked()
-            {
-                outcome = self.apply_current(current_deck);
-            } else if ui
-                .add_enabled(discard_enabled, egui::Button::new(discard_label))
-                .on_hover_text("Transactionally reload a fresh editor from the current deck; available while Apply is blocked")
-                .clicked()
-            {
-                outcome = self.discard_current(current_deck);
-            }
-        });
-        outcome
     }
 
     fn apply_current(&mut self, current_deck: &str) -> SpeciesUiOutcome {
         if let Some(reason) = self.apply_block.clone() {
-            self.error = Some(format!("Apply blocked by the parent workbench: {reason}"));
+            self.error = Some(format!("Unable to apply changes. {reason}"));
             return SpeciesUiOutcome::Dirty;
         }
         if self.conflict || current_deck != self.editor.base_text() {
@@ -284,7 +346,7 @@ impl SpeciesUi {
             }
             Err(error) => {
                 self.dirty = true;
-                self.error = Some(format!("Apply failed; drafts remain pending: {error}"));
+                self.error = Some(error);
                 SpeciesUiOutcome::Dirty
             }
         }
@@ -295,9 +357,7 @@ impl SpeciesUi {
             Ok(()) => SpeciesUiOutcome::Discarded,
             Err(error) => {
                 self.dirty = true;
-                self.error = Some(format!(
-                    "Discard / Reload failed; old drafts retained: {error}"
-                ));
+                self.error = Some(format!("Could not reload the original input. {error}"));
                 SpeciesUiOutcome::Dirty
             }
         }
@@ -308,7 +368,8 @@ impl SpeciesUi {
         for action in actions {
             let result: Result<bool, String> = match action {
                 UiAction::Add(kind) => {
-                    self.editor.add_draft(kind);
+                    self.selected = Some(self.editor.add_draft(kind));
+                    self.filter.clear();
                     Ok(true)
                 }
                 UiAction::Remove(id) => match self.editor.remove_draft(id) {
@@ -323,11 +384,11 @@ impl SpeciesUi {
                         // Inactive cached depths are displayed strings and cannot
                         // be converted safely without the pure module's helpers.
                         self.eckart_cache.clear();
-                        Ok(true)
+                        Ok(false)
                     }
                     Err(error) => Err(error),
                 },
-                UiAction::PressureUnit(unit) => self.editor.set_pressure_unit(unit).map(|()| true),
+                UiAction::PressureUnit(unit) => self.editor.set_pressure_unit(unit).map(|()| false),
                 UiAction::GlobalFrequencyScale(scale) => {
                     // This arm is reachable only from the explicit Set-all button.
                     self.editor
@@ -535,7 +596,7 @@ enum UiAction {
 }
 
 const ENERGY_UNIT_OPTIONS: [(EnergyUnit, &str); 5] = [
-    (EnergyUnit::Cm1, "cm-1"),
+    (EnergyUnit::Cm1, "cm⁻¹"),
     (EnergyUnit::KcalMol, "kcal/mol"),
     (EnergyUnit::KjMol, "kJ/mol"),
     (EnergyUnit::Hartree, "Hartree/au"),
@@ -551,7 +612,7 @@ const RELAXATION_OPTIONS: [(EnergyRelaxation, &str); 2] = [
     (EnergyRelaxation::Stepladder, "Stepladder"),
 ];
 const ROTATIONAL_UNIT_OPTIONS: [(RotationalUnit, &str); 7] = [
-    (RotationalUnit::Cm1, "cm-1"),
+    (RotationalUnit::Cm1, "cm⁻¹"),
     (RotationalUnit::MHz, "MHz"),
     (RotationalUnit::GHz, "GHz"),
     (RotationalUnit::Kelvin, "K"),
@@ -585,13 +646,10 @@ const ZPE_BASIS_OPTIONS: [(ZpeFrequencyBasis, &str); 2] = [
     ),
 ];
 const ENERGY_MODE_OPTIONS: [(EnergyMode, &str); 2] = [
-    (
-        EnergyMode::UseGiven,
-        "UseGiven (value is the actual deck energy)",
-    ),
+    (EnergyMode::UseGiven, "E + ZPE  ·  use the entered value"),
     (
         EnergyMode::BareElectronic,
-        "BareElectronic (Apply adds harmonic ZPE)",
+        "Electronic only  ·  add ZPE on Apply",
     ),
 ];
 const BARRIER_MODEL_OPTIONS: [(BarrierModelChoice, &str); 3] = [
@@ -697,23 +755,35 @@ fn name_selector(
     changed
 }
 
+/// Keep related inputs aligned and leave their units visible when entering
+/// numbers. Detailed field guidance remains available on hover.
 fn text_row(
     ui: &mut egui::Ui,
     id: impl Hash + Debug,
     label: &str,
     value: &mut String,
-    hint: &str,
+    help: &str,
 ) -> bool {
     let mut changed = false;
+    let width = ui.available_width();
+    let left = (width * 0.39).clamp(128., 252.);
     ui.horizontal_wrapped(|ui| {
-        ui.label(label.to_owned());
-        changed |= ui
+        ui.allocate_ui_with_layout(
+            egui::vec2(left, 20.),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(left);
+                ui.add(egui::Label::new(label).wrap()).on_hover_text(help);
+            },
+        );
+        changed = ui
             .add(
                 egui::TextEdit::singleline(value)
                     .id_salt(id)
-                    .desired_width(360.0)
-                    .hint_text(hint.to_owned()),
+                    .desired_width((width - left - 34.).clamp(120., 500.))
+                    .hint_text(help),
             )
+            .on_hover_text(help)
             .changed();
     });
     changed
@@ -741,7 +811,11 @@ fn multiline_row(
 }
 
 fn energy_unit_label(unit: EnergyUnit) -> &'static str {
-    unit.label()
+    if unit == EnergyUnit::Cm1 {
+        "cm⁻¹"
+    } else {
+        unit.label()
+    }
 }
 
 fn pressure_unit_label(unit: PressureUnit) -> &'static str {
@@ -754,7 +828,7 @@ fn pressure_unit_label(unit: PressureUnit) -> &'static str {
 
 fn rotational_unit_label(unit: RotationalUnit) -> &'static str {
     match unit {
-        RotationalUnit::Cm1 => "cm-1",
+        RotationalUnit::Cm1 => "cm⁻¹",
         RotationalUnit::MHz => "MHz",
         RotationalUnit::GHz => "GHz",
         RotationalUnit::Kelvin => "K",
@@ -774,8 +848,8 @@ fn rrho_input_label(input: RrhoInput) -> &'static str {
 
 fn energy_mode_label(mode: EnergyMode) -> &'static str {
     match mode {
-        EnergyMode::UseGiven => "UseGiven",
-        EnergyMode::BareElectronic => "BareElectronic",
+        EnergyMode::UseGiven => "E + ZPE",
+        EnergyMode::BareElectronic => "Electronic only",
     }
 }
 
@@ -840,10 +914,15 @@ fn endpoint_names(editor: &SpeciesEditor) -> Vec<String> {
         .collect()
 }
 
+/// One source of truth for temperatures, pressures and energy graining.
+/// Width entry is a conversion command. Only the dimensionless ratio is
+/// stored in the input, so changing Tmin later immediately updates the preview.
 fn show_global_form(
     ui: &mut egui::Ui,
     editor: &mut SpeciesEditor,
     frequency_scale: &mut String,
+    grain_entry: &mut String,
+    ranges: &mut super::ranges::Ranges,
     actions: &mut Vec<UiAction>,
     enabled: bool,
 ) -> bool {
@@ -852,97 +931,88 @@ fn show_global_form(
     let reactants = reactant_names(editor);
     let references = energy_reference_names(editor);
     let unit = editor.global.energy_unit();
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.group(|ui| {
-            ui.strong("Display units and bulk raw-frequency scale");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Global energy display unit");
-                changed |= selector(
-                    ui,
-                    (&entity, "global.energy_unit"),
-                    unit,
-                    energy_unit_label(unit),
-                    &ENERGY_UNIT_OPTIONS,
-                    |new_unit| actions.push(UiAction::EnergyUnit(new_unit)),
-                );
+    let c = colors(ui);
+    ui.add_enabled_ui(enabled,|ui|{
+        card(ui,|ui|{
+            section(ui,"Bath conditions");
+            let g=&mut editor.global;
+            hint(ui,"Enter one value or a list separated by spaces or commas. Each temperature is paired with each pressure.");
+            changed|=text_row(ui,(&entity,"temperatures"),"Temperature [K]",&mut g.temperatures_kelvin,"300 500 1000");
+            let p=g.pressure_unit();
+            changed|=text_row(ui,(&entity,"pressures",pressure_unit_label(p)),&format!("Pressure [{}]",pressure_unit_label(p)),&mut g.pressures,"0.1 1 10");
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Pressure units");
+                let _=selector(ui,(&entity,"pressure"),p,pressure_unit_label(p),&PRESSURE_UNIT_OPTIONS,|next|actions.push(UiAction::PressureUnit(next)));
+                if let (Some(t),Some(p))=(grid::values(&g.temperatures_kelvin),grid::values(&g.pressures)){
+                    let n=t.len()*p.len();
+                    badge(ui,format!("{} × {}  =  {n} condition{}",t.len(),p.len(),if n==1{""}else{"s"}),c.accent);
+                }else{hint(ui,"Use finite, positive values in both lists.");}
             });
-            ui.small("Display-unit changes are deck-neutral by themselves. Output tags are field-dependent: ModelEnergyLimit always uses kcal/mol; Factor and LJ epsilons use 1/cm; species energy fields use their selected parser-supported tag, with Hartree/K rendered as 1/cm. Raw frequencies are not converted.");
-            ui.add_space(4.0);
-            let _ = text_row(
-                ui,
-                (&entity, "global.bulk_frequency_scale_command"),
-                "Bulk FrequencyScalingFactor command (raw frequencies stay raw)",
-                frequency_scale,
-                "Local command text only; click Set all to validate and apply",
-            );
-            if ui.button("Set all editable RRHO scales")
-                .on_hover_text("The only bulk-scale action: validates and calls SpeciesEditor::set_global_frequency_scale; read-only and Atom forms are skipped")
-                .clicked()
-            {
-                actions.push(UiAction::GlobalFrequencyScale(frequency_scale.clone()));
+            changed|=ranges.show(ui,g,pressure_unit_label(p));
+        });
+        card(ui,|ui|{
+            section(ui,"Energy grid");
+            let g=&mut editor.global;
+            let t=grid::values(&g.temperatures_kelvin);
+            if let Some(t)=t.as_deref(){
+                let min=t.iter().copied().reduce(f64::min).unwrap_or_default();
+                if let Some(width)=grid::width(&g.energy_step_over_temperature,t){
+                    ui.horizontal_wrapped(|ui|{
+                        badge(ui,format!("Grain  {width:.0} cm⁻¹"),c.accent);
+                        hint(ui,format!("Rounded to whole 1 cm⁻¹ cells at the lowest bath temperature ({min} K)."));
+                    });
+                }
             }
-            ui.small("Editing this command buffer is local only: it does not mark drafts pending and Apply never reads it. Only Set all changes every editable non-Atom scale; advanced read-only species are never regenerated.");
-        });
-
-        ui.add_space(8.0);
-        ui.group(|ui| {
-            ui.strong("Temperature, pressure, and energy grid");
-            let global = &mut editor.global;
-            changed |= text_row(
-                ui,
-                (&entity, "global.temperatures_kelvin"),
-                "TemperatureList [K]",
-                &mut global.temperatures_kelvin,
-                "One or more values; spaces, commas, or semicolons",
-            );
-            let pressure_unit = global.pressure_unit();
-            let pressure_label = format!("PressureList [{}]", pressure_unit_label(pressure_unit));
-            changed |= text_row(
-                ui,
-                (&entity, "global.pressures", pressure_unit_label(pressure_unit)),
-                &pressure_label,
-                &mut global.pressures,
-                "One or more positive values; spaces, commas, or semicolons",
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Pressure display unit (unit-only changes are deck-neutral)");
-                changed |= selector(
-                    ui,
-                    (&entity, "global.pressure_unit"),
-                    pressure_unit,
-                    pressure_unit_label(pressure_unit),
-                    &PRESSURE_UNIT_OPTIONS,
-                    |new_unit| actions.push(UiAction::PressureUnit(new_unit)),
-                );
+            changed|=text_row(ui,(&entity,"ratio"),"Grain width / kT",&mut g.energy_step_over_temperature,"EnergyStepOverTemperature");
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Set width in cm⁻¹");
+                let field=ui.add(egui::TextEdit::singleline(grain_entry).desired_width(100.).hint_text("e.g. 40"));
+                let ratio=t.as_deref().and_then(grid::thermal_scale)
+                    .and_then(|scale|grain_entry.trim().parse::<f64>().ok().map(|w|w/scale))
+                    .filter(|r|r.is_finite()&&*r>0.);
+                let set=ui.add_enabled(ratio.is_some(),egui::Button::new("Use width"))
+                    .on_hover_text("Convert this value to the ratio at the current minimum temperature").clicked();
+                if let Some(r)=ratio{
+                    if set||(field.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter))){
+                        g.energy_step_over_temperature=r.to_string();
+                        changed=true;
+                        grain_entry.clear();
+                    }
+                }else if !grain_entry.is_empty(){hint(ui,"Enter a positive width and temperature.");}
             });
-            ui.small("Switching only the display unit converts the numbers while preserving physical pressures and the existing deck tag. Editing the pressure list writes values using the selected unit and tag.");
-            changed |= text_row(
-                ui,
-                (&entity, "global.energy_step_over_temperature"),
-                "EnergyStepOverTemperature [kT]",
-                &mut global.energy_step_over_temperature,
-                "Optional positive grid spacing",
-            );
-            changed |= text_row(
-                ui,
-                (&entity, "global.excess_energy_over_temperature"),
-                "ExcessEnergyOverTemperature [kT]",
-                &mut global.excess_energy_over_temperature,
-                "Optional nonnegative excess above the highest barrier",
-            );
-            let limit_label = format!("ModelEnergyLimit [{}]", energy_unit_label(unit));
-            changed |= text_row(
-                ui,
-                (&entity, "global.model_energy_limit", energy_unit_label(unit)),
-                &limit_label,
-                &mut global.model_energy_limit,
-                "Optional display value; deck output always uses kcal/mol, including for Hartree/K display",
-            );
+            changed|=text_row(ui,(&entity,"excess"),"Excess energy / kT",&mut g.excess_energy_over_temperature,"Optional margin at the highest temperature");
+            changed|=text_row(ui,(&entity,"limit",energy_unit_label(unit)),&format!("Model limit [{}]",energy_unit_label(unit)),&mut g.model_energy_limit,"Energy ceiling if excess is blank");
+            hint(ui,"Excess sets the grid top above the highest barrier or asymptote at the hottest bath temperature. Leave it blank to use the model limit.");
         });
-
-        ui.add_space(8.0);
-        ui.group(|ui| {
-            ui.strong("Energy relaxation");
+        card(ui,|ui|{
+            section(ui,"Reaction and energy reference");
+            let prepared=editor.base_text().lines().any(|l|l.split_whitespace().next()==Some("Preparation"));
+            let global=&mut editor.global;
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Kinetic reactant");
+                ui.add_enabled_ui(!prepared,|ui|{
+                changed|=name_selector(ui,(&entity,"reactant"),&mut global.reactant,&reactants,"No reactant");
+                });
+                if prepared{badge(ui,"Defined with preparation",c.blue);}
+            });
+            if prepared{hint(ui,"Edit the reactant and the Preparation block together in Source editor. A thermal entrance uses the reactant to identify the incoming channel.");}
+            else{hint(ui,"The kinetic reactant selects the thermal entrance to the network.");}
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Zero for printed energies");
+                changed|=name_selector(ui,(&entity,"reference"),&mut global.energy_reference,&references,"Default reference");
+            });
+            hint(ui,"The printed reference only shifts the energy labels.");
+        });
+        card(ui,|ui|{
+            section(ui,"Display units");
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Energy");
+                let _=selector(ui,(&entity,"energy"),unit,energy_unit_label(unit),&ENERGY_UNIT_OPTIONS,|v|actions.push(UiAction::EnergyUnit(v)));
+                hint(ui,"Also used in Species & barriers. Changing units preserves the physical values.");
+            });
+        });
+        card(ui,|ui| {
+            section(ui,"Energy relaxation");
             let global = &mut editor.global;
             ui.horizontal_wrapped(|ui| {
                 ui.label("Model");
@@ -987,10 +1057,10 @@ fn show_global_form(
         });
 
         ui.add_space(8.0);
-        ui.group(|ui| {
-            ui.strong("Lennard-Jones collision pairs (species and bath gas)");
+        card(ui,|ui| {
+            section(ui,"Lennard-Jones collision pairs (species and bath gas)");
             let global = &mut editor.global;
-            let epsilon_label = format!("Epsilons pair [{}]", energy_unit_label(unit));
+            let epsilon_label = format!("Well depths [{}]", energy_unit_label(unit));
             changed |= text_row(
                 ui,
                 (&entity, "global.lj_epsilons", energy_unit_label(unit)),
@@ -1001,150 +1071,233 @@ fn show_global_form(
             changed |= text_row(
                 ui,
                 (&entity, "global.lj_sigmas_angstrom"),
-                "Sigmas pair [angstrom]",
+                "Collision diameters [Å]",
                 &mut global.lj_sigmas_angstrom,
                 "Exactly two positive values, or blank to remove",
             );
             changed |= text_row(
                 ui,
                 (&entity, "global.lj_masses_amu"),
-                "Masses pair [amu]",
+                "Masses [u]",
                 &mut global.lj_masses_amu,
                 "Exactly two positive values, or blank to remove",
             );
         });
 
-        ui.add_space(8.0);
-        ui.group(|ui| {
-            ui.strong("Network energy selectors");
-            let global = &mut editor.global;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("One kinetic Reactant (edited only here)");
-                changed |= name_selector(
-                    ui,
-                    (&entity, "global.kinetic_reactant"),
-                    &mut global.reactant,
-                    &reactants,
-                    "Blank (no active Reactant)",
-                );
+
+        card(ui,|ui|{
+            egui::CollapsingHeader::new("Scale all editable vibrational frequencies").show(ui,|ui|{
+                hint(ui,"Updates the frequency scale factors for all editable, non-atomic RRHO models. Input frequencies stay unchanged.");
+                let _=text_row(ui,(&entity,"scale"),"Scale factor",frequency_scale,"e.g. 0.98");
+                if ui.button("Set all scale factors").clicked(){
+                    actions.push(UiAction::GlobalFrequencyScale(frequency_scale.clone()));
+                }
             });
-            ui.small("Wells and non-Dummy bimolecular species are eligible. Preparation/source blocks are never edited; the pure editor rejects simultaneous sources.");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Printed EnergyReference (independent, blank allowed)");
-                changed |= name_selector(
-                    ui,
-                    (&entity, "global.printed_energy_reference"),
-                    &mut global.energy_reference,
-                    &references,
-                    "Blank (default printed reference)",
-                );
-            });
-            ui.small("EnergyReference only selects the zero used for printed energetics; it does not select the kinetic Reactant.");
         });
     });
     changed
 }
 
+/// A persistent searchable index on wide windows and a compact selector on
+/// smaller ones. Only the chosen form is laid out, even for large networks.
+/// Refer to a draft by its internal ID while the user is still typing its name.
 fn show_species_form(
     ui: &mut egui::Ui,
-    editor: &mut SpeciesEditor,
-    identities: &mut IdentityStore,
+    pane: &mut SpeciesUi,
     actions: &mut Vec<UiAction>,
-    enabled: bool,
+    source: &mut Option<(&'static str, String)>,
 ) -> bool {
+    let enabled = !pane.conflict;
+    let SpeciesUi {
+        editor,
+        identities,
+        selected,
+        filter,
+        ..
+    } = pane;
+    let c = colors(ui);
     let mut changed = false;
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Species network");
-            ui.menu_button("+ Add", |ui| {
-                for (label, kind) in [
+    let active: Vec<_> = editor.drafts.iter().filter(|d| !d.is_deleted()).collect();
+    if !active.iter().any(|d| Some(d.id) == *selected) {
+        *selected = active.first().map(|d| d.id);
+    }
+    let wide = ui.available_width() >= 815.;
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.menu_button("+  Add", |ui| {
+                for (title, kind) in [
                     ("Well", SpeciesKind::Well),
-                    ("Bimolecular", SpeciesKind::Bimolecular),
-                    ("Tight TS", SpeciesKind::TightBarrier),
-                    ("Loose PST TS", SpeciesKind::PstBarrier),
-                    ("Loose ILT TS", SpeciesKind::IltBarrier),
+                    ("Bimolecular pair", SpeciesKind::Bimolecular),
+                    ("Tight transition state", SpeciesKind::TightBarrier),
+                    ("Loose transition state · PST", SpeciesKind::PstBarrier),
+                    ("Loose transition state · ILT", SpeciesKind::IltBarrier),
                 ] {
-                    if ui.button(label).clicked() {
+                    if ui.button(title).clicked() {
                         actions.push(UiAction::Add(kind));
                         ui.close();
                     }
                 }
             });
         });
-        ui.small("Existing cards and fields use immutable species/fragment names. New drafts use DraftId plus a monotonic per-session nonce, so deletion and rebase cannot transfer focus, cursor, or undo state to another entity.");
-
-        let ids: Vec<DraftId> = editor.drafts.iter().map(|draft| draft.id).collect();
-        let endpoints = endpoint_names(editor);
-        let unit = editor.global.energy_unit();
-        let active_count = editor.drafts.iter().filter(|draft| !draft.is_deleted()).count();
-        if active_count == 0 {
-            ui.label("No active species. Use + Add to create a Well, Bimolecular, or transition state.");
-        }
-
-        for id in ids {
-            let (title, deleted, deleted_name, read_only, reason, default_open) = {
-                let Some(draft) = editor.draft(id) else { continue; };
-                let suffix = if draft.is_read_only() { " · read-only" } else { "" };
-                (
-                    format!("{} — {}{}", kind_label(draft.kind()), draft.name, suffix),
-                    draft.is_deleted(),
-                    draft.name.clone(),
-                    draft.is_read_only(),
-                    draft.read_only_reason().map(str::to_owned),
-                    !draft.name_is_read_only() || draft.is_read_only(),
-                )
-            };
-            if deleted {
-                ui.label(format!("{deleted_name} — pending deletion on Apply (Discard restores it)"));
-                continue;
+        if !active.is_empty() {
+            ui.add(
+                egui::TextEdit::singleline(filter)
+                    .desired_width(162.)
+                    .hint_text("Filter by name or type"),
+            );
+            if !filter.is_empty() && ui.button("Clear").clicked() {
+                filter.clear();
             }
-            let identity = {
-                let Some(draft) = editor.draft(id) else { continue; };
-                identities.species_identity(draft)
-            };
-            let entity = UiEntity::Species(identity.clone());
-            let role = editor.bimolecular_role(id);
-            egui::CollapsingHeader::new(title)
-                .id_salt(("species-card", &identity))
-                .default_open(default_open)
-                .show(ui, |ui| {
-                    ui.push_id(("species-draft-body", &identity), |ui| {
-                        if let Some(reason) = &reason {
-                            ui.add(egui::Label::new(
-                                RichText::new(format!("Read-only advanced species: {reason}"))
-                                    .color(Color32::LIGHT_YELLOW)
-                                    .strong(),
-                            ).wrap());
-                            ui.small("All form inputs are disabled. The original source remains byte-preserved unless the whole draft is deleted.");
-                        }
-                        ui.add_enabled_ui(!read_only, |ui| {
-                            let Some(draft) = editor.draft_mut(id) else { return; };
-                            changed |= show_species_draft(
-                                ui,
-                                draft,
-                                &entity,
-                                identities,
-                                unit,
-                                &endpoints,
-                                role,
-                                actions,
-                            );
-                        });
-                        ui.add_space(4.0);
-                        if ui.button(RichText::new("Delete draft").color(Color32::LIGHT_RED))
-                            .on_hover_text("Calls remove_draft after rendering; Apply removes existing source, Discard restores it")
-                            .clicked()
-                        {
-                            actions.push(UiAction::Remove(id));
-                        }
-                    });
-                });
-            ui.separator();
+            if wide {
+                hint(ui, format!("{} network entries", active.len()));
+            }
+        }
+        ui.label("Energy units");
+        let unit = editor.global.energy_unit();
+        let _ = selector(
+            ui,
+            "molecular-units",
+            unit,
+            energy_unit_label(unit),
+            &ENERGY_UNIT_OPTIONS,
+            |next| actions.push(UiAction::EnergyUnit(next)),
+        );
+        for d in editor.drafts.iter().filter(|d| d.is_deleted()) {
+            badge(ui, format!("Removing {}", d.name), c.red);
         }
     });
+    if active.is_empty() {
+        card(ui, |ui| {
+            section(ui, "Build your network");
+            hint(ui,"Start with a well. Add a second well or a bimolecular pair, then add a transition state between them.");
+            hint(
+                ui,
+                "Use Conditions to set the reactant and bath. Calculation selects the method.",
+            );
+        });
+        return false;
+    }
+    let needle = filter.trim().to_lowercase();
+    let entries: Vec<_> = active
+        .into_iter()
+        .filter_map(|d| {
+            let name = if d.name.trim().is_empty() {
+                "Untitled"
+            } else {
+                d.name.as_str()
+            };
+            let kind = kind_label(d.kind());
+            (name.to_lowercase().contains(&needle) || kind.to_lowercase().contains(&needle))
+                .then(|| (d.id, name.to_string(), kind, d.is_read_only()))
+        })
+        .collect();
+    if entries.is_empty() {
+        hint(ui, "No matches. Clear the filter to show the full network.");
+        return false;
+    }
+    if !entries.iter().any(|(id, ..)| Some(*id) == *selected) {
+        *selected = Some(entries[0].0);
+    }
+    let index = |ui: &mut egui::Ui, selected: &mut Option<DraftId>| {
+        for (id, name, kind, locked) in &entries {
+            let suffix = if *locked { "  ·  read only" } else { "" };
+            let text = format!("{name}    {kind}{suffix}");
+            let response = ui.add_sized(
+                [ui.available_width(), 34.],
+                egui::Button::selectable(*selected == Some(*id), &text).truncate(),
+            );
+            if response.on_hover_text(&text).clicked() {
+                *selected = Some(*id);
+            }
+        }
+    };
+    if !wide {
+        let text = entries
+            .iter()
+            .find(|e| Some(e.0) == *selected)
+            .map(|e| format!("{}    {}", e.1, e.2))
+            .unwrap_or_default();
+        egui::ComboBox::from_id_salt("components")
+            .selected_text(text)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| index(ui, selected));
+    }
+    let mut body = |ui: &mut egui::Ui, selected: Option<DraftId>| {
+        let Some(id) = selected else {
+            return;
+        };
+        let Some(draft) = editor.draft(id) else {
+            return;
+        };
+        let identity = identities.species_identity(draft);
+        let entity = UiEntity::Species(identity.clone());
+        let endpoints = endpoint_names(editor);
+        let unit = editor.global.energy_unit();
+        let role = editor.bimolecular_role(id);
+        let name = draft.name.clone();
+        let reason = draft.read_only_reason().map(str::to_owned);
+        let read_only = draft.is_read_only();
+        let kind = kind_label(draft.kind());
+        let saved = draft.name_is_read_only();
+        let keyword = match draft.kind() {
+            SpeciesKind::Well => "Well",
+            SpeciesKind::Bimolecular => "Bimolecular",
+            _ => "Barrier",
+        };
+        egui::ScrollArea::vertical().id_salt(("editor",&identity)).auto_shrink([false,false]).show(ui,|ui|{
+            card(ui,|ui|{
+                ui.horizontal_wrapped(|ui|{
+                    section(ui,if name.is_empty(){format!("New {kind}")}else{name.clone()});
+                    badge(ui,kind,c.blue);
+                    if read_only{badge(ui,"Read only",c.amber);}
+                    if saved && ui.button("Show source").clicked(){*source=Some((keyword,name.clone()));}
+                });
+                if let Some(reason)=&reason{
+                    hint(ui,reason);
+                    hint(ui,"Use the source editor for this model. Its original text is preserved when editing other entries.");
+                }
+                ui.push_id(("species-form",&identity),|ui|{
+                    ui.add_enabled_ui(enabled&&!read_only,|ui|{
+                        let Some(draft)=editor.draft_mut(id)else{return;};
+                        changed|=show_species_draft(ui,draft,&entity,identities,unit,&endpoints,role,actions);
+                    });
+                });
+                ui.separator();
+                if ui.add_enabled(enabled,egui::Button::new(RichText::new("Remove from network").color(c.red)))
+                    .on_hover_text("Removal takes effect when you apply changes. Discard restores the input.").clicked(){
+                    actions.push(UiAction::Remove(id));
+                }
+            });
+        });
+    };
+    if wide {
+        theme::split(
+            ui,
+            (ui.available_width() * 0.25).clamp(196., 275.),
+            |ui, col| {
+                if col == 0 {
+                    egui::ScrollArea::vertical()
+                        .id_salt("network-entries")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            card(ui, |ui| {
+                                section(ui, "Network");
+                                index(ui, selected);
+                            });
+                        });
+                } else {
+                    body(ui, *selected);
+                }
+            },
+        );
+    } else {
+        body(ui, *selected);
+    }
     changed
 }
 
+/// Edit a single molecule or transition state. Existing names identify
+/// connections throughout the original deck and remain fixed in these forms.
 fn show_species_draft(
     ui: &mut egui::Ui,
     draft: &mut SpeciesDraft,
@@ -1157,12 +1310,9 @@ fn show_species_draft(
 ) -> bool {
     let mut changed = false;
     let id = draft.id;
-    ui.horizontal_wrapped(|ui| {
-        if draft.name_is_read_only() {
-            ui.label("Name (existing names are read-only)");
-            ui.strong(draft.name.clone());
-        } else {
-            ui.label("Name (new draft)");
+    if !draft.name_is_read_only() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Name");
             changed |= ui
                 .add(
                     egui::TextEdit::singleline(&mut draft.name)
@@ -1171,15 +1321,15 @@ fn show_species_draft(
                         .hint_text("Unique name without whitespace or # ! [ ]"),
                 )
                 .changed();
-        }
-    });
+        });
+    }
 
     match &mut draft.data {
         SpeciesData::Well {
             rrho,
             escape_rate_s_inv,
         } => {
-            egui::CollapsingHeader::new("Well RRHO")
+            egui::CollapsingHeader::new("Rigid rotor and harmonic vibrations")
                 .id_salt(("well-rrho", entity, RrhoFlavorUi::Normal))
                 .default_open(true)
                 .show(ui, |ui| {
@@ -1199,7 +1349,7 @@ fn show_species_draft(
             changed |= text_row(
                 ui,
                 (entity, RrhoFlavorUi::Normal, "well.escape_rate_s_inv"),
-                "Optional escape / sink rate [1/s]",
+                "Escape rate [s⁻¹]",
                 escape_rate_s_inv,
                 "Blank removes Escape; otherwise finite and nonnegative",
             );
@@ -1211,7 +1361,7 @@ fn show_species_draft(
             changed |= show_barrier_form(ui, id, barrier, entity, unit, endpoints, actions);
         }
         SpeciesData::Dummy => {
-            ui.label("Dummy bimolecular product: preserved as read-only; no editable RRHO form is available.");
+            ui.label("This dummy exit has no molecular form.");
         }
     }
     changed
@@ -1234,17 +1384,36 @@ fn show_bimolecular_form(
     };
     if let Some(role) = role {
         let text = match role {
-            BimolecularRole::Reactant => {
-                "Derived role: active kinetic Reactant (the selector is only in Global)"
-            }
-            BimolecularRole::Product => "Derived role: Product (connected to at least one barrier)",
+            BimolecularRole::Reactant => "Kinetic reactant   ·   Set in Conditions",
+            BimolecularRole::Product => "Connected product",
             BimolecularRole::Unconnected => {
-                "Derived role: Unconnected (not Reactant and not connected to a barrier)"
+                "Unconnected pair   ·   Add a barrier to connect this pair."
             }
         };
         ui.label(text);
     }
-    ui.small("Exactly two fragments are required. Existing fragment cards and fields use immutable species/fragment names; new fragments use per-session nonces. Existing names and energies are read-only; new fragment energies must remain zero.");
+    ui.separator();
+    let ground_label = format!("GroundEnergy [{}]", energy_unit_label(unit));
+    changed |= text_row(
+        ui,
+        (entity, "bimolecular.ground_energy", energy_unit_label(unit)),
+        &ground_label,
+        &mut bimo.ground_energy,
+        "Bimolecular asymptote energy in the global display unit",
+    );
+    changed |= energy_mode_selector(
+        ui,
+        (entity, "bimolecular.ground_energy_mode"),
+        id,
+        bimo.energy_mode(),
+        "Pair energy convention",
+        actions,
+    );
+    hint(ui,"For electronic energy alone, Apply adds the harmonic ZPE of both fragments. Atoms contribute zero.");
+    hint(
+        ui,
+        "Existing fragment names and fragment energies stay fixed. Edit the pair energy above.",
+    );
 
     for fragment_index in 0..2 {
         let fragment = &mut bimo.fragments[fragment_index];
@@ -1264,7 +1433,7 @@ fn show_bimolecular_form(
                         changed |= text_row(
                             ui,
                             (&fragment_entity, RrhoFlavorUi::Normal, "fragment.name"),
-                            "Fragment name (new)",
+                            "Fragment name",
                             &mut fragment.name,
                             "Unique within this bimolecular species",
                         );
@@ -1275,7 +1444,7 @@ fn show_bimolecular_form(
                             fragment.rrho.zero_energy,
                             energy_unit_label(unit)
                         ));
-                        ui.small("Fragment energy is not an editable GroundEnergy substitute. Existing values are preserved; new fragments must keep zero.");
+                        hint(ui, "The pair energy is set in GroundEnergy.");
                     } else {
                         let label = format!("Fragment ZeroEnergy [{}]", energy_unit_label(unit));
                         changed |= text_row(
@@ -1307,24 +1476,6 @@ fn show_bimolecular_form(
             });
     }
 
-    ui.separator();
-    let ground_label = format!("GroundEnergy [{}]", energy_unit_label(unit));
-    changed |= text_row(
-        ui,
-        (entity, "bimolecular.ground_energy", energy_unit_label(unit)),
-        &ground_label,
-        &mut bimo.ground_energy,
-        "Bimolecular asymptote energy in the global display unit",
-    );
-    changed |= energy_mode_selector(
-        ui,
-        (entity, "bimolecular.ground_energy_mode"),
-        id,
-        bimo.energy_mode(),
-        "GroundEnergy mode",
-        actions,
-    );
-    ui.small("BareElectronic GroundEnergy adds the two fragments' harmonic ZPE on Apply. Atom fragments contribute zero harmonic ZPE.");
     changed
 }
 
@@ -1358,7 +1509,10 @@ fn show_barrier_form(
             "Select / clear endpoint",
         );
     });
-    ui.small("Endpoints name active Wells/Bimolecular products (including preserved Dummy products), never other barriers. Apply validates both connections.");
+    hint(
+        ui,
+        "Connect a well to another well or to a bimolecular pair.",
+    );
 
     let model = barrier_model_choice(&barrier.model);
     ui.horizontal_wrapped(|ui| {
@@ -1372,7 +1526,7 @@ fn show_barrier_form(
             |new_model| actions.push(UiAction::BarrierModel(id, new_model)),
         );
     });
-    ui.small("Model switches are deferred and preserve both endpoints and the common RRHO draft. Model-specific parameters are replaced by defaults; Apply validates rotor input for the selected model. Conditional model layouts have distinct widget IDs.");
+    hint(ui,"Switching models keeps the endpoints and shared RRHO fields. It resets all model-specific parameters.");
 
     let flavor = match model {
         BarrierModelChoice::Tight => RrhoFlavorUi::Tight,
@@ -1380,9 +1534,9 @@ fn show_barrier_form(
         BarrierModelChoice::Ilt => RrhoFlavorUi::Ilt,
     };
     let common_title = match model {
-        BarrierModelChoice::Tight => "Common tight-TS RRHO (real frequencies only)",
-        BarrierModelChoice::Pst => "Common conserved RRHO / ZeroEnergy for PST",
-        BarrierModelChoice::Ilt => "Common conserved RRHO / ZeroEnergy for ILT",
+        BarrierModelChoice::Tight => "Transition state   ·   real modes only",
+        BarrierModelChoice::Pst => "PST   ·   conserved modes and energy",
+        BarrierModelChoice::Ilt => "ILT   ·   conserved modes and energy",
     };
     egui::CollapsingHeader::new(common_title)
         .id_salt(("barrier-common-rrho", entity, model))
@@ -1447,6 +1601,26 @@ fn show_rrho_form(
         let allow_atom = normal_rotor && matches!(target, RrhoTarget::Fragment(_, _));
         let atom = rrho.input == RrhoInput::Atom;
 
+        if show_energy {
+            let label = format!("{} [{}]", energy_label, energy_unit_label(unit));
+            changed |= text_row(
+                ui,
+                (entity, flavor, layout, energy_unit_label(unit), "rrho.zero_energy"),
+                &label,
+                &mut rrho.zero_energy,
+                "Energy relative to the input zero, independent of the PES reference",
+            );
+            changed |= energy_mode_selector(
+                ui,
+                (entity, flavor, layout, "rrho.energy_mode"),
+                draft_id,
+                rrho.energy_mode(),
+                "Energy mode",
+                actions,
+            );
+    hint(ui,"E + ZPE is ready for the solver. For electronic energy alone, Apply adds harmonic ZPE from the chosen frequency set.");
+        }
+
         if normal_rotor {
             let options: &[(RrhoInput, &str)] = if allow_atom {
                 &FRAGMENT_INPUT_OPTIONS
@@ -1465,20 +1639,20 @@ fn show_rrho_form(
                 );
             });
         } else {
-            ui.small("This loose model uses its model-specific core below. Rotor geometry/constants and RRHO SymmetryFactor are not emitted; conserved frequencies and common ZeroEnergy remain here. Each model/input layout has distinct widget IDs.");
+    hint(ui,"Set the loose core below. Frequencies and ZeroEnergy are shared across models.");
         }
 
         if atom {
             if !allow_atom {
                 ui.add(egui::Label::new(
-                    RichText::new("Atom input is valid only for a bimolecular FragmentDraft; this existing construction is read-only.")
-                        .color(Color32::LIGHT_RED),
+                    RichText::new("Only a bimolecular fragment can use atomic input. Edit this model in the source.")
+                        .color(colors(ui).red),
                 ).wrap());
             }
             changed |= text_row(
                 ui,
                 (entity, flavor, layout, "atom.mass_amu"),
-                "Atom Mass [amu] (required)",
+                "Atomic mass [u]",
                 &mut rrho.mass_amu,
                 "Required positive atomic mass",
             );
@@ -1489,7 +1663,7 @@ fn show_rrho_form(
                 &mut rrho.electronic_degeneracy,
                 "Positive ground electronic degeneracy",
             );
-            ui.small("Atom fragments have no geometry, real frequencies, FrequencyScalingFactor, chirality, or independent editable fragment energy.");
+    hint(ui,"An atomic fragment needs no rotor, geometry or vibrations.");
             return;
         }
 
@@ -1499,13 +1673,13 @@ fn show_rrho_form(
                     changed |= multiline_row(
                         ui,
                         (entity, flavor, layout, "rrho.geometry"),
-                        "Manual Geometry [angstrom] — one `element x y z` per line",
+                        "Geometry [Å]   ·   one element and its x, y, z coordinates per row",
                         &mut rrho.geometry,
                         6,
                         "Example: O 0 0 0\\nH 0 0 1\\nH 0 1 0",
                     );
-                    if ui.button("Import robust XYZ…")
-                        .on_hover_text("Standard XYZ with count/comment or headerless XYZ; parsed by RrhoDraft::import_xyz")
+                    if ui.button("Import XYZ…")
+                        .on_hover_text("Load an XYZ file, with or without the atom count and comment.")
                         .clicked()
                     {
                         actions.push(UiAction::ImportRrhoXyz(target));
@@ -1521,13 +1695,13 @@ fn show_rrho_form(
                             rotational_unit_label(rrho.rotational_unit),
                             "rrho.rotational_constants",
                         ),
-                        "RotationalConstants (one linear or three nonlinear values)",
+                        "Rotational constants   ·   one for linear molecules or three for nonlinear molecules",
                         &mut rrho.rotational_constants,
                         "One or three positive values in the selected display unit",
                     );
                     ui.horizontal_wrapped(|ui| {
-                        ui.label("Rotational display unit (unit-only changes are deck-neutral)");
-                        changed |= selector(
+                        ui.label("Rotational units");
+                        let _ = selector(
                             ui,
                             (entity, flavor, layout, "rrho.rotational_unit"),
                             rrho.rotational_unit,
@@ -1536,11 +1710,11 @@ fn show_rrho_form(
                             |new_unit| actions.push(UiAction::RotationalUnit(target, new_unit)),
                         );
                     });
-                    ui.small("Changing only the rotational display unit converts the numbers while preserving physical constants and the deck. Editing constants uses the selected display unit; deck output remains in 1/cm.");
+    hint(ui,"Changing units preserves the physical constants. The deck stores them in cm⁻¹.");
                     changed |= text_row(
                         ui,
                         (entity, flavor, layout, "rotational.mass_amu"),
-                        "Mass [amu] (required for rotational constants)",
+                        "Mass [u]",
                         &mut rrho.mass_amu,
                         "Required positive mass",
                     );
@@ -1550,7 +1724,7 @@ fn show_rrho_form(
             changed |= text_row(
                 ui,
                 (entity, flavor, layout, "rrho.symmetry_factor"),
-                "SymmetryFactor",
+                "Rotational symmetry",
                 &mut rrho.symmetry_factor,
                 "Positive rotational symmetry number",
             );
@@ -1559,20 +1733,20 @@ fn show_rrho_form(
         changed |= multiline_row(
             ui,
             (entity, flavor, layout, "rrho.frequencies"),
-            "Raw Frequencies [cm-1] (comma, semicolon, or whitespace separated)",
+            "Real frequencies [cm⁻¹]   ·   enter unscaled values",
             &mut rrho.frequencies,
             3,
-            "Raw positive real frequencies; never pre-scaled; blank means zero frequencies",
+            "Separate positive values with spaces, commas or line breaks.",
         );
         changed |= text_row(
             ui,
             (entity, flavor, layout, "rrho.frequency_scaling_factor"),
-            "FrequencyScalingFactor",
+            "Frequency scale factor",
             &mut rrho.frequency_scaling_factor,
             "Positive scale applied once by the counting model",
         );
         ui.horizontal_wrapped(|ui| {
-            ui.label("ZpeFrequencyBasis");
+            ui.label("Zero-point frequencies");
             changed |= selector(
                 ui,
                 (entity, flavor, layout, "rrho.zpe_frequency_basis"),
@@ -1588,11 +1762,7 @@ fn show_rrho_form(
         changed |= text_row(
             ui,
             (entity, flavor, layout, "rrho.chirality"),
-            if normal_rotor {
-                "Chirality (independent of SymmetryFactor)"
-            } else {
-                "Chirality (independent of model symmetry)"
-            },
+            "Chirality factor",
             &mut rrho.chirality,
             "Positive independent enantiomer count",
         );
@@ -1604,25 +1774,6 @@ fn show_rrho_form(
             "Positive ground-state degeneracy; excited levels remain advanced/read-only",
         );
 
-        if show_energy {
-            let label = format!("{} [{}]", energy_label, energy_unit_label(unit));
-            changed |= text_row(
-                ui,
-                (entity, flavor, layout, energy_unit_label(unit), "rrho.zero_energy"),
-                &label,
-                &mut rrho.zero_energy,
-                "Energy in the global species display unit; Hartree/K output falls back to 1/cm for this field",
-            );
-            changed |= energy_mode_selector(
-                ui,
-                (entity, flavor, layout, "rrho.energy_mode"),
-                draft_id,
-                rrho.energy_mode(),
-                "Energy mode",
-                actions,
-            );
-            ui.small("UseGiven displays the actual deck energy. BareElectronic displays electronic energy without harmonic ZPE; SpeciesEditor::set_energy_mode performs the deferred conversion. ZpeFrequencyBasis selects scaled or raw frequencies for that ZPE.");
-        }
     });
     changed
 }
@@ -1666,7 +1817,7 @@ fn show_tight_form(
         TunnelingDraft::Unsupported { model } => {
             ui.add(egui::Label::new(
                 RichText::new(format!("Unsupported tunneling model '{model}' is read-only and will not be regenerated."))
-                    .color(Color32::LIGHT_YELLOW)
+                    .color(colors(ui).amber)
                     .strong(),
             ).wrap());
         }
@@ -1677,7 +1828,7 @@ fn show_tight_form(
                 TunnelingDraft::Unsupported { .. } => unreachable!(),
             };
             ui.horizontal_wrapped(|ui| {
-                ui.label("TunnelingDraft");
+                ui.label("Tunneling model");
                 changed |= selector(
                     ui,
                     (entity, BarrierModelChoice::Tight, "tight.tunneling"),
@@ -1692,11 +1843,11 @@ fn show_tight_form(
             });
         }
     }
-    ui.small("Wigner, Bell, and Skodje-Truhlar tunneling are unavailable in this editor; they are not offered as working choices. Existing unsupported models remain read-only. Inactive Eckart drafts are preserved across None/Eckart toggles in this session; energy-unit changes, deletion, or reload clear the inactive cache.");
+    hint(ui,"The forms support Eckart or no tunneling. Other models are preserved in the source editor.");
 
     match &mut tight.tunneling {
         TunnelingDraft::None => {
-            ui.label("No tunneling block will be emitted. Selecting Eckart restores the inactive cached draft when one exists.");
+            ui.label("Tunneling is off for this barrier.");
         }
         TunnelingDraft::Unsupported { .. } => {}
         TunnelingDraft::Eckart(eckart) => {
@@ -1708,7 +1859,7 @@ fn show_tight_form(
                     TunnelingChoice::Eckart,
                     "eckart.imaginary_frequency",
                 ),
-                "Separate imaginary frequency magnitude [cm-1]",
+                "Imaginary frequency |ν| [cm⁻¹]",
                 &mut eckart.imaginary_frequency,
                 "Positive magnitude; never included in the real Frequencies list",
             );
@@ -1747,7 +1898,7 @@ fn show_tight_form(
                 "Positive barrier height seen from the right endpoint; Hartree/K output uses 1/cm",
             );
             ui.horizontal_wrapped(|ui| {
-                ui.label("Eckart ImplementationChoice");
+                ui.label("Eckart implementation");
                 changed |= selector(
                     ui,
                     (
@@ -1758,7 +1909,7 @@ fn show_tight_form(
                     ),
                     eckart.implementation,
                     match eckart.implementation {
-                        ImplementationChoice::GlobalDefault => "GlobalDefault",
+                        ImplementationChoice::GlobalDefault => "Use calculation setting",
                         ImplementationChoice::Exact => "Exact",
                         ImplementationChoice::Mess => "Mess",
                     },
@@ -1780,7 +1931,10 @@ fn show_pst_form(
 ) -> bool {
     let mut changed = false;
     ui.strong("Loose phase-space theory (PST) core");
-    ui.small("Each fragment geometry accepts manual `element x y z` lines or robust standard/headerless XYZ import. Conserved real frequencies and ZeroEnergy are in the common RRHO above.");
+    hint(
+        ui,
+        "Paste element x y z rows or import an XYZ file. Set frequencies and ZeroEnergy above.",
+    );
     for fragment_index in 0..2 {
         let geometry = if fragment_index == 0 {
             &mut pst.fragment_a_geometry
@@ -1817,12 +1971,12 @@ fn show_pst_form(
                         changed |= multiline_row(
                             ui,
                             (entity, BarrierModelChoice::Pst, fragment_index, field),
-                            "FragmentGeometry [angstrom]",
+                            "Fragment geometry [Å]",
                             geometry,
                             5,
-                            "One `element x y z` entry per line",
+                            "Enter an element followed by x, y and z on each row.",
                         );
-                        if ui.button("Import robust XYZ…").clicked() {
+                        if ui.button("Import XYZ…").clicked() {
                             actions.push(UiAction::ImportPstXyz(id, fragment_index));
                         }
                     },
@@ -1832,7 +1986,7 @@ fn show_pst_form(
     changed |= text_row(
         ui,
         (entity, BarrierModelChoice::Pst, "pst.symmetry_factor"),
-        "PST SymmetryFactor",
+        "PST symmetry",
         &mut pst.symmetry_factor,
         "Positive symmetry operations for the phase-space core",
     );
@@ -1843,7 +1997,7 @@ fn show_pst_form(
             BarrierModelChoice::Pst,
             "pst.potential_prefactor_au",
         ),
-        "PotentialPrefactor [au]",
+        "Potential prefactor [a.u.]",
         &mut pst.potential_prefactor_au,
         "Finite potential prefactor in atomic units",
     );
@@ -1905,7 +2059,7 @@ fn show_ilt_form(
         IltDirectionDraft::Association => "cm^3/s",
         IltDirectionDraft::Dissociation => "1/s",
     };
-    let pre_exponential_label = format!("PreExponential [{pre_exponential_unit}]");
+    let pre_exponential_label = format!("Prefactor [{pre_exponential_unit}]");
     changed |= text_row(
         ui,
         (
@@ -1919,13 +2073,16 @@ fn show_ilt_form(
         "Required positive value in the direction-specific unit; direction switches clear it",
     );
     if ilt.pre_exponential.trim().is_empty() {
-        ui.add(egui::Label::new(
-            RichText::new(format!(
-                "PreExponential is required in {pre_exponential_unit}. Changing Direction clears the old numeric value so it cannot be reused under incompatible units; re-enter a positive value before Apply."
-            ))
-            .color(Color32::LIGHT_YELLOW)
-            .strong(),
-        ).wrap());
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "Enter a positive prefactor in {pre_exponential_unit} for this direction."
+                ))
+                .color(colors(ui).amber)
+                .strong(),
+            )
+            .wrap(),
+        );
     }
     changed |= text_row(
         ui,
@@ -1941,7 +2098,7 @@ fn show_ilt_form(
             BarrierModelChoice::Ilt,
             "ilt.reference_temperature_kelvin",
         ),
-        "ReferenceTemperature [K]",
+        "Reference temperature [K]",
         &mut ilt.reference_temperature_kelvin,
         "Required positive reference temperature",
     );
@@ -1958,7 +2115,7 @@ fn show_ilt_form(
         &mut ilt.activation_energy,
         "Nonnegative activation energy; Hartree/K display output uses 1/cm for this field",
     );
-    ui.small("Association uses cm^3/s; Dissociation uses 1/s. Direction changes are deferred and clear PreExponential for mandatory reentry. Conserved frequencies and common ZeroEnergy remain in the shared RRHO section above.");
+    hint(ui,"Association uses cm³/s and dissociation uses s⁻¹. Re-enter the prefactor after reversing the direction.");
     changed
 }
 
@@ -2025,7 +2182,8 @@ fn set_rotational_unit(
         return Ok(false);
     }
     rrho.set_rotational_unit(unit)?;
-    Ok(true)
+    // Rotational constants stay physically unchanged when changing units.
+    Ok(false)
 }
 
 fn set_barrier_model(
@@ -2091,9 +2249,7 @@ fn set_tunneling(
             tight.tunneling = TunnelingDraft::None;
         }
         (TunnelingChoice::None, TunnelingChoice::Eckart) => {
-            let restored = eckart_cache
-                .remove(&id)
-                .unwrap_or_else(EckartDraft::default);
+            let restored = eckart_cache.remove(&id).unwrap_or_default();
             tight.tunneling = TunnelingDraft::Eckart(restored);
         }
         _ => unreachable!("equal tunneling choices returned above"),
@@ -2178,4 +2334,82 @@ fn import_pst_xyz(
     };
     *geometry = importer.geometry;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::examples::Example;
+    use super::*;
+
+    /// A view change must leave the exact original input available to the
+    /// solver. Pressure units are chosen from the deck on the first load.
+    #[test]
+    fn changing_display_units_alone_keeps_unmodified_input() {
+        let text = Example::Thermal.deck();
+        let mut ui = SpeciesUi::from_deck(&text).unwrap();
+        assert_eq!(ui.editor.global.energy_unit(), EnergyUnit::KcalMol);
+        assert_eq!(ui.editor.global.pressure_unit(), PressureUnit::Atm);
+        let actions = ui.execute_actions(vec![
+            UiAction::PressureUnit(PressureUnit::Bar),
+            UiAction::EnergyUnit(EnergyUnit::KjMol),
+        ]);
+        assert!(actions.error.is_none());
+        assert!(!actions.changed && !ui.pending());
+        assert_eq!(ui.editor.apply(&text).unwrap(), text);
+        ui.rebase(&text).unwrap();
+        assert_eq!(ui.editor.global.pressure_unit(), PressureUnit::Bar);
+        assert_eq!(ui.editor.global.energy_unit(), EnergyUnit::KjMol);
+    }
+
+    /// A valid tabulated profile next to the input must work in the forms
+    /// even when the process cwd contains no file of that name. Verify the
+    /// read-only preparation survives Apply and external reload unchanged.
+    #[test]
+    fn relative_profile_uses_the_deck_directory_through_apply_and_discard() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "marxus-form-profile-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&base).unwrap();
+        let file = format!("pulse-{nonce}.txt");
+        std::fs::write(base.join(&file), "0 1\n1e-8 0\n").unwrap();
+        let source=format!("  Source laser\n    Profile Tabulated\n      File {file}\n    End\n    Distribution Thermal\n      Well W1\n      PreparationTemperature[K] 300\n    End\n  End");
+        let text=Example::Shock.deck().replace("  InitialPopulation\n    Amount 1.0\n    Distribution Thermal\n      Well W1\n      PreparationTemperature[K] 300\n    End\n  End",&source);
+        assert!(text.contains(&source));
+        let mut ui = SpeciesUi::from_deck_in(&text, Some(&base)).unwrap();
+        ui.editor.global.temperatures_kelvin = "1100".into();
+        let edited = ui.editor.apply(&text).unwrap();
+        assert_ne!(edited, text);
+        assert!(edited.contains(&source));
+        ui.rebase(&edited).unwrap();
+        assert_eq!(ui.discard_current(&edited), SpeciesUiOutcome::Discarded);
+        assert_eq!(ui.base_text(), edited);
+        let checked =
+            super::super::project::validate_deck_snapshot(&text, &Default::default(), &base)
+                .unwrap();
+        let experiment = checked.summary.deck.experiment.unwrap();
+        assert!(experiment.description.contains("Tabulated rate"));
+        assert_eq!(checked.summary.preparation_inputs, 1);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Keep a typed selection by name when a new clean editor is built.
+    #[test]
+    fn select_barrier_from_network_and_revert_bad_condition() {
+        let text = Example::Thermal.deck();
+        let mut ui = SpeciesUi::from_deck(&text).unwrap();
+        ui.select("B1");
+        assert_eq!(ui.selected_name().as_deref(), Some("B1"));
+        ui.editor.global.temperatures_kelvin = "1000 -500".into();
+        ui.dirty = true;
+        assert_eq!(ui.apply_current(&text), SpeciesUiOutcome::Dirty);
+        assert_eq!(ui.base_text(), text);
+        assert!(ui.error.is_some());
+        assert_eq!(ui.discard_current(&text), SpeciesUiOutcome::Discarded);
+        assert!(!ui.pending());
+    }
 }

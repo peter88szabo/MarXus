@@ -15,7 +15,6 @@ ROOT="$(dirname "$HERE")"
 VERSION="$(grep -m1 '^version' "$ROOT/Cargo.toml" | cut -d'"' -f2)"
 ARCH="amd64"
 PKG="marxus"
-STAGE="$ROOT/target/deb/${PKG}_${VERSION}_${ARCH}"
 OUT="$ROOT/target/deb/${PKG}_${VERSION}_${ARCH}.deb"
 
 if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--no-build" ) ]]; then
@@ -44,7 +43,7 @@ for name in marxus MarXus; do
     BIN="$ROOT/target/release/$name"
     [[ -x "$BIN" ]] || { echo "no release binary at $BIN" >&2; exit 1; }
 done
-for command in dpkg-deb install; do
+for command in dpkg-deb install mktemp; do
     command -v "$command" >/dev/null 2>&1 || {
         echo "required command not found: $command" >&2
         exit 1
@@ -52,7 +51,13 @@ for command in dpkg-deb install; do
 done
 
 echo "==> laying out the package"
-rm -rf "$STAGE"
+# Leave only the completed installer. Staging in the same filesystem
+# keeps publication atomic and avoids retaining two stripped binaries
+# or leaving obsolete executables on disk after each package check.
+install -d "$ROOT/target/deb"
+TEMP_BUILD="$(mktemp -d "$ROOT/target/deb/.marxus-build.XXXXXXXX")"
+trap 'rm -rf -- "$TEMP_BUILD"' EXIT
+STAGE="$TEMP_BUILD/package"
 install -d "$STAGE/DEBIAN"
 install -d "$STAGE/usr/bin"
 install -d "$STAGE/usr/share/applications"
@@ -88,6 +93,23 @@ install -m 0644 "$HERE/be.kuleuven.marxus.metainfo.xml" \
     "$STAGE/usr/share/metainfo/be.kuleuven.marxus.metainfo.xml"
 install -m 0644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/$PKG/copyright"
 install -m 0644 "$ROOT/README.md" "$STAGE/usr/share/doc/$PKG/README.md"
+# The Workbench embeds two Lato subsets. Include the font license with
+# the package and ship the offline guide next to the executable docs.
+install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$STAGE/usr/share/doc/$PKG/OFL.txt"
+install -m 0644 "$ROOT/docs/features/marxus_workbench.md" "$STAGE/usr/share/doc/$PKG/workbench.md"
+
+# Include the editable teaching decks, guide and exact input/table pairs
+# for independent CLI replay. The binary also works without this folder.
+EXAMPLES="$STAGE/usr/share/doc/$PKG/examples"
+install -d "$EXAMPLES/workbench/results" "$EXAMPLES/workbench/surfaces"
+install -m 0644 "$ROOT/examples/workbench_c2h3.inp" \
+    "$ROOT/examples/workbench_branches.inp" "$EXAMPLES/"
+install -m 0644 "$ROOT/examples/workbench/README.md" \
+    "$ROOT/examples/workbench/verify.py" "$ROOT/examples/workbench/"*.inp \
+    "$EXAMPLES/workbench/"
+install -m 0644 "$ROOT/examples/workbench/results/"*.csv "$EXAMPLES/workbench/results/"
+install -m 0644 "$ROOT/examples/workbench/surfaces/"*.json \
+    "$ROOT/examples/workbench/surfaces/extract.py" "$EXAMPLES/workbench/surfaces/"
 
 INSTALLED_KB="$(du -sk "$STAGE" | cut -f1)"
 cat > "$STAGE/DEBIAN/control" <<EOF
@@ -146,11 +168,12 @@ EOF
 chmod 0755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/postrm"
 
 echo "==> building the .deb"
-dpkg-deb --build --root-owner-group "$STAGE" "$OUT" >/dev/null
+dpkg-deb --build --root-owner-group "$STAGE" "$TEMP_BUILD/ready.deb" >/dev/null
+mv -f -- "$TEMP_BUILD/ready.deb" "$OUT"
 
 echo
 echo "    $OUT"
 echo "    $(du -h "$OUT" | cut -f1)"
 echo
-echo "    install:  sudo apt install $OUT"
+echo "    install:  sudo apt install --reinstall $OUT"
 echo "    remove:   sudo apt remove marxus"

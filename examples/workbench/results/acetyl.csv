@@ -1,0 +1,55 @@
+# marxus-provenance: 1
+# capture-mode: runtime-execution-tree-and-toolchain
+# package-version: 0.1.0
+# source-revision: 0b48d7e2731df5831d62fe8e87f1007f4dd3c162
+# source-dirty: true
+# execution-toolchain: rustc 1.98.0 (88d9e12ae 2026-08-18)
+# setting.deck: acetyl.inp
+# setting.deck-sha256: 9aa62f317986032551b40b26813987ecb2e89ea88bd531c733c6629225403fbb
+# setting.prepared-input-count: 0
+# setting.solution: SteadyStateAbsorbingBarrier { absorbing_barrier_kt: 10.0 }
+# setting.method: SteadyStateAbsorbingBarrier: intermediate steady state, absorbing barrier 10 k_BT below the lowest threshold
+# setting.network-settings: MessNetworkSettings { grain_width_cm1: None, cell_width_cm1: 1.0, grain_weight_model: FineCellSums, top_energy_cm1: None, ignore_tunneling: false, eckart_tunneling: Exact, collision_integral: Neufeld1972, rotor_reduced_moment: Pitzer }
+# setting.collision-model: ExponentialDown { cutoff_in_mean_down: 15.0 }
+# setting.cse-merging: CseMerging { chemical_eigenvalue_max: 0.2, well_projection_threshold: 0.2, criterion: RelaxationProjection }
+# setting.grain-width-cm1: 1.20000000000000000e1
+# setting.cell-width-cm1: 1.00000000000000000e0
+# setting.grain-weight-model: FineCellSums
+# setting.cores: 2
+# setting.condition-result-budget-bytes: 268435456
+# setting.condition-result-budget-source: default
+# setting.condition-workers: 2
+# setting.condition-count: 7
+# setting.blas-threads: 1
+# setting.temperatures-kelvin: [298.0]
+# setting.pressures-torr: [10.0, 50.0, 100.0, 200.72, 400.0, 760.0, 1520.0]
+# setting.unused-settings: []
+# setting.steady-state-linear-solver: BandedCholesky
+# setting.steady-state-relative-tolerance: 1.00000000000000002e-8
+# setting.cse-comparison-eigen-solver: not-used
+# setting.cse-comparison-tolerance: not-used
+# deck acetyl.inp: grain 12.000 cm-1
+# grain weights: FineCellSums
+# solution method: SteadyStateAbsorbingBarrier: intermediate steady state, absorbing barrier 10 k_BT below the lowest threshold
+#   well Int1     grains   1485 (absolute -972 .. 512), channels: B_R1, B_R2, B_R4
+#   well Int2     grains   1399 (absolute -886 .. 512), channels: B_R2, B_R3
+
+# intermediate steady state (absorbing barrier 10 k_BT below the lowest threshold)
+T[K],P[Torr],Phi(Int1:B_R1),Phi(Int1:B_R4),Phi(Int2:B_R3),Phi_stab(Int1),Phi_sink(Int1),Phi_stab(Int2),Phi_sink(Int2),k_ca(Int1:B_R1)[1/s],k_ca(Int1:B_R2)[1/s],k_ca(Int1:B_R4)[1/s],k_ca(Int2:B_R2)[1/s],k_ca(Int2:B_R3)[1/s],k_tot[1/s],fpop(Int1),fpop(Int2),<E>(Int1)[cm-1],<E>(Int2)[cm-1],mass_balance,residual
+298,10,7.747774e-1,1.608393e-5,9.636284e-2,1.288125e-1,0.000000e0,3.114571e-5,0.000000e0,1.021215e7,1.286382e6,2.119982e2,1.289713e7,1.034374e9,1.316458e7,9.987736e-1,1.226420e-3,1.024422e4,1.015438e4,1.000000000000,9.696e-16
+298,50,6.026531e-1,1.585674e-5,5.882760e-2,3.382513e-1,0.000000e0,2.520645e-4,0.000000e0,1.502510e7,1.491953e6,3.953335e2,1.132317e7,8.738900e8,2.488981e7,9.983245e-1,1.675506e-3,1.027154e4,9.572647e3,1.000000000000,2.044e-15
+298,100,5.024081e-1,1.544510e-5,4.345388e-2,4.536429e-1,0.000000e0,4.796891e-4,0.000000e0,1.850433e7,1.639281e6,5.688625e2,1.074685e7,8.131599e8,3.675892e7,9.980357e-1,1.964334e-3,1.029663e4,9.358220e3,1.000000000000,3.094e-15
+298,200.72,3.955521e-1,1.459376e-5,3.010544e-2,5.735188e-1,0.000000e0,8.090791e-4,0.000000e0,2.288776e7,1.812294e6,8.444358e2,1.025148e7,7.601375e8,5.773052e7,9.977136e-1,2.286432e-3,1.032437e4,9.179640e3,1.000000000000,4.701e-15
+298,400,2.935586e-1,1.316737e-5,1.948576e-2,6.857444e-1,0.000000e0,1.198102e-3,0.000000e0,2.801944e7,1.999821e6,1.256793e3,9.910542e6,7.200879e8,9.520163e7,9.974238e-1,2.576181e-3,1.035181e4,9.043746e3,1.000000000000,5.163e-15
+298,760,2.098294e-1,1.131225e-5,1.203991e-2,7.765979e-1,0.000000e0,1.521481e-3,0.000000e0,3.330592e7,2.179411e6,1.795578e3,9.826148e6,6.998902e8,1.582964e8,9.972769e-1,2.723104e-3,1.037558e4,8.956864e3,1.000000000000,5.967e-15
+298,1520,1.370097e-1,8.925661e-6,6.489462e-3,8.548033e-1,0.000000e0,1.688590e-3,0.000000e0,3.919637e7,2.366302e6,2.553495e3,1.007790e7,7.010809e8,2.853291e8,9.973589e-1,2.641110e-3,1.039788e4,8.904194e3,1.000000000000,5.792e-15
+
+# bimolecular rate coefficients of R [cm3/s], intermediate steady state
+T[K],P[Torr],k_inf,k(R->Int1),k(R->Int2),k(R->P_ketene_HO2 via B_R4),k(R->P_lactone_OH via B_R3)
+298,10,6.014496e-12,7.747422e-13,1.873257e-16,9.673673e-17,5.795739e-13
+298,50,6.014496e-12,2.034411e-12,1.516041e-15,9.537027e-17,3.538183e-13
+298,100,6.014496e-12,2.728433e-12,2.885088e-15,9.289447e-17,2.613532e-13
+298,200.72,6.014496e-12,3.449427e-12,4.866202e-15,8.777408e-17,1.810691e-13
+298,400,6.014496e-12,4.124407e-12,7.205980e-15,7.919510e-17,1.171970e-13
+298,760,6.014496e-12,4.670845e-12,9.150938e-15,6.803751e-17,7.241398e-14
+298,1520,6.014496e-12,5.141211e-12,1.015602e-14,5.368335e-17,3.903084e-14

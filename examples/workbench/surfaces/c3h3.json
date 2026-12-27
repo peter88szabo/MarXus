@@ -1,0 +1,168 @@
+{
+  "source": "c3h3/c3h3.inp",
+  "sha256": "628fa50b799a4d6b1f716c1d1be89e635a32b7ca91f14a6ef1517258cf2016e8",
+  "reference": null,
+  "units": "kcal/mol",
+  "wells": [
+    [
+      "W1",
+      0.0
+    ],
+    [
+      "W2",
+      32.47
+    ],
+    [
+      "W3",
+      41.43
+    ],
+    [
+      "W4",
+      41.68
+    ],
+    [
+      "W5",
+      48.47
+    ],
+    [
+      "W6",
+      77.07
+    ]
+  ],
+  "pairs": [
+    [
+      "P1",
+      "c-CHCHC + H",
+      85.81
+    ],
+    [
+      "P2",
+      "CHCC + H2",
+      86.27
+    ],
+    [
+      "P3",
+      "3CHCCH + H",
+      96.79
+    ],
+    [
+      "P4",
+      "CH2CC + H",
+      99.45
+    ]
+  ],
+  "channels": [
+    [
+      "B1",
+      "W1",
+      "W3",
+      "Tight RRHO",
+      50.07
+    ],
+    [
+      "B2",
+      "W1",
+      "W5",
+      "Tight RRHO",
+      48.1
+    ],
+    [
+      "B3",
+      "W1",
+      "W6",
+      "Tight RRHO",
+      85.6
+    ],
+    [
+      "B4",
+      "W1",
+      "P2",
+      "Tight RRHO",
+      94.62
+    ],
+    [
+      "B5",
+      "W2",
+      "W3",
+      "Tight RRHO",
+      91.69
+    ],
+    [
+      "B6",
+      "W2",
+      "W5",
+      "Tight RRHO",
+      67.75
+    ],
+    [
+      "B7",
+      "W2",
+      "W6",
+      "Tight RRHO",
+      95.95
+    ],
+    [
+      "B8",
+      "W2",
+      "P1",
+      "Rotd",
+      null
+    ],
+    [
+      "B9",
+      "W3",
+      "W4",
+      "Tight RRHO",
+      89.66
+    ],
+    [
+      "B10",
+      "W4",
+      "W5",
+      "Tight RRHO",
+      78.13
+    ],
+    [
+      "B11",
+      "W3",
+      "W5",
+      "Tight RRHO",
+      53.31
+    ],
+    [
+      "B12",
+      "W3",
+      "P1",
+      "Variational",
+      null
+    ],
+    [
+      "B13",
+      "W5",
+      "P4",
+      "Variational",
+      null
+    ],
+    [
+      "B14",
+      "W1",
+      "P3",
+      "Rotd",
+      null
+    ],
+    [
+      "B15",
+      "W1",
+      "P4",
+      "Variational",
+      null
+    ],
+    [
+      "B16",
+      "W4",
+      "P4",
+      "Variational",
+      null
+    ]
+  ]
+}

@@ -18,7 +18,7 @@ use crate::masterequation::mess_input::{
     is_block_starter, parse_mess_input, strip_comment, EckartImplementation, IltDirection,
     MessBarrierCore, MessEnergyRelaxation, MessSpeciesRrho, TunnelingSpecification,
 };
-use crate::masterequation::preparation_input::{parse_preparation, DistributionSpec};
+use crate::masterequation::preparation_input::{parse_preparation_in, DistributionSpec};
 use crate::utils::atomic_masses::atomic_mass_amu;
 use std::collections::{HashMap, HashSet};
 
@@ -636,6 +636,7 @@ pub struct SpeciesEditor {
     pub global: GlobalDraft,
     pub drafts: Vec<SpeciesDraft>,
     base_text: String,
+    base_dir: Option<std::path::PathBuf>,
     next_id: DraftId,
     global_original: SemanticFields,
     dependencies: SpeciesDependencies,
@@ -823,7 +824,9 @@ fn pressure_to_torr(value: f64, unit: PressureUnit) -> f64 {
     }
 }
 
-fn pressure_from_torr(value: f64, unit: PressureUnit) -> f64 {
+/// Convert the solver pressure in Torr to the displayed unit using exactly
+/// 760 Torr = 101325 Pa and 1 bar = 100000 Pa. Shared by grids and plots.
+pub(super) fn pressure_from_torr(value: f64, unit: PressureUnit) -> f64 {
     match unit {
         PressureUnit::Torr => value,
         PressureUnit::Atm => value / 760.0,
@@ -2625,12 +2628,15 @@ fn collect_distribution_wells(distribution: &DistributionSpec, wells: &mut HashS
     }
 }
 
+/// Collect immutable source dependencies before enabling a delete action.
+/// Resolve tabulated data against the owning document, as the CLI does.
 fn species_dependencies(
     deck: &crate::masterequation::mess_input::MessDeck,
+    base: Option<&std::path::Path>,
 ) -> Result<SpeciesDependencies, String> {
     let mut dependencies = SpeciesDependencies::default();
     if let Some(block) = &deck.preparation_block {
-        let preparation = parse_preparation(block).map_err(|error| {
+        let preparation = parse_preparation_in(block, base).map_err(|error| {
             format!("Species editor: invalid Preparation dependencies: {error}")
         })?;
         if let Some(initial) = &preparation.initial {
@@ -2685,7 +2691,15 @@ impl SpeciesEditor {
         .into()
     }
 
+    /// Parse standalone text with files relative to the process directory.
     pub fn from_deck(text: &str) -> Result<Self, String> {
+        Self::from_deck_in(text, None)
+    }
+
+    /// Build a projection of the source using the deck or project directory
+    /// for auxiliary preparation files. The same directory is retained for
+    /// discard and reload, without changing the process working directory.
+    pub(super) fn from_deck_in(text: &str, base: Option<&std::path::Path>) -> Result<Self, String> {
         let deck = parse_mess_input(text)?;
         let layout = DeckLayout::parse(text)?;
         validate_editor_layout(text, &layout)?;
@@ -2708,7 +2722,7 @@ impl SpeciesEditor {
             return Err("Species editor: exactly one PressureList is allowed".into());
         }
 
-        let dependencies = species_dependencies(&deck)?;
+        let dependencies = species_dependencies(&deck, base)?;
         let global = global_from_model(&deck.global);
         let global_original = global.semantic_fields()?;
         let mut drafts = Vec::new();
@@ -2996,6 +3010,7 @@ impl SpeciesEditor {
             global,
             drafts,
             base_text: text.into(),
+            base_dir: base.map(std::path::Path::to_path_buf),
             next_id,
             global_original,
             dependencies,
@@ -3004,6 +3019,12 @@ impl SpeciesEditor {
 }
 
 impl SpeciesEditor {
+    /// Rebuild the editor from a new copy of the same document, retaining
+    /// the original directory for all relative preparation references.
+    pub(super) fn reload(&self, text: &str) -> Result<Self, String> {
+        Self::from_deck_in(text, self.base_dir.as_deref())
+    }
+
     pub fn base_text(&self) -> &str {
         &self.base_text
     }
@@ -3384,6 +3405,8 @@ impl SpeciesEditor {
         format!("{model_indent}  ")
     }
 
+    /// Limit a validated edit to the source owned by this one species.
+    /// Simple changes to a level replace only its numeric token.
     fn existing_species_edits(
         &self,
         text: &str,
@@ -3397,6 +3420,10 @@ impl SpeciesEditor {
             .as_ref()
             .ok_or_else(|| "Existing draft has no source span".to_string())?;
         let unit = self.global.energy_unit;
+        if let Some(level) = single_level_edit(text, layout, source, draft, changed, unit)? {
+            edits.push(level);
+            return Ok(());
+        }
         let newline = preferred_newline(text, layout.lines[source.header_line]);
         match &draft.data {
             SpeciesData::Dummy => {
@@ -4573,6 +4600,109 @@ fn barrier_render(barrier: &BarrierDraft) -> RrhoRender<'_> {
     }
 }
 
+/// Convert the energy field to the *actual* E + ZPE in cm⁻¹ consumed by
+/// the solver. A BareElectronic draft adds ½ Σν over the selected real
+/// modes, using the same basis as the full species writer. A UseGiven
+/// draft already includes its ZPE and must pass through unshifted.
+fn level_cm1(rrho: &RrhoDraft, unit: EnergyUnit, flavor: RrhoFlavor) -> Result<f64, String> {
+    let mut zero_cm1 = deck_energy_cm1(&rrho.zero_energy, unit, "ZeroEnergy")?;
+    if rrho.energy_mode == EnergyMode::BareElectronic {
+        zero_cm1 += harmonic_zpe_cm1(rrho, flavor)?;
+    }
+    finite(zero_cm1, "ZeroEnergy with harmonic ZPE")
+}
+
+/// The pair threshold contains both fragment ZPEs when the user enters
+/// electronic energies. Monatomic fragments contribute zero.
+fn threshold_cm1(bimo: &BimolecularDraft, unit: EnergyUnit) -> Result<f64, String> {
+    let mut ground_cm1 = deck_energy_cm1(&bimo.ground_energy, unit, "GroundEnergy")?;
+    if bimo.energy_mode == EnergyMode::BareElectronic {
+        ground_cm1 += harmonic_zpe_cm1(&bimo.fragments[0].rrho, RrhoFlavor::Normal)?;
+        ground_cm1 += harmonic_zpe_cm1(&bimo.fragments[1].rrho, RrhoFlavor::Normal)?;
+    }
+    finite(ground_cm1, "GroundEnergy with harmonic ZPE")
+}
+
+/// Keep a barrier scan auditable. If exactly one energy changed, write
+/// just the corresponding numeric token, preserving the original unit,
+/// optional defaults, wrapping and CRLF. New or ambiguous fields and
+/// structural edits use the ordinary validated block writer instead.
+/// This runs only after the existing source ownership and read-only checks.
+fn single_level_edit(
+    text: &str,
+    layout: &DeckLayout,
+    source: &SourceRecord,
+    draft: &SpeciesDraft,
+    changed: &HashSet<String>,
+    unit: EnergyUnit,
+) -> Result<Option<Edit>, String> {
+    if changed.len() != 1 {
+        return Ok(None);
+    }
+    let (key, cm1, raw, mode) = match &draft.data {
+        SpeciesData::Well { rrho, .. } if changed.contains("rrho.zero_energy") => (
+            "ZeroEnergy",
+            level_cm1(rrho, unit, RrhoFlavor::Normal)?,
+            &rrho.zero_energy,
+            rrho.energy_mode,
+        ),
+        SpeciesData::Barrier(b) if changed.contains("rrho.zero_energy") => (
+            "ZeroEnergy",
+            level_cm1(&b.rrho, unit, barrier_render(b).flavor())?,
+            &b.rrho.zero_energy,
+            b.rrho.energy_mode,
+        ),
+        SpeciesData::Bimolecular(pair) if changed.contains("ground_energy") => (
+            "GroundEnergy",
+            threshold_cm1(pair, unit)?,
+            &pair.ground_energy,
+            pair.energy_mode,
+        ),
+        _ => return Ok(None),
+    };
+    let mut matches = layout.lines[source.header_line + 1..source.close_line]
+        .iter()
+        .copied()
+        .filter(|&line| {
+            token(text, line)
+                .is_some_and(|k| k.split_once('[').is_some_and(|(name, _)| name == key))
+        });
+    let (Some(line), None) = (matches.next(), matches.next()) else {
+        return Ok(None);
+    };
+    let fields = tokens(text, line);
+    let [keyword, value] = fields.as_slice() else {
+        return Ok(None);
+    };
+    let Some(tag) = crate::masterequation::mess_input::unit_tag(keyword) else {
+        return Ok(None);
+    };
+    let original = match tag.to_ascii_lowercase().as_str() {
+        "kcal/mol" => EnergyUnit::KcalMol,
+        "kj/mol" => EnergyUnit::KjMol,
+        "1/cm" | "cm-1" => EnergyUnit::Cm1,
+        _ => return Ok(None),
+    };
+    let replacement = if unit == original && mode == EnergyMode::UseGiven {
+        raw.trim().to_owned()
+    } else {
+        num(finite(
+            energy_from_cm1(cm1, original),
+            "Energy in source units",
+        )?)
+    };
+    // line_code trims both ends. Include indentation but leave any
+    // whitespace or comments following the old number byte-for-byte.
+    let end = line.start
+        + (line_text(text, line).len() - line_text(text, line).trim_start().len())
+        + line_code(text, line).len();
+    Ok(Some(Edit {
+        start: end - value.len(),
+        end,
+        replacement,
+    }))
+}
+
 fn render_well_interior(
     rrho: &RrhoDraft,
     escape_rate_s_inv: &str,
@@ -4633,12 +4763,7 @@ fn render_bimolecular_interior(
             )?);
         }
     }
-    let mut ground_cm1 = deck_energy_cm1(&bimo.ground_energy, unit, "GroundEnergy")?;
-    if bimo.energy_mode == EnergyMode::BareElectronic {
-        ground_cm1 += harmonic_zpe_cm1(&bimo.fragments[0].rrho, RrhoFlavor::Normal)?;
-        ground_cm1 += harmonic_zpe_cm1(&bimo.fragments[1].rrho, RrhoFlavor::Normal)?;
-    }
-    finite(ground_cm1, "GroundEnergy with harmonic ZPE")?;
+    let ground_cm1 = threshold_cm1(bimo, unit)?;
     let (tag, value) = deck_energy_from_cm1(ground_cm1, unit);
     push_line(
         &mut output,
@@ -4801,11 +4926,7 @@ fn render_rrho_content(
         }
     }
 
-    let mut zero_cm1 = deck_energy_cm1(&rrho.zero_energy, unit, "ZeroEnergy")?;
-    if rrho.energy_mode == EnergyMode::BareElectronic {
-        zero_cm1 += harmonic_zpe_cm1(rrho, render.flavor())?;
-    }
-    finite(zero_cm1, "ZeroEnergy with harmonic ZPE")?;
+    let zero_cm1 = level_cm1(rrho, unit, render.flavor())?;
     let (tag, value) = deck_energy_from_cm1(zero_cm1, unit);
     push_line(
         &mut output,
@@ -6089,6 +6210,29 @@ mod tests {
         assert_eq!(parse_number(&bimo.ground_energy, "test").unwrap(), 0.0);
     }
 
+    /// A scan of one rated saddle must leave every other source byte
+    /// unchanged, including metadata the block writer would make explicit.
+    #[test]
+    fn copied_system_energy_sweep_changes_one_token_only() {
+        let deck = include_str!("../../examples/workbench_branches.inp").replace('\n', "\r\n");
+        let mut editor = SpeciesEditor::from_deck(&deck).unwrap();
+        editor.set_global_energy_unit(EnergyUnit::KcalMol).unwrap();
+        let ts = editor.drafts.iter_mut().find(|d| d.name == "TS1").unwrap();
+        barrier_mut(ts).rrho.zero_energy = "3.50".into();
+        let out = editor.apply(&deck).unwrap();
+        assert_eq!(
+            out,
+            deck.replacen("ZeroEnergy[kcal/mol] 2.50", "ZeroEnergy[kcal/mol] 3.50", 1)
+        );
+        // Editing in kJ/mol must still give the same physical increment.
+        editor.set_global_energy_unit(EnergyUnit::KjMol).unwrap();
+        let out = editor.apply(&deck).unwrap();
+        let parsed = parse_mess_input(&out).unwrap();
+        let ts = parsed.barriers.iter().find(|b| b.name == "TS1").unwrap();
+        close(ts.rrho.zero_energy_cm1, 3.50 / CM1_TO_KCAL);
+        assert!(out.contains("ZeroEnergy[kcal/mol] 3."));
+    }
+
     #[test]
     fn tiny_and_zero_semantic_changes_are_real_edits() {
         let species = simple_well("W", false).replacen(
@@ -6325,6 +6469,7 @@ mod tests {
 
     #[test]
     fn editor_generated_network_preflights_and_runs() {
+        use super::super::project::{validate_deck, RunSettings};
         use crate::masterequation::chemical_activation_driver::{
             run_chemical_activation, ChemicalActivationRun, SourceSpecification,
         };
@@ -6335,7 +6480,6 @@ mod tests {
             ChemicalActivationOptions, SteadyState,
         };
         use crate::masterequation::chemical_activation_steady_state::LinearSolver;
-        use super::super::project::{validate_deck, RunSettings};
 
         // Generate a candidate from the established C2H3 validation deck,
         // changing only global conditions/grid spacing. Its 21 cm-1 grains at
@@ -6357,7 +6501,11 @@ mod tests {
         fn model_suffix(text: &str) -> &str {
             &text[text.find("Model\n").unwrap()..]
         }
-        assert_eq!(model_suffix(&output), model_suffix(input), "species bytes changed");
+        assert_eq!(
+            model_suffix(&output),
+            model_suffix(input),
+            "species bytes changed"
+        );
 
         let settings = RunSettings {
             method: "steady-state-olzmann".into(),
@@ -6367,10 +6515,15 @@ mod tests {
         let summary = validate_deck(&output, &settings, None).expect("generated deck preflight");
         assert_eq!(summary.condition_count, 1);
         assert!(summary.grain_count > 0);
-        assert!(summary.collision_model.contains("ExponentialDown"), "{}", summary.collision_model);
+        assert!(
+            summary.collision_model.contains("ExponentialDown"),
+            "{}",
+            summary.collision_model
+        );
 
-        let model = chemical_activation_model_from_mess(&generated, &MessNetworkSettings::default())
-            .expect("generated network model");
+        let model =
+            chemical_activation_model_from_mess(&generated, &MessNetworkSettings::default())
+                .expect("generated network model");
         assert!(!model.entrance_channels.is_empty());
         let run = ChemicalActivationRun {
             temperatures_kelvin: vec![1000.0],
@@ -6385,9 +6538,14 @@ mod tests {
             },
             tolerance: 1.0e-8,
         };
-        let results = run_chemical_activation(&model.network, &run).expect("generated steady state");
+        let results =
+            run_chemical_activation(&model.network, &run).expect("generated steady state");
         assert_eq!(results.len(), 1);
-        assert!(results[0].relative_residual <= 1.0e-8, "{}", results[0].relative_residual);
+        assert!(
+            results[0].relative_residual <= 1.0e-8,
+            "{}",
+            results[0].relative_residual
+        );
         assert!(
             (results[0].result.mass_balance - 1.0).abs() <= 1.0e-8,
             "{}",

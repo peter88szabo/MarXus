@@ -1,0 +1,336 @@
+# marxus-provenance: 1
+# capture-mode: runtime-execution-tree-and-toolchain
+# package-version: 0.1.0
+# source-revision: 0b48d7e2731df5831d62fe8e87f1007f4dd3c162
+# source-dirty: true
+# execution-toolchain: rustc 1.98.0 (88d9e12ae 2026-08-18)
+# setting.deck: workbench_branches.inp
+# setting.deck-sha256: 3fa81ce0cc5eeb8116c9e9a7d68bad63c2558df99c6af1acde36701dc2050b59
+# setting.prepared-input-count: 0
+# setting.solution: ChemicallySignificantEigenvalues { eigen_solver: FullDecompositionLapack }
+# setting.method: CSE: chemically significant eigenvalues (MK06; G13), all eigenpairs by FullDecompositionLapack
+# setting.network-settings: MessNetworkSettings { grain_width_cm1: None, cell_width_cm1: 1.0, grain_weight_model: FineCellSums, top_energy_cm1: None, ignore_tunneling: false, eckart_tunneling: Exact, collision_integral: Neufeld1972, rotor_reduced_moment: Pitzer }
+# setting.collision-model: ExponentialDown { cutoff_in_mean_down: 15.0 }
+# setting.cse-merging: CseMerging { chemical_eigenvalue_max: 0.2, well_projection_threshold: 0.2, criterion: RelaxationProjection }
+# setting.grain-width-cm1: 8.00000000000000000e1
+# setting.cell-width-cm1: 1.00000000000000000e0
+# setting.grain-weight-model: FineCellSums
+# setting.cores: 2
+# setting.condition-result-budget-bytes: 268435456
+# setting.condition-result-budget-source: default
+# setting.condition-workers: 2
+# setting.condition-count: 15
+# setting.blas-threads: 1
+# setting.temperatures-kelvin: [600.0, 700.0, 800.0, 900.0, 1000.0]
+# setting.pressures-torr: [76.0, 760.0, 7600.0]
+# setting.unused-settings: []
+# setting.steady-state-linear-solver: not-used
+# setting.steady-state-relative-tolerance: not-used
+# setting.cse-comparison-eigen-solver: not-used
+# setting.cse-comparison-tolerance: not-used
+# deck workbench_branches.inp: grain 80.000 cm-1
+# grain weights: FineCellSums
+# solution method: CSE: chemically significant eigenvalues (MK06; G13), all eigenpairs by FullDecompositionLapack
+#   well Adduct   grains    290 (absolute -105 .. 184), channels: TSin, TS1, TS2
+
+# CSE analysis (FullDecompositionLapack)
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 600 K, p = 76 Torr: chemical eigenvalues [1/s]: 2.5533e3; lowest relaxation eigenvalue 1.9983e7 1/s (separation 1.278e-4); relaxational projections 4.3099e-5; loss balance deviation 1.11e-10; detailed balance deviation 0.00e0; precision floor 9.219e-5 1/s
+# reactant R: capture 7.6896e-16 cm3/s, return to the reactant 4.3458e-16 cm3/s
+# product P1: capture (reverse association) 1.0914e-18 cm3/s, return 1.6900e-19 cm3/s
+# product P2: capture (reverse association) 1.2033e-20 cm3/s, return 1.9391e-21 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,2.553290e3,2.216383e3,2.611669e2,7.573951e1
+R,1.569635e-16,3.343821e-16,1.016998e-16,7.571884e-17
+P1,1.205392e-19,6.627908e-19,9.223915e-19,1.390615e-19
+P2,5.286007e-22,7.462004e-21,2.102820e-21,1.009342e-20
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.11e-10
+W\P,R,P1,P2
+Adduct,3.483260e-5,5.697474e-6,2.569096e-6
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 600 K, p = 760 Torr: chemical eigenvalues [1/s]: 6.5735e3; lowest relaxation eigenvalue 1.9425e8 1/s (separation 3.384e-5); relaxational projections 7.4223e-6; loss balance deviation 3.10e-10; detailed balance deviation 0.00e0; precision floor 9.303e-5 1/s
+# reactant R: capture 7.6896e-16 cm3/s, return to the reactant 2.6431e-16 cm3/s
+# product P1: capture (reverse association) 1.0914e-18 cm3/s, return 1.2607e-19 cm3/s
+# product P2: capture (reverse association) 1.2033e-20 cm3/s, return 1.6775e-21 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,6.573453e3,5.308672e3,8.613996e2,4.033806e2
+R,3.759717e-16,5.046468e-16,6.964113e-17,5.903397e-17
+P1,3.975852e-19,4.538602e-19,9.653203e-19,1.138749e-19
+P2,2.815372e-21,5.817730e-21,1.721961e-21,1.035506e-20
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 3.10e-10
+W\P,R,P1,P2
+Adduct,5.423121e-6,1.196889e-6,8.023378e-7
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 600 K, p = 7600 Torr: chemical eigenvalues [1/s]: 1.1393e4; lowest relaxation eigenvalue 1.9074e9 1/s (separation 5.973e-6); relaxational projections 6.3003e-7; loss balance deviation 4.35e-9; detailed balance deviation 0.00e0; precision floor 1.014e-4 1/s
+# reactant R: capture 7.6896e-16 cm3/s, return to the reactant 9.8374e-17 cm3/s
+# product P1: capture (reverse association) 1.0914e-18 cm3/s, return 5.8700e-20 cm3/s
+# product P2: capture (reverse association) 1.2033e-20 cm3/s, return 9.7726e-22 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,1.139273e4,8.650212e3,1.694335e3,1.048186e3
+R,6.126310e-16,6.705867e-16,2.923512e-17,2.872063e-17
+P1,7.820379e-19,1.905291e-19,1.032687e-18,6.012053e-20
+P2,7.315802e-21,2.830385e-21,9.091133e-22,1.105530e-20
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 4.35e-9
+W\P,R,P1,P2
+Adduct,4.148280e-7,1.138050e-7,1.014014e-7
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 700 K, p = 76 Torr: chemical eigenvalues [1/s]: 2.7564e4; lowest relaxation eigenvalue 1.7576e7 1/s (separation 1.568e-3); relaxational projections 7.8671e-4; loss balance deviation 1.54e-12; detailed balance deviation 0.00e0; precision floor 9.218e-5 1/s
+# reactant R: capture 1.0179e-15 cm3/s, return to the reactant 6.1068e-16 cm3/s
+# product P1: capture (reverse association) 3.5725e-18 cm3/s, return 6.2438e-19 cm3/s
+# product P2: capture (reverse association) 8.8379e-20 cm3/s, return 1.7553e-20 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,2.756420e4,2.352931e4,3.043642e3,9.912463e2
+R,1.018682e-16,4.072494e-16,1.622457e-16,1.431355e-16
+P1,1.762613e-19,2.170238e-18,2.948083e-18,6.015845e-19
+P2,1.579785e-21,5.269075e-20,1.655578e-20,7.082631e-20
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.54e-12
+W\P,R,P1,P2
+Adduct,6.254704e-4,1.079445e-4,5.329225e-5
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 700 K, p = 760 Torr: chemical eigenvalues [1/s]: 9.1171e4; lowest relaxation eigenvalue 1.6375e8 1/s (separation 5.568e-4); relaxational projections 1.9270e-4; loss balance deviation 3.00e-11; detailed balance deviation 0.00e0; precision floor 9.294e-5 1/s
+# reactant R: capture 1.0179e-15 cm3/s, return to the reactant 4.5174e-16 cm3/s
+# product P1: capture (reverse association) 3.5725e-18 cm3/s, return 5.3304e-19 cm3/s
+# product P2: capture (reverse association) 8.8379e-20 cm3/s, return 1.6355e-20 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,9.117129e4,7.150875e4,1.287862e4,6.783928e3
+R,3.097752e-16,5.661881e-16,1.307905e-16,1.256224e-16
+P1,7.462609e-19,1.749485e-18,3.039418e-18,5.436727e-19
+P2,1.081822e-20,4.624386e-20,1.496203e-20,7.202411e-20
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 3.00e-11
+W\P,R,P1,P2
+Adduct,1.379402e-4,3.190390e-5,2.285319e-5
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 700 K, p = 7600 Torr: chemical eigenvalues [1/s]: 2.0422e5; lowest relaxation eigenvalue 1.5489e9 1/s (separation 1.319e-4); relaxational projections 2.5380e-5; loss balance deviation 5.54e-11; detailed balance deviation 0.00e0; precision floor 1.006e-4 1/s
+# reactant R: capture 1.0179e-15 cm3/s, return to the reactant 2.2615e-16 cm3/s
+# product P1: capture (reverse association) 3.5725e-18 cm3/s, return 3.2355e-19 cm3/s
+# product P2: capture (reverse association) 8.8379e-20 cm3/s, return 1.1797e-20 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,2.042209e5,1.477328e5,3.297564e4,2.351246e4
+R,6.400842e-16,7.917777e-16,7.277071e-17,7.892278e-17
+P1,1.911117e-18,9.733983e-19,3.248907e-18,3.643912e-19
+P2,3.750121e-20,2.905289e-20,1.002815e-20,7.658225e-20
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 5.54e-11
+W\P,R,P1,P2
+Adduct,1.623962e-5,4.687799e-6,4.453066e-6
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 800 K, p = 76 Torr: chemical eigenvalues [1/s]: 1.3439e5; lowest relaxation eigenvalue 1.7271e7 1/s (separation 7.781e-3); relaxational projections 5.7958e-3; loss balance deviation 7.40e-13; detailed balance deviation 0.00e0; precision floor 9.218e-5 1/s
+# reactant R: capture 1.3117e-15 cm3/s, return to the reactant 7.8133e-16 cm3/s
+# product P1: capture (reverse association) 9.0846e-18 cm3/s, return 1.6995e-18 cm3/s
+# product P2: capture (reverse association) 4.1189e-19 cm3/s, return 9.5348e-20 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,1.343859e5,1.131371e5,1.567176e4,5.577040e3
+R,6.249719e-17,5.303340e-16,2.320991e-16,2.357377e-16
+P1,1.985709e-19,5.323726e-18,7.385099e-18,1.862802e-18
+P2,3.047178e-21,2.331673e-19,8.032728e-20,3.165418e-19
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 7.39e-13
+W\P,R,P1,P2
+Adduct,4.527593e-3,8.242081e-4,4.440207e-4
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 800 K, p = 760 Torr: chemical eigenvalues [1/s]: 5.4517e5; lowest relaxation eigenvalue 1.5293e8 1/s (separation 3.565e-3); relaxational projections 1.8878e-3; loss balance deviation 3.50e-14; detailed balance deviation 0.00e0; precision floor 9.288e-5 1/s
+# reactant R: capture 1.3117e-15 cm3/s, return to the reactant 6.5358e-16 cm3/s
+# product P1: capture (reverse association) 9.0846e-18 cm3/s, return 1.5629e-18 cm3/s
+# product P2: capture (reverse association) 4.1189e-19 cm3/s, return 9.2103e-20 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,5.451732e5,4.179466e5,8.089465e4,4.633191e4
+R,2.317822e-16,6.580848e-16,2.058740e-16,2.204286e-16
+P1,1.029014e-18,4.722194e-18,7.521727e-18,1.770519e-18
+P2,2.541430e-20,2.180252e-19,7.634791e-20,3.197874e-19
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 3.59e-14
+W\P,R,P1,P2
+Adduct,1.325885e-3,3.195214e-4,2.424314e-4
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 800 K, p = 7600 Torr: chemical eigenvalues [1/s]: 1.5474e6; lowest relaxation eigenvalue 1.3687e9 1/s (separation 1.131e-3); relaxational projections 3.5826e-4; loss balance deviation 2.04e-12; detailed balance deviation 0.00e0; precision floor 9.988e-5 1/s
+# reactant R: capture 1.3117e-15 cm3/s, return to the reactant 4.0781e-16 cm3/s
+# product P1: capture (reverse association) 9.0846e-18 cm3/s, return 1.1382e-18 cm3/s
+# product P2: capture (reverse association) 4.1189e-19 cm3/s, return 7.5931e-20 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,1.547377e6,1.078583e6,2.626714e5,2.061223e5
+R,5.990704e-16,9.038466e-16,1.400727e-16,1.647035e-16
+P1,3.346412e-18,3.212890e-18,7.946405e-18,1.387103e-18
+P2,1.132369e-19,1.629077e-19,5.981433e-20,3.359589e-19
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.04e-12
+W\P,R,P1,P2
+Adduct,2.240253e-4,6.721649e-5,6.701884e-5
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 900 K, p = 76 Torr: chemical eigenvalues [1/s]: 3.9957e5; lowest relaxation eigenvalue 1.8335e7 1/s (separation 2.179e-2); relaxational projections 2.3188e-2; loss balance deviation 5.79e-13; detailed balance deviation 0.00e0; precision floor 9.218e-5 1/s
+# reactant R: capture 1.6537e-15 cm3/s, return to the reactant 9.4997e-16 cm3/s
+# product P1: capture (reverse association) 1.9439e-17 cm3/s, return 3.7856e-18 cm3/s
+# product P2: capture (reverse association) 1.4105e-18 cm3/s, return 3.6677e-19 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,3.995698e5,3.324199e5,4.857981e4,1.857013e4
+R,3.778773e-17,7.037332e-16,3.110075e-16,3.549380e-16
+P1,1.926743e-19,1.085113e-17,1.565385e-17,4.610048e-18
+P2,4.503807e-21,7.572746e-19,2.819047e-19,1.043683e-18
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 5.68e-13
+W\P,R,P1,P2
+Adduct,1.774314e-2,3.423730e-3,2.021440e-3
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 900 K, p = 760 Torr: chemical eigenvalues [1/s]: 1.8941e6; lowest relaxation eigenvalue 1.5531e8 1/s (separation 1.220e-2); relaxational projections 9.5069e-3; loss balance deviation 2.53e-13; detailed balance deviation 0.00e0; precision floor 9.283e-5 1/s
+# reactant R: capture 1.6537e-15 cm3/s, return to the reactant 8.5546e-16 cm3/s
+# product P1: capture (reverse association) 1.9439e-17 cm3/s, return 3.6212e-18 cm3/s
+# product P2: capture (reverse association) 1.4105e-18 cm3/s, return 3.6046e-19 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,1.894141e6,1.425441e6,2.910495e5,1.776497e5
+R,1.643061e-16,7.982449e-16,2.910521e-16,3.428867e-16
+P1,1.170511e-18,1.015488e-17,1.581826e-17,4.492871e-18
+P2,4.368876e-20,7.315627e-19,2.747393e-19,1.049991e-18
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.45e-13
+W\P,R,P1,P2
+Adduct,6.541461e-3,1.644041e-3,1.321397e-3
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 900 K, p = 7600 Torr: chemical eigenvalues [1/s]: 6.5670e6; lowest relaxation eigenvalue 1.3110e9 1/s (separation 5.009e-3); relaxational projections 2.4550e-3; loss balance deviation 1.88e-12; detailed balance deviation 0.00e0; precision floor 9.934e-5 1/s
+# reactant R: capture 1.6537e-15 cm3/s, return to the reactant 6.2389e-16 cm3/s
+# product P1: capture (reverse association) 1.9439e-17 cm3/s, return 2.9712e-18 cm3/s
+# product P2: capture (reverse association) 1.4105e-18 cm3/s, return 3.2195e-19 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,6.567032e6,4.446623e6,1.151961e6,9.684473e5
+R,5.161974e-16,1.029819e-15,2.270666e-16,2.865554e-16
+P1,4.665813e-18,7.922411e-18,1.646824e-17,3.880018e-18
+P2,2.398625e-19,6.113776e-19,2.372633e-19,1.088503e-18
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.87e-12
+W\P,R,P1,P2
+Adduct,1.502225e-3,4.667989e-4,4.859679e-4
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 1000 K, p = 76 Torr: chemical eigenvalues [1/s]: 8.7166e5; lowest relaxation eigenvalue 2.0296e7 1/s (separation 4.295e-2); relaxational projections 6.1509e-2; loss balance deviation 9.42e-13; detailed balance deviation 0.00e0; precision floor 9.217e-5 1/s
+# reactant R: capture 2.0443e-15 cm3/s, return to the reactant 1.1213e-15 cm3/s
+# product P1: capture (reverse association) 3.6668e-17 cm3/s, return 7.3187e-18 cm3/s
+# product P2: capture (reverse association) 3.8678e-18 cm3/s, return 1.1000e-18 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,8.716609e5,7.176089e5,1.095739e5,4.447812e4
+R,2.308749e-17,9.230087e-16,3.989388e-16,5.009823e-16
+P1,1.720399e-19,1.946882e-17,2.934926e-17,9.708406e-18
+P2,5.647102e-21,1.977028e-18,7.850639e-19,2.767739e-18
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 8.89e-13
+W\P,R,P1,P2
+Adduct,4.594716e-2,9.435360e-3,6.126756e-3
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 1000 K, p = 760 Torr: chemical eigenvalues [1/s]: 4.6283e6; lowest relaxation eigenvalue 1.6654e8 1/s (separation 2.779e-2); relaxational projections 3.0177e-2; loss balance deviation 3.06e-12; detailed balance deviation 0.00e0; precision floor 9.279e-5 1/s
+# reactant R: capture 2.0443e-15 cm3/s, return to the reactant 1.0540e-15 cm3/s
+# product P1: capture (reverse association) 3.6668e-17 cm3/s, return 7.1453e-18 cm3/s
+# product P2: capture (reverse association) 3.8678e-18 cm3/s, return 1.0901e-18 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,4.628272e6,3.429185e6,7.301546e5,4.689331e5
+R,1.140098e-16,9.903817e-16,3.843924e-16,4.919795e-16
+P1,1.184675e-18,1.875893e-17,2.952261e-17,9.579001e-18
+P2,6.152512e-20,1.941500e-18,7.745997e-19,2.777625e-18
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 2.97e-12
+W\P,R,P1,P2
+Adduct,2.029788e-2,5.330778e-3,4.548529e-3
+# Phenomenological rate coefficients from the chemically significant eigenvalues (CSE): Miller, Klippenstein,
+#   J. Phys. Chem. A 110, 10528 (2006); formulation of Georgievskii, Miller, Burke, Klippenstein, J. Phys. Chem. A
+#   117, 12146 (2013), eqs. 21-30 (bimolecular reactant as a thermal source, bimolecular products and escape
+#   sinks as infinite sinks). Rows: from; columns: to. Wells in s-1, the reactant and product rows in cm3 s-1
+#   (a product row from the capture rate coefficient of its reverse association, eqs. 28, 21, 22).
+#   Diagonal: total loss of a well; for a bimolecular species the net reaction, capture minus return to it.
+#   Each block ends with kappa (eq. 34) of every well and bimolecular channel.
+
+# T = 1000 K, p = 7600 Torr: chemical eigenvalues [1/s]: 1.8785e7; lowest relaxation eigenvalue 1.3381e9 1/s (separation 1.404e-2); relaxational projections 1.0031e-2; loss balance deviation 1.81e-13; detailed balance deviation 0.00e0; precision floor 9.889e-5 1/s
+# reactant R: capture 2.0443e-15 cm3/s, return to the reactant 8.5426e-16 cm3/s
+# product P1: capture (reverse association) 3.6668e-17 cm3/s, return 6.3175e-18 cm3/s
+# product P2: capture (reverse association) 3.8678e-18 cm3/s, return 1.0198e-18 cm3/s
+From\To,Adduct,R,P1,P2
+Adduct,1.878499e7,1.242602e7,3.371893e6,2.987076e6
+R,4.217087e-16,1.190087e-15,3.277849e-16,4.405934e-16
+P1,5.584542e-18,1.599640e-17,3.035048e-17,8.769536e-18
+P2,4.000527e-19,1.738715e-18,7.091428e-19,2.847910e-18
+# kappa (G13 eq. 34): isomer-to-bimolecular equilibrium coefficients, 1 for a well in equilibrium with the bimolecular species; sum rule deviation 1.81e-13
+W\P,R,P1,P2
+Adduct,6.002938e-3,1.930897e-3,2.096811e-3

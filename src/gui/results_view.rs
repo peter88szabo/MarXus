@@ -1,22 +1,28 @@
 //! Egui presentation of MarXus titled-CSV result files.
 
 use std::cmp::Ordering;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Stroke, StrokeKind};
+use super::{
+    chart::{Axes, Chart, Trace},
+    figure::Exporter,
+    insights::Summary,
+    theme,
+};
+use eframe::egui::{self, RichText};
 
-use super::project::atomic_write;
 use super::results::{load_csv_document, CsvDocument, CsvTable};
 use super::runner::RunOutcome;
 
-const MAX_VISIBLE_ROWS: usize = 500;
+const MAX_VISIBLE_ROWS: usize = 100;
 
 #[derive(Debug)]
 struct LoadedSource {
     name: String,
     path: PathBuf,
     document: CsvDocument,
+    summary: Option<Summary>,
 }
 
 /// Stateful table/plot view. CSV parsing runs on a worker; clearing the view
@@ -32,6 +38,9 @@ pub struct ResultsView {
     plot_x: usize,
     plot_y: usize,
     plot_log_y: bool,
+    plot_log_x: bool,
+    chart: Chart,
+    offset: usize,
     message: String,
     loading: Option<Receiver<Result<Vec<LoadedSource>, String>>>,
 }
@@ -88,7 +97,7 @@ impl ResultsView {
                 match result {
                     Ok(sources) => {
                         self.sources = sources;
-                        self.plot_y = 2;
+                        self.select_table(self.summary().map_or(0, |s| s.preferred_table));
                         self.message.clear();
                         Some(Ok(()))
                     }
@@ -102,222 +111,278 @@ impl ResultsView {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        if self.is_loading() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Reading and validating CSV results…");
-            });
+    /// Display an interpretation warning independently of subprocess status.
+    pub(super) fn has_error(&self) -> bool {
+        self.summary()
+            .is_some_and(|s| s.invalid.is_some() || !s.warnings.is_empty())
+    }
+
+    /// The primary CLI file owns the observables. The matrix export can use
+    /// a different layout and must not be interpreted as another condition.
+    pub(super) fn summary(&self) -> Option<&Summary> {
+        self.sources.iter().find_map(|s| s.summary.as_ref())
+    }
+
+    /// Reset column choices when switching tables. Time defaults to log
+    /// seconds, pressure sweeps to pressure instead of a constant temperature.
+    fn select_table(&mut self, idx: usize) {
+        self.table = idx;
+        self.sort_column = None;
+        self.filter.clear();
+        self.plot_log_y = false;
+        self.offset = 0;
+        if let Some(table) = self
+            .sources
+            .get(self.source)
+            .and_then(|s| s.document.tables.get(idx))
+        {
+            let pos = |target: &str| table.headers.iter().position(|s| s == target);
+            self.plot_x = pos("t[s]").or_else(|| pos("P[Torr]")).unwrap_or(0);
+            self.plot_y = pos("k_uni[1/s]").or_else(|| pos("k_tot[1/s]")).unwrap_or(1);
+            self.plot_log_x = pos("t[s]").is_some();
         }
+    }
+
+    /// Sort and filter row indices only. The original arrays remain immutable,
+    /// so visiting a summary after a descending sort never reverses time.
+    /// Paginate long outputs and export all filtered rows, across every page.
+    pub(super) fn ui(&mut self, ui: &mut egui::Ui, exporter: &mut Exporter) {
         if !self.message.is_empty() {
-            ui.label(RichText::new(&self.message).color(Color32::LIGHT_YELLOW));
-            ui.add_space(6.0);
+            ui.label(&self.message);
         }
         if self.sources.is_empty() {
-            ui.label("No result tables loaded. Run a deck or load a completed run from its run folder.");
+            theme::hint(ui, "No result files loaded.");
             return;
         }
         self.source = self.source.min(self.sources.len() - 1);
-        let source_count = self.sources.len();
-        let mut new_source = None;
-        let source_name = self.sources[self.source].name.clone();
-        ui.horizontal(|ui| {
-            ui.label("CSV file");
-            egui::ComboBox::from_id_salt("result-source")
-                .selected_text(source_name)
-                .show_ui(ui, |ui| {
-                    for index in 0..source_count {
-                        let name = format!(
-                            "{} ({} tables)",
-                            self.sources[index].name, self.sources[index].document.tables.len()
-                        );
-                        if ui.selectable_label(index == self.source, name).clicked() {
-                            new_source = Some(index);
-                        }
-                    }
-                });
-        });
-        if let Some(index) = new_source {
-            self.source = index;
-            self.table = 0;
-            self.sort_column = None;
-            self.plot_x = 0;
-            self.plot_y = 2;
+        let mut source = self.source;
+        egui::ComboBox::from_id_salt("csv-source")
+            .selected_text(&self.sources[source].name)
+            .width(242.)
+            .show_ui(ui, |ui| {
+                for (i, s) in self.sources.iter().enumerate() {
+                    ui.selectable_value(
+                        &mut source,
+                        i,
+                        format!("{}  ·  {} tables", s.name, s.document.tables.len()),
+                    );
+                }
+            });
+        if source != self.source {
+            self.source = source;
+            self.select_table(
+                self.sources[source]
+                    .summary
+                    .as_ref()
+                    .map_or(0, |s| s.preferred_table),
+            );
         }
-
-        let table_count = self.sources[self.source].document.tables.len();
-        if table_count == 0 {
+        let tables = &self.sources[source].document.tables;
+        if tables.is_empty() {
             return;
         }
-        self.table = self.table.min(table_count - 1);
-        let mut new_table = None;
-        let table_name = self.sources[self.source].document.tables[self.table].title.clone();
-        ui.horizontal(|ui| {
-            ui.label("Table");
-            egui::ComboBox::from_id_salt("result-table")
-                .selected_text(table_name)
-                .width(420.0)
-                .show_ui(ui, |ui| {
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for index in 0..table_count {
-                            let title = &self.sources[self.source].document.tables[index].title;
-                            if ui.selectable_label(index == self.table, title).clicked() {
-                                new_table = Some(index);
-                            }
-                        }
-                    });
-                });
-        });
-        if let Some(index) = new_table {
-            self.table = index;
-            self.sort_column = None;
-            self.plot_x = 0;
-            self.plot_y = 2;
+        let mut index = self.table.min(tables.len() - 1);
+        egui::ComboBox::from_id_salt("table")
+            .selected_text(&tables[index].title)
+            .width(ui.available_width() - 12.)
+            .truncate()
+            .show_ui(ui, |ui| {
+                ui.set_max_width(ui.available_width());
+                for (i, table) in tables.iter().enumerate() {
+                    ui.selectable_value(&mut index, i, format!("{}   ·   {}", i + 1, table.title));
+                }
+            });
+        if index != self.table {
+            self.select_table(index);
         }
-
-        let source_index = self.source;
-        let table_index = self.table;
-        let mut sort_click = None;
-        let mut export_clicked = false;
-        let mut filtered: Vec<usize>;
-        let total_rows;
-        {
-            let table = &self.sources[source_index].document.tables[table_index];
-            total_rows = table.rows.len();
-            ui.horizontal(|ui| {
-                ui.label("Filter");
-                ui.add(
+        let table = &self.sources[source].document.tables[index];
+        ui.add(egui::Label::new(RichText::new(&table.title).strong()).wrap());
+        let mut export = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(
                     egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("text in any column")
-                        .desired_width(260.0),
-                );
-                if ui.button("Clear").clicked() {
-                    self.filter.clear();
+                        .hint_text("Filter any value")
+                        .desired_width(222.),
+                )
+                .changed()
+            {
+                self.offset = 0;
+            }
+            if ui.button("Clear").clicked() {
+                self.filter.clear();
+                self.offset = 0;
+            }
+            export = ui
+                .add_enabled(!exporter.busy(), egui::Button::new("Export filtered CSV…"))
+                .on_hover_text("Save all matching rows in the displayed order")
+                .clicked();
+        });
+        let needle = self.filter.trim().to_lowercase();
+        let mut rows: Vec<usize> = table
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                (needle.is_empty() || r.iter().any(|cell| cell.to_lowercase().contains(&needle)))
+                    .then_some(i)
+            })
+            .collect();
+        if let Some(column) = self.sort_column {
+            rows.sort_by(|&a, &b| {
+                let ord = compare_rows(&table.rows[a], &table.rows[b], column);
+                if self.sort_ascending {
+                    ord
+                } else {
+                    ord.reverse()
                 }
-                export_clicked = ui.button("Export view as CSV…").clicked();
             });
-            let filter = self.filter.to_lowercase();
-            filtered = table
-                .rows
-                .iter()
-                .enumerate()
-                .filter_map(|(index, row)| {
-                    (filter.is_empty()
-                        || row.iter().any(|cell| cell.to_lowercase().contains(&filter))
-                        || table.headers.iter().any(|header| header.to_lowercase().contains(&filter)))
-                    .then_some(index)
-                })
-                .collect();
-
-            ui.add_space(6.0);
-            egui::ScrollArea::both()
-                .id_salt("result-table-scroll")
-                .max_height(330.0)
-                .show(ui, |ui| {
-                    egui::Grid::new("result-data-grid")
-                        .num_columns(table.headers.len())
-                        .striped(true)
-                        .min_col_width(90.0)
-                        .show(ui, |ui| {
-                            for (column, header) in table.headers.iter().enumerate() {
-                                let marker = if self.sort_column == Some(column) {
-                                    if self.sort_ascending { " ▲" } else { " ▼" }
-                                } else {
-                                    ""
-                                };
-                                if ui
-                                    .button(RichText::new(format!("{header}{marker}")).strong())
-                                    .on_hover_text("Sort by this column; click again to reverse")
-                                    .clicked()
-                                {
-                                    sort_click = Some(column);
-                                }
-                            }
-                            ui.end_row();
-                            for &row_index in filtered.iter().take(MAX_VISIBLE_ROWS) {
-                                for cell in &table.rows[row_index] {
-                                    ui.label(cell);
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
         }
-
-        if let Some(column) = sort_click {
-            let ascending = if self.sort_column == Some(column) {
-                !self.sort_ascending
+        let n = rows.len();
+        if self.offset >= n {
+            self.offset = 0;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if n > MAX_VISIBLE_ROWS {
+                if ui
+                    .add_enabled(self.offset > 0, egui::Button::new("Previous"))
+                    .clicked()
+                {
+                    self.offset = self.offset.saturating_sub(MAX_VISIBLE_ROWS);
+                }
+                if ui
+                    .add_enabled(
+                        self.offset + MAX_VISIBLE_ROWS < n,
+                        egui::Button::new("Next"),
+                    )
+                    .clicked()
+                {
+                    self.offset += MAX_VISIBLE_ROWS;
+                }
+                ui.label(format!(
+                    "{}–{} of {n}",
+                    self.offset + 1,
+                    (self.offset + MAX_VISIBLE_ROWS).min(n)
+                ));
             } else {
-                true
-            };
-            self.sort_column = Some(column);
-            self.sort_ascending = ascending;
-            let table = &mut self.sources[source_index].document.tables[table_index];
-            table.rows.sort_by(|left, right| {
-                let ordering = compare_rows(left, right, column);
-                if ascending { ordering } else { ordering.reverse() }
-            });
-            // Reapply the current filter to the newly sorted order immediately.
-            let filter = self.filter.to_lowercase();
-            filtered = table
-                .rows
-                .iter()
-                .enumerate()
-                .filter_map(|(index, row)| {
-                    (filter.is_empty()
-                        || row.iter().any(|cell| cell.to_lowercase().contains(&filter))
-                        || table.headers.iter().any(|header| header.to_lowercase().contains(&filter)))
-                    .then_some(index)
-                })
-                .collect();
-        }
-
-        ui.label(
-            format!(
-                "{} of {} rows shown{}{}",
-                filtered.len().min(MAX_VISIBLE_ROWS),
-                total_rows,
-                if filtered.len() > MAX_VISIBLE_ROWS { " (filter or export to see more)" } else { "" },
-                if self.sort_column.is_some() { " · sorted" } else { "" }
-            )
-        );
-
-        if export_clicked {
-            let table = &self.sources[source_index].document.tables[table_index];
-            let suggested = format!("{}.csv", sanitize_file_name(&table.title));
-            if let Some(path) = rfd::FileDialog::new().set_file_name(&suggested).save_file() {
-                match export_table(table, &filtered, &path) {
-                    Ok(()) => self.message = format!("Exported {} rows to {}", filtered.len(), path.display()),
-                    Err(error) => self.message = error,
+                ui.label(format!("{n} of {} rows", table.rows.len()));
+            }
+            if self.sort_column.is_some() {
+                if ui.button("Restore order").clicked() {
+                    self.sort_column = None;
+                    self.offset = 0;
                 }
+            } else {
+                theme::hint(ui, "Select a column heading to sort.");
+            }
+        });
+        if export {
+            match selected_csv(table, &rows) {
+                Ok(data) => exporter.csv(data, &sanitize_file_name(&table.title)),
+                Err(error) => self.message = error,
             }
         }
-
-        ui.add_space(8.0);
-        egui::CollapsingHeader::new("Plot numeric columns")
-            .default_open(true)
-            .id_salt("result-plot-header")
+        egui::ScrollArea::both()
+            .id_salt(("table-scroll", source, index, self.offset))
+            .max_height(280.)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
-                let table = &self.sources[source_index].document.tables[table_index];
-                if table.headers.len() < 2 {
-                    ui.label("This table needs at least two columns for a plot.");
-                    return;
-                }
-                self.plot_x = self.plot_x.min(table.headers.len() - 1);
-                self.plot_y = self.plot_y.min(table.headers.len() - 1);
-                ui.horizontal_wrapped(|ui| {
-                    column_combo(ui, "X", "plot-x", &table.headers, &mut self.plot_x);
-                    column_combo(ui, "Y", "plot-y", &table.headers, &mut self.plot_y);
-                    ui.checkbox(&mut self.plot_log_y, "log₁₀ Y (positive values only)");
-                });
-                draw_plot(ui, table, self.plot_x, self.plot_y, self.plot_log_y);
+                egui::Grid::new(("data-grid", source, index))
+                    .num_columns(table.headers.len())
+                    .striped(true)
+                    .min_col_width(76.)
+                    .show(ui, |ui| {
+                        for (i, h) in table.headers.iter().enumerate() {
+                            let arrow = if self.sort_column != Some(i) {
+                                ""
+                            } else if self.sort_ascending {
+                                " ↑"
+                            } else {
+                                " ↓"
+                            };
+                            if ui
+                                .button(RichText::new(format!("{h}{arrow}")).strong())
+                                .clicked()
+                            {
+                                self.sort_ascending =
+                                    self.sort_column != Some(i) || !self.sort_ascending;
+                                self.sort_column = Some(i);
+                                self.offset = 0;
+                            }
+                        }
+                        ui.end_row();
+                        for &i in rows.iter().skip(self.offset).take(MAX_VISIBLE_ROWS) {
+                            for cell in &table.rows[i] {
+                                ui.monospace(cell);
+                            }
+                            ui.end_row();
+                        }
+                    });
             });
-
-        let path = self.sources[source_index].path.clone();
-        ui.small(format!("Source: {}", path.display()));
+        if n > 1 && table.headers.len() >= 2 {
+            egui::CollapsingHeader::new("Plot filtered columns")
+                .id_salt(("numeric-plot", source, index))
+                .show(ui, |ui| {
+                    self.plot_x = self.plot_x.min(table.headers.len() - 1);
+                    self.plot_y = self.plot_y.min(table.headers.len() - 1);
+                    ui.horizontal_wrapped(|ui| {
+                        column_combo(ui, "X", "plot-x", &table.headers, &mut self.plot_x);
+                        column_combo(ui, "Y", "plot-y", &table.headers, &mut self.plot_y);
+                        ui.checkbox(&mut self.plot_log_x, "Log X");
+                        ui.checkbox(&mut self.plot_log_y, "Log Y");
+                    });
+                    let read = |row: usize, col: usize| {
+                        table.rows[row][col]
+                            .trim()
+                            .parse::<f64>()
+                            .unwrap_or(f64::NAN)
+                    };
+                    let x = &table.headers[self.plot_x];
+                    let y = &table.headers[self.plot_y];
+                    let points = rows
+                        .iter()
+                        .take(50000)
+                        .map(|&i| [read(i, self.plot_x), read(i, self.plot_y)])
+                        .collect();
+                    self.chart.show(
+                        ui,
+                        exporter,
+                        &[Trace {
+                            name: y.clone(),
+                            points,
+                            dashed: false,
+                        }],
+                        Axes {
+                            title: &table.title,
+                            note: if n > 50000 {
+                                "First 50,000 matching rows"
+                            } else {
+                                "Filtered table"
+                            },
+                            x,
+                            y,
+                            log_x: self.plot_log_x,
+                            log_y: self.plot_log_y,
+                            connect: false,
+                            marker: None,
+                        },
+                        &[],
+                    );
+                    if n > 50000 {
+                        theme::hint(
+                            ui,
+                            "Scatter preview limited to the first 50,000 matching rows.",
+                        );
+                    }
+                });
+        }
+        theme::hint(ui, self.sources[source].path.display().to_string());
     }
 }
 
+/// Load both result files on the worker. Associate the primary summary
+/// with the input actually given to the solver, even for an old result
+/// opened while a different model is active.
 fn load_documents(outcome: &RunOutcome) -> Result<Vec<LoadedSource>, String> {
     let candidates = [
         ("results.csv", outcome.csv_path.clone()),
@@ -331,22 +396,45 @@ fn load_documents(outcome: &RunOutcome) -> Result<Vec<LoadedSource>, String> {
         }
         match load_csv_document(&path) {
             Ok(document) if !document.tables.is_empty() => {
-                sources.push(LoadedSource { name: name.into(), path, document });
+                sources.push(LoadedSource {
+                    name: name.into(),
+                    path,
+                    document,
+                    summary: None,
+                });
             }
             Ok(_) => errors.push(format!("{}: no titled tables", path.display())),
             Err(error) => errors.push(error),
         }
     }
     if !errors.is_empty() {
-        return Err(format!("No reliable CSV result set:\n{}", errors.join("\n")));
+        return Err(format!(
+            "No reliable CSV result set:\n{}",
+            errors.join("\n")
+        ));
     }
     if sources.is_empty() {
         return Err("The run finished without CSV result files. Open the run folder and inspect report.txt.".into());
     }
+    if let [primary, companion] = sources.as_mut_slice() {
+        let mut summary = Summary::read_pair(&primary.document, &companion.document);
+        let _ = super::input_checks::snapshot(&outcome.run_dir, &mut summary.warnings);
+        primary.summary = Some(summary);
+    } else if let Some(primary) = sources.first_mut().filter(|s| s.name == "results.csv") {
+        let mut summary = Summary::read(&primary.document);
+        let _ = super::input_checks::snapshot(&outcome.run_dir, &mut summary.warnings);
+        primary.summary = Some(summary);
+    }
     Ok(sources)
 }
 
-fn column_combo(ui: &mut egui::Ui, label: &str, id: &str, headers: &[String], selected: &mut usize) {
+fn column_combo(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: &str,
+    headers: &[String],
+    selected: &mut usize,
+) {
     ui.label(label);
     egui::ComboBox::from_id_salt(id)
         .selected_text(&headers[*selected])
@@ -371,125 +459,45 @@ fn compare_rows(left: &[String], right: &[String], column: usize) -> Ordering {
     };
     // A deterministic tie-break also makes mixed numeric/text columns a total
     // order, including NaN and infinities accepted by the CSV reader.
-    if primary == Ordering::Equal { left.cmp(right) } else { primary }
+    if primary == Ordering::Equal {
+        left.cmp(right)
+    } else {
+        primary
+    }
 }
 
 fn sanitize_file_name(title: &str) -> String {
     let cleaned: String = title
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let cleaned = cleaned.trim_matches('_');
-    if cleaned.is_empty() { "marxus-table".into() } else { cleaned.chars().take(80).collect() }
+    if cleaned.is_empty() {
+        "marxus-table".into()
+    } else {
+        cleaned.chars().take(80).collect()
+    }
 }
 
-fn export_table(table: &CsvTable, rows: &[usize], path: &Path) -> Result<(), String> {
+/// Serialize all selected table rows in the displayed order, retaining
+/// source units and raw CSV fields. Pagination affects only the preview.
+fn selected_csv(table: &CsvTable, rows: &[usize]) -> Result<String, String> {
     let mut text = format!("# {}\n{}\n", table.title, table.headers.join(","));
     for &index in rows {
-        let row = table.rows.get(index).ok_or_else(|| "Result row disappeared during export".to_string())?;
+        let row = table
+            .rows
+            .get(index)
+            .ok_or_else(|| "Result row disappeared during export".to_string())?;
         text.push_str(&row.join(","));
         text.push('\n');
     }
-    atomic_write(path, text.as_bytes())
-}
-
-fn draw_plot(ui: &mut egui::Ui, table: &CsvTable, x_column: usize, y_column: usize, log_y: bool) {
-    if x_column == y_column {
-        ui.label("Choose different X and Y columns.");
-        return;
-    }
-    let Some(x_values) = table.numeric_column(x_column) else { return };
-    let Some(y_values) = table.numeric_column(y_column) else { return };
-    let points: Vec<(f64, f64)> = x_values
-        .iter()
-        .zip(&y_values)
-        .filter_map(|(x, y)| match (x, y) {
-            (Some(x), Some(y)) if !log_y || *y > 0.0 => Some((*x, if log_y { y.log10() } else { *y })),
-            _ => None,
-        })
-        .collect();
-    if points.len() < 2 {
-        ui.label("At least two finite numeric points are required (and positive Y values for a logarithmic axis).");
-        return;
-    }
-    let (mut x_min, mut x_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), (x, _)| {
-        (min.min(*x), max.max(*x))
-    });
-    let (mut y_min, mut y_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), (_, y)| {
-        (min.min(*y), max.max(*y))
-    });
-    if (x_max - x_min).abs() < f64::EPSILON {
-        x_min -= 0.5;
-        x_max += 0.5;
-    }
-    if (y_max - y_min).abs() < f64::EPSILON {
-        y_min -= 0.5;
-        y_max += 0.5;
-    }
-    let x_pad = (x_max - x_min) * 0.05;
-    let y_pad = (y_max - y_min) * 0.08;
-    x_min -= x_pad;
-    x_max += x_pad;
-    y_min -= y_pad;
-    y_max += y_pad;
-
-    let width = ui.available_width().max(420.0);
-    let (response, painter) = ui.allocate_painter(egui::vec2(width, 280.0), Sense::hover());
-    let outer = response.rect;
-    let rect = egui::Rect::from_min_max(outer.min + egui::vec2(65.0, 18.0), outer.max - egui::vec2(18.0, 45.0));
-    painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
-    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color), StrokeKind::Inside);
-    let to_screen = |x: f64, y: f64| {
-        let fx = ((x - x_min) / (x_max - x_min)) as f32;
-        let fy = ((y - y_min) / (y_max - y_min)) as f32;
-        Pos2::new(rect.left() + fx * rect.width(), rect.bottom() - fy * rect.height())
-    };
-    let grid_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    for index in 0..=5 {
-        let fraction = index as f32 / 5.0;
-        let x = rect.left() + fraction * rect.width();
-        let y = rect.top() + fraction * rect.height();
-        painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(0.5, grid_color));
-        painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(0.5, grid_color));
-        let x_value = x_min + (index as f64 / 5.0) * (x_max - x_min);
-        let y_value = y_max - (index as f64 / 5.0) * (y_max - y_min);
-        painter.text(
-            Pos2::new(x, rect.bottom() + 5.0),
-            Align2::CENTER_TOP,
-            format!("{x_value:.3e}"),
-            FontId::proportional(10.0),
-            ui.visuals().widgets.noninteractive.fg_stroke.color,
-        );
-        painter.text(
-            Pos2::new(rect.left() - 5.0, y),
-            Align2::RIGHT_CENTER,
-            format!("{y_value:.3e}"),
-            FontId::proportional(10.0),
-            ui.visuals().widgets.noninteractive.fg_stroke.color,
-        );
-    }
-    let color = Color32::from_rgb(55, 160, 255);
-    let screen: Vec<Pos2> = points.iter().map(|&(x, y)| to_screen(x, y)).collect();
-    for pair in screen.windows(2) {
-        painter.line_segment([pair[0], pair[1]], Stroke::new(1.6, color));
-    }
-    for point in screen {
-        painter.circle_filled(point, 2.5, color);
-    }
-    painter.text(
-        Pos2::new(rect.center().x, outer.bottom() - 4.0),
-        Align2::CENTER_BOTTOM,
-        &table.headers[x_column],
-        FontId::proportional(12.0),
-        ui.visuals().widgets.noninteractive.fg_stroke.color,
-    );
-    painter.text(
-        outer.left_top() + egui::vec2(4.0, 2.0),
-        Align2::LEFT_TOP,
-        format!("{}{}", table.headers[y_column], if log_y { " [log10]" } else { "" }),
-        FontId::proportional(12.0),
-        ui.visuals().widgets.noninteractive.fg_stroke.color,
-    );
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -498,7 +506,7 @@ mod tests {
 
     #[test]
     fn numeric_sort_uses_numbers_not_lexical_order() {
-        let mut rows = vec![vec!["10".into()], vec!["2".into()], vec!["1".into()]];
+        let mut rows = [vec!["10".into()], vec!["2".into()], vec!["1".into()]];
         rows.sort_by(|a, b| compare_rows(a, b, 0));
         assert_eq!(rows[0][0], "1");
         assert_eq!(rows[1][0], "2");
@@ -507,7 +515,7 @@ mod tests {
 
     #[test]
     fn sorting_is_a_total_order_for_nonfinite_and_mixed_values() {
-        let mut rows = vec![
+        let mut rows = [
             vec!["text".into(), "same".into()],
             vec!["NaN".into(), "b".into()],
             vec!["inf".into(), "a".into()],

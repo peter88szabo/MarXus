@@ -1,0 +1,177 @@
+! Illustrative six-atom RRHO network for exploring branching in the GUI.
+! Fictitious energetics and spectra. These are not measurements or predictions.
+! Ground energies include ZPE. R is the entrance. The two products compete.
+TemperatureList[K] 600 700 800 900 1000
+PressureList[atm] 0.1 1 10
+EnergyStepOverTemperature 0.19183692817512222
+ModelEnergyLimit[kcal/mol] 42
+Reactant R
+MarXus
+  Method ChemicallySignificantEigenvalues
+  EigenSolver Lapack
+End
+Model
+  EnergyRelaxation
+    Exponential
+      Factor[1/cm] 220
+      Power 0.6
+      ExponentCutoff 15
+    End
+  CollisionFrequency
+    LennardJones
+      Epsilons[1/cm] 99.0 260.0
+      Sigmas[angstrom] 3.65 4.4
+      Masses[amu] 28.0 72.0
+    End
+  Well Adduct
+    Species
+      RRHO
+        RotationalConstants[1/cm] 3
+          0.12 0.19 0.28
+        Mass[amu] 72
+        Core RigidRotor
+          SymmetryFactor 1
+        End
+        Frequencies[1/cm] 12
+          145 206 277 358 480 530 674 810 930 1020 1310 1630
+        ZeroEnergy[kcal/mol] -24.00
+        ElectronicLevels[1/cm] 1
+          0  1
+      End
+    End
+  Barrier TSin Adduct R
+    RRHO
+      RotationalConstants[1/cm] 3
+        0.10 0.16 0.26
+      Mass[amu] 72
+      Core RigidRotor
+        SymmetryFactor 1
+      End
+      Frequencies[1/cm] 11
+        125 190 265 345 514 655 810 925 1034 1318 1630
+      ZeroEnergy[kcal/mol] 1.00
+      ElectronicLevels[1/cm] 1
+        0  1
+    End
+  Bimolecular R
+    Fragment Ra
+      RRHO
+        RotationalConstants[1/cm] 3
+          0.62 0.95 1.77
+        Mass[amu] 35
+        Core RigidRotor
+          SymmetryFactor 1
+        End
+        Frequencies[1/cm] 3
+          450 890 1510
+        ZeroEnergy[kcal/mol] 0
+        ElectronicLevels[1/cm] 1
+          0  1
+      End
+    Fragment Rb
+      RRHO
+        RotationalConstants[1/cm] 3
+          0.60 1.02 1.46
+        Mass[amu] 37
+        Core RigidRotor
+          SymmetryFactor 1
+        End
+        Frequencies[1/cm] 3
+          385 810 1280
+        ZeroEnergy[kcal/mol] 0
+        ElectronicLevels[1/cm] 1
+          0  1
+      End
+    GroundEnergy[kcal/mol] 0.00
+  End
+  Barrier TS1 Adduct P1
+    RRHO
+      RotationalConstants[1/cm] 3
+        0.13 0.19 0.29
+      Mass[amu] 72
+      Core RigidRotor
+        SymmetryFactor 1
+      End
+      Frequencies[1/cm] 11
+        140 192 245 336 514 590 810 992 1034 1318 1505
+      ZeroEnergy[kcal/mol] 2.50
+      ElectronicLevels[1/cm] 1
+        0  1
+    End
+  Bimolecular P1
+    Fragment P1a
+      RRHO
+        RotationalConstants[1/cm] 3
+          0.62 0.95 1.77
+        Mass[amu] 35
+        Core RigidRotor
+          SymmetryFactor 1
+        End
+        Frequencies[1/cm] 3
+          450 890 1510
+        ZeroEnergy[kcal/mol] 0
+        ElectronicLevels[1/cm] 1
+          0  1
+      End
+    Fragment P1b
+      RRHO
+        RotationalConstants[1/cm] 3
+          0.60 1.02 1.46
+        Mass[amu] 37
+        Core RigidRotor
+          SymmetryFactor 1
+        End
+        Frequencies[1/cm] 3
+          385 810 1280
+        ZeroEnergy[kcal/mol] 0
+        ElectronicLevels[1/cm] 1
+          0  1
+      End
+    GroundEnergy[kcal/mol] -6.00
+  End
+  Barrier TS2 Adduct P2
+    RRHO
+      RotationalConstants[1/cm] 3
+        0.14 0.17 0.27
+      Mass[amu] 72
+      Core RigidRotor
+        SymmetryFactor 1
+      End
+      Frequencies[1/cm] 11
+        86 155 195 312 456 612 775 885 1095 1350 1660
+      ZeroEnergy[kcal/mol] 4.00
+      ElectronicLevels[1/cm] 1
+        0  1
+    End
+  Bimolecular P2
+    Fragment P2a
+      RRHO
+        RotationalConstants[1/cm] 3
+          0.62 0.95 1.77
+        Mass[amu] 35
+        Core RigidRotor
+          SymmetryFactor 1
+        End
+        Frequencies[1/cm] 3
+          450 890 1510
+        ZeroEnergy[kcal/mol] 0
+        ElectronicLevels[1/cm] 1
+          0  1
+      End
+    Fragment P2b
+      RRHO
+        RotationalConstants[1/cm] 3
+          0.60 1.02 1.46
+        Mass[amu] 37
+        Core RigidRotor
+          SymmetryFactor 1
+        End
+        Frequencies[1/cm] 3
+          385 810 1280
+        ZeroEnergy[kcal/mol] 0
+        ElectronicLevels[1/cm] 1
+          0  1
+      End
+    GroundEnergy[kcal/mol] -11.00
+  End
+End

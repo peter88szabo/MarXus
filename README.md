@@ -1,5 +1,3 @@
-# MarXus
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/marxus-modern-logo-dark.svg">
@@ -25,7 +23,7 @@ MarXus is a **microcanonical rate code** and **master-equation solver** for gas-
 - **Input** in the MESS deck format, so existing decks can be used, with MarXus extension blocks for its own settings.
 - **Thermochemistry:** partition functions and U, H, F, G, S, Cv, Cp in the RRHO and quasi-RRHO (Grimme) approximations.
 
-The master-equation, tunneling, ILT and numerical code cites the source of each equation (paper and equation number) in its comments. Design notes are in `docs/`; tracked comparison evidence is in `validation/`. References to `reports/*.md` are historical and untracked (`reports/` is absent and gitignored). See [validation evidence and provenance](docs/validation_status.md) for model matching, exact ranges, exclusions, and the `unknown` provenance of stored outputs.
+The master-equation, tunneling, ILT and numerical code cites the source of each equation (paper and equation number) in its comments. Design notes are in `docs/`; tracked comparison evidence is in `validation/`. Local files under `reports/` are excluded from Git. A fresh checkout contains the tracked validation evidence. See [validation evidence and provenance](docs/validation_status.md) for model matching, exact ranges, exclusions, and the `unknown` provenance of stored outputs.
 
 ---
 
@@ -63,7 +61,15 @@ The master-equation, tunneling, ILT and numerical code cites the source of each 
 | [Prepared experiments](docs/features/prepared_experiments.md) (`Preparation` block of the deck): non-thermal initial populations, time-profiled source channels and piecewise-constant bath histories | implemented, tested. TimeIntegration integrates all of it, with impulses as exact jumps and bath changes as events; the steady-state methods take the shape of the sources; CSE projects every source onto prompt products and post-relaxation species populations (Georgievskii et al. 2013, eqs. 13, 14, 24, 37–41). Diagnostics: flux coefficients r(t) and k^e (Barker, Frenklach, Golden 2015), incubation and vibrational relaxation times (Barker, King 1995), and the CSE description propagated in time against the time integration (`CompareWithCse`). C₂H₃ shock heating: τ_inc = 12.47 ns, converged to 0.09% in the grain width (`validation/c2h3_mess_example/`, Section 4.9) |
 | [Fragment wells and lumped reactant states](docs/features/fragment_wells_and_lumped_reactants.md): a dissociation into a fragment well with a partner in excess and an energy-partitioning kernel (prior, modified prior, two-piece Gaussian; Green, Robertson 2014; Shannon et al. 2024); the bimolecular reactant as one thermal state (Miller et al. 2016, SI-VI) | implemented, tested: detailed balance for any kernel, equilibrium [C]/[B] = K_c[A] reached in time, the lumped state's initial loss rate equal to k∞(T)[X] within 7.5·10⁻⁴; OH + glyoxal validation in preparation |
 
-The latest constrained all-target runs passed **687 tests** with default/OpenBLAS features (602 library and 85 legacy-demo) and **613 tests** with `--no-default-features` (530 library and 83 legacy-demo), with no failures and one explicitly enabled ignored performance benchmark in each library leg. These runs include the [exit-product ME1→ME2 coupling](docs/features/product_coupling.md) and the [MarXus Workbench](docs/features/marxus_workbench.md). An editor-generated 1000 K/760 Torr smoke deck completed through the CLI with `mass_balance = 1.000000000000` and `residual = 3.862e-12`. The isolated `glow` GUI workflow also passed the pending-draft Save/Validate locks, transactional Apply, and full network preflight; its 1001 K/760 Torr run completed with `mass_balance = 0.999999999999` and `residual = 4.056e-12`, and its exact input/command/CSV snapshots were checked. A regression test and a live `WM_DELETE_WINDOW` workflow confirmed that **Discard & close** exits cleanly without modifying the source deck. Counts differ because some tests are feature-gated. The earlier 572/568 and 596/592 totals and the [Stage-4A](docs/stage4_solver_cli_output_fixes.md), [Stage-4B](docs/stage4_fft_convolution.md), and [Stage-4C](docs/stage4_condition_memory_checkpoint.md) records are historical baselines in their own reports.
+The constrained all-target release runs passed **753 tests** with default/OpenBLAS features (668 library including 136 Workbench tests, and 85 legacy-demo) and **613 tests** with `--no-default-features` (530 library and 83 legacy-demo). The opt-in ILT convolution benchmark passed separately under both configurations. These totals count the standard tests only. They include the [exit-product ME1→ME2 coupling](docs/features/product_coupling.md). The [MarXus Workbench](docs/features/marxus_workbench.md) requires the GUI feature.
+
+Open **Examples** with **Alt+0** in the [Workbench](docs/features/marxus_workbench.md#example-library). Select **Multiwell** for the [14 complete multiwell entries](examples/workbench/README.md#multiwell-potential-energy-surfaces), including the original five-well and four-well Z,Z-allyl + O₂ networks. Click **View full PES** to explore all channels without replacing your input. The offline library includes 17 ready-to-run inputs, five comparisons, 15 original inputs and four additional MESS energy surfaces. Choose **Open editable copy** to change an input, **View results** for the stored calculation, or **Overlay examples…** in Results to compare your own runs with the stored curves.
+
+The [two-product example](examples/workbench_branches.inp) also ran through the release GUI. Duplicating the system and increasing TS1 by 1 kcal/mol left the entrance capture coefficient unchanged at all 15 conditions. At 800 K and 1 atm the P1 long-time share changed from 50.01456% to 34.14545%. The comparison checked all 62 exported yield, rate and capture samples against the solver tables. Loading the saved PES, yield and per-curve layouts in a new session reproduced the PNGs byte for byte. The example uses synthetic input to check the workflow.
+
+For the [preparation comparison](docs/features/marxus_workbench.md#compare-initial-populations), the GUI reopened three saved runs and exported 867 samples. All matched both the archived solver tables and a separate calculation with the same inputs. At 1 ns the 1000 K population and 1000 K entrance flux gave 0.003513% and 92.05622% return to H + C₂H₂. These are illustrative model results.
+
+Earlier checks included the pre-redesign 687/613 runs. An editor-generated 1000 K/760 Torr smoke deck completed through the CLI with `mass_balance = 1.000000000000` and `residual = 3.862e-12`. The isolated `glow` GUI workflow also passed the pending-draft Save/Validate locks, transactional Apply, and full network preflight; its 1001 K/760 Torr run completed with `mass_balance = 0.999999999999` and `residual = 4.056e-12`, and its exact input/command/CSV snapshots were checked. A regression test and a live `WM_DELETE_WINDOW` workflow confirmed that **Discard & close** exits cleanly without modifying the source deck. Counts differ because some tests are feature-gated. The earlier 572/568 and 596/592 totals and the [Stage-4A](docs/stage4_solver_cli_output_fixes.md), [Stage-4B](docs/stage4_fft_convolution.md), and [Stage-4C](docs/stage4_condition_memory_checkpoint.md) records are historical baselines in their own reports.
 
 ---
 
@@ -167,7 +173,7 @@ MarXus has **four solution methods in three families**: [SteadyStateOlzmann](doc
 
 **Input**
 - Decks in the MESS input format (a subset), so existing decks can be used.
-- A native Rust/egui [Workbench](docs/features/marxus_workbench.md) (`marxus` with no arguments) provides raw-deck editing plus transactional **Global** and **Species** forms for grids, conditions, collisions, wells, bimolecular fragments, tight/PST/ILT barriers, geometries/XYZ, rotational constants, frequencies, symmetry/chirality, ZPE conventions, sinks, and supported Eckart models. Advanced or unrecognized source spans remain read-only and byte-preserved; `marxus --input deck.inp` remains the CLI mode.
+- The native Rust/egui [Workbench](docs/features/marxus_workbench.md) displays an editable E + ZPE diagram, shared **Species & barriers** and **Conditions** forms, solver settings, assembly checks and balance diagnostics. [Compare two parameter sets](docs/features/marxus_workbench.md#compare-two-parameter-sets) with the branching example, plot multiple products, pressures and saved runs together, or try a [comparison of initial populations](docs/features/marxus_workbench.md#compare-initial-populations). Advanced inputs remain available in the source editor.
 - A MarXus keyword block adds ILT parameters to barriers.
 - A `MarXus ... End` block inside a `Well` gives that well its own collision parameters in place of the global model: `Factor[1/cm]`, `Power`, `ReferenceTemperature[K]`, and the pairs `Epsilons[1/cm]`, `Sigmas[angstrom]`, `Masses[amu]` (bath, complex).
 - A `MarXus ... End` block in the deck header selects the solution method and its settings (see Usage).
@@ -413,11 +419,13 @@ cargo run --release --bin marxus -- --input deck.inp \
 
 # Native graphical Workbench (default features include `gui`)
 cargo run --release --bin marxus
+cargo run --release --bin marxus -- --gui examples/workbench_c2h3.inp
+cargo run --release --bin marxus -- --gui examples/workbench_branches.inp
 ```
 
-Installed binaries can be called as `marxus --input deck.inp [options]` and `marxus`. The uppercase `MarXus` executable is a compatibility alias. A positional deck is not accepted by the unified entry point. Builds with `--no-default-features` are CLI-only and report that the no-argument GUI requires the `gui` feature.
+Use `marxus` to open the Workbench, `marxus --gui path` to edit an input or project, and `marxus --input deck.inp [options]` to run a calculation from the terminal. The uppercase `MarXus` executable is a compatibility alias. Builds with `--no-default-features` are CLI-only.
 
-The [MarXus Workbench guide](docs/features/marxus_workbench.md) describes deck/project editing, exact input snapshots, isolated background runs, logs, result tables/plots, and current limitations. The existing example entry point remains available as `cargo run --release --example chemical_activation_from_deck -- ...`. The former hard-coded RRKM/water demonstration is still available explicitly as `cargo run --release --bin marxus-legacy-demo`.
+The [MarXus Workbench guide](docs/features/marxus_workbench.md) covers deck and project editing, named systems, exact run snapshots, result tables and [interactive figures](docs/features/marxus_workbench.md#edit-and-export-a-figure). Save editable layouts, vector PDF, or PNG and JPEG at 300, 600 or 1200 dpi. The existing example entry point remains available as `cargo run --release --example chemical_activation_from_deck -- ...`. The former hard-coded RRKM/water demonstration is still available explicitly as `cargo run --release --bin marxus-legacy-demo`.
 
 The method and its settings can be given in the deck header, in a `MarXus ... End` block (a MarXus extension of the MESS format). `Method` is required (in the deck or on the command line); the other keywords are optional. The command-line option in the second column overrides the deck:
 
@@ -677,3 +685,5 @@ Replace the final command with the no-default-features test or a simulation as n
 
 ## License
 This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)**.
+
+The Workbench bundles subsets of Lato under the [SIL Open Font License 1.1](assets/fonts/OFL.txt).
